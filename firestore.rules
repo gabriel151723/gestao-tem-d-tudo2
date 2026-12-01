@@ -1,0 +1,716 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'gabriel.gold1709@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidCanonicalStatus(val) {
+      return val is string && val in [
+        'novo_pedido',
+        'em_analise',
+        'proposta_preparada',
+        'proposta_disponibilizada',
+        'proposta_enviada_confirmada',
+        'aguardando_cliente',
+        'venda_concluida',
+        'cancelado'
+      ];
+    }
+
+    function isValidOrigin(val) {
+      return val is string && val.size() >= 1 && val.size() <= 40;
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['uid', 'email', 'role'])
+        && data.keys().hasOnly(['uid', 'email', 'role'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 200
+        && data.role == 'admin';
+    }
+
+    function isValidProductCounter(data) {
+      return data.keys().hasAll(['lastCode', 'updatedAt'])
+        && data.keys().hasOnly(['lastCode', 'updatedAt'])
+        && data.lastCode is int && data.lastCode >= 0 && data.lastCode <= 1000000
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo'])
+        && data.keys().hasOnly(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo', 'madeToOrder', 'costPrice', 'referencePrice'])
+        && isValidId(data.id)
+        && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 64
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 200
+        && data.oem is string && data.oem.size() >= 1 && data.oem.size() <= 100
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 120
+        && data.system is string && data.system.size() >= 2 && data.system.size() <= 120
+        && data.application is string && data.application.size() >= 3 && data.application.size() <= 600
+        && data.stock is number && data.stock >= 0 && data.stock <= 1000000
+        && data.demo is bool
+        && (!('madeToOrder' in data) || data.madeToOrder is bool)
+        && (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 10000000))
+        && (!('referencePrice' in data) || (data.referencePrice is number && data.referencePrice >= 0 && data.referencePrice <= 10000000));
+    }
+
+    function isValidProductInternalCost(data) {
+      return data.keys().hasAll(['productId', 'costPrice', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['productId', 'costPrice', 'updatedAt', 'updatedByUid', 'updatedByEmail', 'notes'])
+        && isValidId(data.productId)
+        && data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 10000000
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500));
+    }
+
+    function isValidStockOperation(data) {
+      return data.keys().hasAll(['operationId', 'type', 'canonicalQuoteId', 'protocol', 'actorUid', 'actorEmail', 'createdAt', 'items'])
+        && data.keys().hasOnly(['operationId', 'type', 'canonicalQuoteId', 'protocol', 'relatedOperationId', 'actorUid', 'actorEmail', 'reason', 'createdAt', 'items'])
+        && isValidId(data.operationId)
+        && data.type is string && data.type in ['deduction', 'reversal']
+        && isValidId(data.canonicalQuoteId)
+        && data.protocol is string && data.protocol.size() >= 1 && data.protocol.size() <= 64
+        && (!('relatedOperationId' in data) || isValidId(data.relatedOperationId))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 && data.actorUid == request.auth.uid
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map);
+    }
+
+    function isValidErpBackup(data) {
+      return data.keys().hasAll([
+          'id',
+          'schemaVersion',
+          'kind',
+          'backupDateKey',
+          'createdAt',
+          'createdAtMs',
+          'expiresAtMs',
+          'actorUid',
+          'actorEmail',
+          'label',
+          'checksum',
+          'summary',
+          'products',
+          'quotes'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'schemaVersion',
+          'kind',
+          'backupDateKey',
+          'createdAt',
+          'createdAtMs',
+          'expiresAtMs',
+          'actorUid',
+          'actorEmail',
+          'label',
+          'checksum',
+          'summary',
+          'products',
+          'quotes'
+        ])
+        && isValidId(data.id)
+        && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10
+        && data.kind is string && data.kind in ['daily', 'manual', 'pre_restore']
+        && data.backupDateKey is string && data.backupDateKey.size() >= 1 && data.backupDateKey.size() <= 20
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.expiresAtMs is number && data.expiresAtMs >= 0
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 && data.actorUid == request.auth.uid
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
+        && data.checksum is string && data.checksum.size() >= 4 && data.checksum.size() <= 128
+        && data.summary is map && data.summary.keys().size() <= 20
+        && data.products is list && data.products.size() <= 500 && (data.products.size() == 0 || data.products[0] is map)
+        && data.quotes is list && data.quotes.size() <= 500 && (data.quotes.size() == 0 || data.quotes[0] is map);
+    }
+
+    function isValidOrderFields(data) {
+      return data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 10000
+        && (!('id' in data) || isValidId(data.id))
+        && (!('canonicalId' in data) || isValidId(data.canonicalId))
+        && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
+        && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000000))
+        && (!('lastMutationId' in data) || (data.lastMutationId is string && data.lastMutationId.size() <= 128))
+        && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 64))
+        && (!('orderCode' in data) || (data.orderCode is string && data.orderCode.size() <= 64))
+        && (!('origin' in data) || isValidOrigin(data.origin))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 80) || data.createdAt is timestamp)
+        && (!('timestamp_ms' in data) || (data.timestamp_ms is number && data.timestamp_ms >= 0))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 80) || data.updatedAt is timestamp)
+        && (!('updatedAtMs' in data) || (data.updatedAtMs is number && data.updatedAtMs >= 0))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 160))
+        && (!('name' in data) || (data.name is string && data.name.size() <= 160))
+        && (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 160))
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40))
+        && (!('cityState' in data) || (data.cityState is string && data.cityState.size() <= 120))
+        && (!('customerCity' in data) || (data.customerCity is string && data.customerCity.size() <= 120))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 120))
+        && (!('vehicleInfo' in data) || (data.vehicleInfo is string && data.vehicleInfo.size() <= 500))
+        && (!('vehicle' in data) || (data.vehicle is string && data.vehicle.size() <= 500))
+        && (!('machine' in data) || (data.machine is string && data.machine.size() <= 500))
+        && (!('itemsSummary' in data) || (data.itemsSummary is string && data.itemsSummary.size() <= 2000))
+        && (!('itemsText' in data) || (data.itemsText is string && data.itemsText.size() <= 2000))
+        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 200))
+        && (!('sku' in data) || (data.sku is string && data.sku.size() <= 64))
+        && (!('canonicalStatus' in data) || isValidCanonicalStatus(data.canonicalStatus))
+        && (!('legacyStatus' in data) || (data.legacyStatus is string && data.legacyStatus.size() <= 80))
+        && (!('status' in data) || (data.status is string && data.status.size() <= 80))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && (!('freightCost' in data) || (data.freightCost is number && data.freightCost >= 0 && data.freightCost <= 10000000))
+        && (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100))
+        && (!('finalTotal' in data) || (data.finalTotal is number && data.finalTotal >= 0 && data.finalTotal <= 100000000))
+        && (!('paymentTerms' in data) || (data.paymentTerms is string && data.paymentTerms.size() <= 240))
+        && (!('deliveryLeadTime' in data) || (data.deliveryLeadTime is string && data.deliveryLeadTime.size() <= 240))
+        && (!('solicitacaoId' in data) || (data.solicitacaoId is string && data.solicitacaoId.size() <= 128))
+        && (!('stockDeducted' in data) || data.stockDeducted is bool)
+        && (!('activeStockOperationId' in data) || (data.activeStockOperationId is string && data.activeStockOperationId.size() <= 128))
+        && (!('lastStockReversalOperationId' in data) || (data.lastStockReversalOperationId is string && data.lastStockReversalOperationId.size() <= 128))
+        && (!('isSimulation' in data) || data.isSimulation is bool)
+        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map)))
+        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 100 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
+        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20 && (data.recognizedDuplicateIds.size() == 0 || data.recognizedDuplicateIds[0] is string)));
+    }
+
+    function isValidOrderCreate(data) {
+      return data.keys().hasAll(['itemsCount'])
+        && data.keys().hasOnly([
+          'id',
+          'canonicalId',
+          'schemaVersion',
+          'version',
+          'lastMutationId',
+          'protocol',
+          'orderCode',
+          'origin',
+          'createdAt',
+          'timestamp_ms',
+          'updatedAt',
+          'updatedAtMs',
+          'customerName',
+          'name',
+          'clientName',
+          'customerPhone',
+          'phone',
+          'whatsapp',
+          'cityState',
+          'customerCity',
+          'city',
+          'vehicleInfo',
+          'vehicle',
+          'machine',
+          'itemsCount',
+          'items',
+          'catalogLinks',
+          'itemsSummary',
+          'itemsText',
+          'productName',
+          'sku',
+          'canonicalStatus',
+          'legacyStatus',
+          'status',
+          'notes',
+          'freightCost',
+          'discountPercent',
+          'finalTotal',
+          'paymentTerms',
+          'deliveryLeadTime',
+          'solicitacaoId',
+          'stockDeducted',
+          'activeStockOperationId',
+          'lastStockReversalOperationId',
+          'isSimulation',
+          'proposalVersions',
+          'recognizedDuplicateIds'
+        ])
+        && isValidOrderFields(data);
+    }
+
+    function isPublicSafeOrderCreate(data, orderId) {
+      return (!('stockDeducted' in data) || data.stockDeducted == false)
+        && (!('status' in data) || data.status in ['Pendente de Análise', 'pendente', 'Novo', 'novo', 'Aguardando Análise'])
+        && (!('canonicalStatus' in data) || data.canonicalStatus == 'novo_pedido')
+        && (!('origin' in data) || data.origin == 'site_landing')
+        && (!('id' in data) || data.id == orderId)
+        && (!('canonicalId' in data) || data.canonicalId == orderId)
+        && ('customerName' in data || 'name' in data || 'clientName' in data || 'customerPhone' in data || 'phone' in data || 'whatsapp' in data)
+        && !('finalTotal' in data)
+        && !('freightCost' in data)
+        && !('discountPercent' in data)
+        && !('paymentTerms' in data)
+        && !('deliveryLeadTime' in data)
+        && !('solicitacaoId' in data)
+        && !('version' in data)
+        && !('lastMutationId' in data)
+        && !('activeStockOperationId' in data)
+        && !('lastStockReversalOperationId' in data)
+        && !('isSimulation' in data)
+        && !('proposalVersions' in data)
+        && !('recognizedDuplicateIds' in data);
+    }
+
+    function isValidSolicitacaoOrcamentoFields(data) {
+      return ('status' in data)
+        && data.status is string
+        && data.status in ['pendente', 'respondido', 'fechado', 'cancelado']
+        && (!('id' in data) || isValidId(data.id))
+        && (!('canonicalId' in data) || isValidId(data.canonicalId))
+        && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
+        && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000000))
+        && (!('lastMutationId' in data) || (data.lastMutationId is string && data.lastMutationId.size() <= 128))
+        && (!('canonicalStatus' in data) || isValidCanonicalStatus(data.canonicalStatus))
+        && (!('legacyStatus' in data) || (data.legacyStatus is string && data.legacyStatus.size() <= 80))
+        && (!('protocolo' in data) || (data.protocolo is string && data.protocolo.size() <= 64))
+        && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 64))
+        && (!('origin' in data) || isValidOrigin(data.origin))
+        && (!('origem' in data) || (data.origem is string && data.origem.size() <= 120))
+        && (!('source' in data) || (data.source is string && data.source.size() <= 120))
+        && (!('customer' in data) || (data.customer is map && data.customer.keys().size() <= 20))
+        && (!('nome_cliente' in data) || (data.nome_cliente is string && data.nome_cliente.size() <= 160))
+        && (!('cliente_nome' in data) || (data.cliente_nome is string && data.cliente_nome.size() <= 160))
+        && (!('nome' in data) || (data.nome is string && data.nome.size() <= 160))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 160))
+        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40) || data.whatsapp is number)
+        && (!('telefone' in data) || (data.telefone is string && data.telefone.size() <= 40) || data.telefone is number)
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40) || data.phone is number)
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
+        && (!('cliente' in data) || (data.cliente is map && data.cliente.keys().size() <= 20) || (data.cliente is string && data.cliente.size() <= 500))
+        && (!('dados_veiculo' in data) || (data.dados_veiculo is string && data.dados_veiculo.size() <= 500) || (data.dados_veiculo is map && data.dados_veiculo.keys().size() <= 20))
+        && (!('veiculo' in data) || (data.veiculo is map && data.veiculo.keys().size() <= 20) || (data.veiculo is string && data.veiculo.size() <= 500))
+        && (!('vehicleInfo' in data) || (data.vehicleInfo is string && data.vehicleInfo.size() <= 500))
+        && (!('vehicle' in data) || (data.vehicle is string && data.vehicle.size() <= 500) || (data.vehicle is map && data.vehicle.keys().size() <= 20))
+        && (!('modelo' in data) || (data.modelo is string && data.modelo.size() <= 160))
+        && (!('ano' in data) || (data.ano is string && data.ano.size() <= 40) || data.ano is number)
+        && (!('placa' in data) || (data.placa is string && data.placa.size() <= 40))
+        && (!('chassi' in data) || (data.chassi is string && data.chassi.size() <= 80))
+        && (!('peca_solicitada' in data) || (data.peca_solicitada is string && data.peca_solicitada.size() <= 5000) || (data.peca_solicitada is list && data.peca_solicitada.size() <= 100 && (data.peca_solicitada.size() == 0 || data.peca_solicitada[0] is string || data.peca_solicitada[0] is map)))
+        && (!('peca' in data) || (data.peca is string && data.peca.size() <= 2000))
+        && (!('itens' in data) || (data.itens is list && data.itens.size() <= 100 && (data.itens.size() == 0 || data.itens[0] is map || data.itens[0] is string)))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
+        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 100 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
+        && (!('itemsSummary' in data) || (data.itemsSummary is string && data.itemsSummary.size() <= 2000))
+        && (!('descricao' in data) || (data.descricao is string && data.descricao.size() <= 2000))
+        && (!('cidade' in data) || (data.cidade is string && data.cidade.size() <= 120))
+        && (!('customerCity' in data) || (data.customerCity is string && data.customerCity.size() <= 120))
+        && (!('cityState' in data) || (data.cityState is string && data.cityState.size() <= 120))
+        && (!('quantidade' in data) || (data.quantidade is number && data.quantidade >= 1 && data.quantidade <= 10000))
+        && (!('itemsCount' in data) || (data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 10000))
+        && (!('data_criacao' in data) || (data.data_criacao is string && data.data_criacao.size() <= 80) || data.data_criacao is timestamp || (data.data_criacao is map && data.data_criacao.keys().size() <= 10))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 80) || data.createdAt is timestamp)
+        && (!('createdAtMs' in data) || (data.createdAtMs is number && data.createdAtMs >= 0))
+        && (!('horario_exibicao' in data) || (data.horario_exibicao is string && data.horario_exibicao.size() <= 80))
+        && (!('timestamp_ms' in data) || (data.timestamp_ms is number && data.timestamp_ms >= 0))
+        && (!('data_atualizacao' in data) || (data.data_atualizacao is string && data.data_atualizacao.size() <= 80) || data.data_atualizacao is timestamp)
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 80) || data.updatedAt is timestamp)
+        && (!('updatedAtMs' in data) || (data.updatedAtMs is number && data.updatedAtMs >= 0))
+        && (!('proposal' in data) || (data.proposal is map && data.proposal.keys().size() <= 30))
+        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
+        && (!('custo_fornecedor' in data) || (data.custo_fornecedor is number && data.custo_fornecedor >= 0 && data.custo_fornecedor <= 10000000))
+        && (!('margem_lucro' in data) || (data.margem_lucro is number && data.margem_lucro >= 0 && data.margem_lucro <= 10000))
+        && (!('preco_final' in data) || (data.preco_final is number && data.preco_final >= 0 && data.preco_final <= 100000000))
+        && (!('condicoes_pagamento' in data) || (data.condicoes_pagamento is string && data.condicoes_pagamento.size() <= 240))
+        && (!('paymentTerms' in data) || (data.paymentTerms is string && data.paymentTerms.size() <= 240))
+        && (!('prazo_entrega' in data) || (data.prazo_entrega is string && data.prazo_entrega.size() <= 240))
+        && (!('deliveryLeadTime' in data) || (data.deliveryLeadTime is string && data.deliveryLeadTime.size() <= 240))
+        && (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 1000))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && (!('frete' in data) || (data.frete is number && data.frete >= 0 && data.frete <= 10000000))
+        && (!('freightCost' in data) || (data.freightCost is number && data.freightCost >= 0 && data.freightCost <= 10000000))
+        && (!('desconto' in data) || (data.desconto is number && data.desconto >= 0 && data.desconto <= 100))
+        && (!('desconto_percentual' in data) || (data.desconto_percentual is number && data.desconto_percentual >= 0 && data.desconto_percentual <= 100))
+        && (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100))
+        && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.keys().size() <= 100))
+        && (!('itens_proposta' in data) || (data.itens_proposta is list && data.itens_proposta.size() <= 100 && (data.itens_proposta.size() == 0 || data.itens_proposta[0] is map)))
+        && (!('estoque_baixado' in data) || data.estoque_baixado is bool)
+        && (!('stockDeducted' in data) || data.stockDeducted is bool)
+        && (!('activeStockOperationId' in data) || (data.activeStockOperationId is string && data.activeStockOperationId.size() <= 128))
+        && (!('lastStockReversalOperationId' in data) || (data.lastStockReversalOperationId is string && data.lastStockReversalOperationId.size() <= 128))
+        && (!('isSimulation' in data) || data.isSimulation is bool)
+        && (!('linkedOrderId' in data) || (data.linkedOrderId is string && data.linkedOrderId.size() <= 128))
+        && (!('changeHistory' in data) || (data.changeHistory is list && data.changeHistory.size() <= 50 && (data.changeHistory.size() == 0 || data.changeHistory[0] is map)))
+        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20 && (data.recognizedDuplicateIds.size() == 0 || data.recognizedDuplicateIds[0] is string)))
+        && (!('syncMeta' in data) || (data.syncMeta is map && data.syncMeta.keys().size() <= 20))
+        && (!('migrationMeta' in data) || (data.migrationMeta is map && data.migrationMeta.keys().size() <= 20));
+    }
+
+    function isValidSolicitacaoOrcamentoCreate(data) {
+      return data.keys().hasAll(['status'])
+        && data.keys().hasOnly([
+          'id',
+          'canonicalId',
+          'schemaVersion',
+          'version',
+          'lastMutationId',
+          'canonicalStatus',
+          'legacyStatus',
+          'protocolo',
+          'protocol',
+          'origin',
+          'origem',
+          'source',
+          'customer',
+          'nome_cliente',
+          'cliente_nome',
+          'nome',
+          'customerName',
+          'cliente',
+          'whatsapp',
+          'telefone',
+          'phone',
+          'customerPhone',
+          'dados_veiculo',
+          'veiculo',
+          'vehicleInfo',
+          'vehicle',
+          'modelo',
+          'ano',
+          'placa',
+          'chassi',
+          'peca_solicitada',
+          'peca',
+          'itens',
+          'items',
+          'catalogLinks',
+          'itemsSummary',
+          'descricao',
+          'observacoes',
+          'notes',
+          'cidade',
+          'customerCity',
+          'cityState',
+          'quantidade',
+          'itemsCount',
+          'status',
+          'data_criacao',
+          'createdAt',
+          'createdAtMs',
+          'horario_exibicao',
+          'timestamp_ms',
+          'data_atualizacao',
+          'updatedAt',
+          'updatedAtMs',
+          'proposal',
+          'proposalVersions',
+          'custo_fornecedor',
+          'margem_lucro',
+          'preco_final',
+          'condicoes_pagamento',
+          'paymentTerms',
+          'prazo_entrega',
+          'deliveryLeadTime',
+          'frete',
+          'freightCost',
+          'desconto',
+          'desconto_percentual',
+          'discountPercent',
+          'precos_itens',
+          'itens_proposta',
+          'estoque_baixado',
+          'stockDeducted',
+          'activeStockOperationId',
+          'lastStockReversalOperationId',
+          'isSimulation',
+          'linkedOrderId',
+          'changeHistory',
+          'recognizedDuplicateIds',
+          'syncMeta',
+          'migrationMeta'
+        ])
+        && isValidSolicitacaoOrcamentoFields(data);
+    }
+
+    function isPublicSafeSolicitacaoCreate(data, solicitacaoId) {
+      return data.status == 'pendente'
+        && (!('canonicalStatus' in data) || data.canonicalStatus == 'novo_pedido')
+        && (!('origin' in data) || data.origin == 'site_landing')
+        && (!('id' in data) || data.id == solicitacaoId)
+        && (!('canonicalId' in data) || data.canonicalId == solicitacaoId)
+        && ('peca_solicitada' in data || 'items' in data || 'itens' in data || 'peca' in data || 'descricao' in data)
+        && !('custo_fornecedor' in data)
+        && !('margem_lucro' in data)
+        && !('preco_final' in data)
+        && !('proposal' in data)
+        && !('proposalVersions' in data)
+        && !('frete' in data)
+        && !('freightCost' in data)
+        && !('desconto' in data)
+        && !('desconto_percentual' in data)
+        && !('discountPercent' in data)
+        && !('precos_itens' in data)
+        && !('itens_proposta' in data)
+        && !('condicoes_pagamento' in data)
+        && !('paymentTerms' in data)
+        && !('prazo_entrega' in data)
+        && !('deliveryLeadTime' in data)
+        && !('estoque_baixado' in data)
+        && !('stockDeducted' in data)
+        && !('activeStockOperationId' in data)
+        && !('lastStockReversalOperationId' in data)
+        && !('isSimulation' in data)
+        && !('linkedOrderId' in data)
+        && !('version' in data)
+        && !('lastMutationId' in data)
+        && !('changeHistory' in data)
+        && !('migrationMeta' in data)
+        && !('syncMeta' in data)
+        && !('recognizedDuplicateIds' in data);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isBootstrappedAdmin());
+      allow list: if false;
+      allow create: if isBootstrappedAdmin() && isValidId(adminId) && isValidAdminDoc(incoming()) && incoming().uid == adminId;
+      allow update: if isBootstrappedAdmin()
+        && isValidId(adminId)
+        && isValidAdminDoc(incoming())
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+      allow delete: if isBootstrappedAdmin() && isValidId(adminId);
+    }
+
+    match /erp_metadata/{docId} {
+      allow get: if isAdmin() && isValidId(docId);
+      allow list: if false;
+      allow create: if isAdmin() && docId == 'product_counter' && isValidProductCounter(incoming());
+      allow update: if isAdmin()
+        && docId == 'product_counter'
+        && isValidProductCounter(incoming())
+        && incoming().lastCode >= existing().lastCode
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastCode', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /product_internal_costs/{productId} {
+      allow get: if isAdmin() && isValidId(productId);
+      allow list: if isBootstrappedAdmin() && existing().costPrice >= 0;
+      allow create: if isAdmin()
+        && isValidId(productId)
+        && isValidProductInternalCost(incoming())
+        && incoming().productId == productId;
+      allow update: if isAdmin()
+        && isValidId(productId)
+        && isValidProductInternalCost(incoming())
+        && incoming().productId == existing().productId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['costPrice', 'updatedAt', 'updatedByUid', 'updatedByEmail', 'notes']);
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /stock_operations/{operationId} {
+      allow get: if isAdmin() && isValidId(operationId);
+      allow list: if isBootstrappedAdmin() && existing().type in ['deduction', 'reversal'];
+      allow create: if isAdmin()
+        && isValidId(operationId)
+        && isValidStockOperation(incoming())
+        && incoming().operationId == operationId;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /erp_backups/{backupId} {
+      allow get: if isAdmin() && isValidId(backupId);
+      allow list: if isBootstrappedAdmin() && existing().schemaVersion >= 1;
+      allow create: if isAdmin()
+        && isValidId(backupId)
+        && isValidErpBackup(incoming())
+        && incoming().id == backupId;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(backupId);
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if existing().stock >= 0;
+      allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId;
+      allow update: if isAdmin()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo', 'madeToOrder', 'costPrice', 'referencePrice']);
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /orders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isBootstrappedAdmin() && existing().itemsCount >= 1;
+      allow create: if isValidId(orderId)
+        && isValidOrderCreate(incoming())
+        && (isAdmin() || isPublicSafeOrderCreate(incoming(), orderId));
+      allow update: if isAdmin()
+        && isValidId(orderId)
+        && isValidOrderCreate(incoming())
+        && (!('canonicalId' in existing()) || incoming().canonicalId == existing().canonicalId)
+        && (!('id' in existing()) || incoming().id == existing().id)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'id',
+          'canonicalId',
+          'schemaVersion',
+          'version',
+          'lastMutationId',
+          'protocol',
+          'orderCode',
+          'origin',
+          'createdAt',
+          'timestamp_ms',
+          'updatedAt',
+          'updatedAtMs',
+          'customerName',
+          'customerPhone',
+          'cityState',
+          'vehicleInfo',
+          'items',
+          'itemsCount',
+          'catalogLinks',
+          'canonicalStatus',
+          'legacyStatus',
+          'status',
+          'notes',
+          'freightCost',
+          'discountPercent',
+          'finalTotal',
+          'paymentTerms',
+          'deliveryLeadTime',
+          'stockDeducted',
+          'activeStockOperationId',
+          'lastStockReversalOperationId',
+          'isSimulation',
+          'proposalVersions',
+          'solicitacaoId',
+          'recognizedDuplicateIds'
+        ]);
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    match /solicitacoes_orcamento/{solicitacaoId} {
+      allow get: if isAdmin() && isValidId(solicitacaoId);
+      allow list: if isBootstrappedAdmin() && existing().status in ['pendente', 'respondido', 'fechado', 'cancelado'];
+      allow create: if isValidId(solicitacaoId)
+        && isValidSolicitacaoOrcamentoCreate(incoming())
+        && (isAdmin() || isPublicSafeSolicitacaoCreate(incoming(), solicitacaoId));
+      allow update: if isAdmin()
+        && isValidId(solicitacaoId)
+        && isValidSolicitacaoOrcamentoCreate(incoming())
+        && (!('canonicalId' in existing()) || incoming().canonicalId == existing().canonicalId)
+        && (!('id' in existing()) || incoming().id == existing().id)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'id',
+          'canonicalId',
+          'schemaVersion',
+          'version',
+          'lastMutationId',
+          'canonicalStatus',
+          'legacyStatus',
+          'protocolo',
+          'protocol',
+          'origin',
+          'origem',
+          'source',
+          'customer',
+          'nome_cliente',
+          'cliente_nome',
+          'nome',
+          'customerName',
+          'cliente',
+          'whatsapp',
+          'telefone',
+          'phone',
+          'customerPhone',
+          'dados_veiculo',
+          'veiculo',
+          'vehicleInfo',
+          'vehicle',
+          'modelo',
+          'ano',
+          'placa',
+          'chassi',
+          'peca_solicitada',
+          'peca',
+          'itens',
+          'items',
+          'catalogLinks',
+          'itemsSummary',
+          'descricao',
+          'observacoes',
+          'notes',
+          'cidade',
+          'customerCity',
+          'cityState',
+          'quantidade',
+          'itemsCount',
+          'status',
+          'data_criacao',
+          'createdAt',
+          'createdAtMs',
+          'horario_exibicao',
+          'timestamp_ms',
+          'data_atualizacao',
+          'updatedAt',
+          'updatedAtMs',
+          'proposal',
+          'proposalVersions',
+          'custo_fornecedor',
+          'margem_lucro',
+          'preco_final',
+          'condicoes_pagamento',
+          'paymentTerms',
+          'prazo_entrega',
+          'deliveryLeadTime',
+          'frete',
+          'freightCost',
+          'desconto',
+          'desconto_percentual',
+          'discountPercent',
+          'precos_itens',
+          'itens_proposta',
+          'estoque_baixado',
+          'stockDeducted',
+          'activeStockOperationId',
+          'lastStockReversalOperationId',
+          'isSimulation',
+          'linkedOrderId',
+          'changeHistory',
+          'recognizedDuplicateIds',
+          'syncMeta',
+          'migrationMeta'
+        ]);
+      allow delete: if isAdmin() && isValidId(solicitacaoId);
+    }
+  }
+}

@@ -1,0 +1,2733 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { Wrench, AlertTriangle, LogIn, Lock, Loader2 } from 'lucide-react';
+import {
+  collection,
+  doc,
+  setDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  onAuthStateChanged,
+  signInWithGoogle,
+  signOutFromFirebase,
+  handleFirestoreError,
+  OperationType,
+  type User,
+} from './firebase';
+import {
+  PRODUCTS_STORAGE_KEY,
+  DELETED_PRODUCTS_STORAGE_KEY,
+  PRODUCT_CODE_COUNTER_STORAGE_KEY,
+  ORDERS_STORAGE_KEY,
+  EVENTS_STORAGE_KEY,
+  SOLICITACOES_STORAGE_KEY,
+  INITIAL_EVENTS,
+  Product,
+  Order,
+  OrderItem,
+  OrderStatus,
+  CanonicalQuoteStatus,
+  CANONICAL_STATUS_METADATA,
+  canonicalQuoteToOrder,
+  getEffectiveCanonicalStatus,
+  isCanonicalActiveStatus,
+  isCanonicalTerminalStatus,
+  SystemEvent,
+  EventCategory,
+  SolicitacaoOrcamento,
+  filterProducts,
+  calculateDashboardMetrics,
+  createSystemEvent,
+  toFirestoreProductPayload,
+  normalizeFirestoreProduct,
+  normalizeFirestoreOrder,
+  normalizeSolicitacaoOrcamento,
+  convertSolicitacaoToOrderForPricing,
+  getStockStatusFromQuantity,
+  formatCurrencyBRL,
+  getLocalDateKeyYYYYMMDD,
+  generateProductsCsv,
+  generateOrdersCsv,
+  downloadCsvFile,
+  SOUND_SETTINGS_STORAGE_KEY,
+  UserSoundSettings,
+  DEFAULT_SOUND_SETTINGS,
+  normalizeSoundSettings,
+  playNotificationPing,
+  MAX_EVENT_LOG_ENTRIES,
+  pruneEventLog,
+  REAL_ORDERS_CLEANUP_STORAGE_KEY,
+  isHypotheticalOrder,
+  isHypotheticalSolicitacao,
+  filterOutHypotheticalOrders,
+  filterOutHypotheticalSolicitacoes,
+  applyBatchCategoryUpdate,
+  applyBatchDeleteProducts,
+  DEMO_PRODUCTS_CLEANUP_STORAGE_KEY,
+  isDemoSeedProduct,
+  filterOutDemoProducts,
+  getOrderPendingAgeInfo,
+  areOrdersDuplicateLandingPagePair,
+  deduplicateAndMergeOrders,
+  deduplicateOrdersForMetrics,
+  getHighestSequentialProductCode,
+  getNextSequentialProductCode,
+  compareProductCodes,
+} from './erp/erpLogic';
+import {
+  buildMigrationInventory,
+  detectDuplicateOrderLinks,
+  generateCanonicalQuoteId,
+  normalizeRawToCanonicalQuote,
+  type CanonicalItem,
+  type CanonicalQuoteRecord,
+  type MigrationInventoryItem,
+} from './erp/canonicalContract';
+import {
+  createFirestoreCanonicalAdapter,
+  executeCanonicalCreateQuote,
+  executeCanonicalProposalSave,
+  executeCanonicalStatusTransition,
+  executeMigrationRollback,
+  executeMirrorRecovery,
+  executeReversibleMigration,
+  reconcileIncomingSnapshotWithActiveDraft,
+  type ActiveDraftState,
+  type ConcurrencyConflictInfo,
+} from './erp/canonicalSyncEngine';
+import {
+  analyzeBackupRestorePlan,
+  buildErpBackupDocument,
+  downloadBackupSnapshotJson,
+  executeRestoreRollback,
+  executeSafeRestoreWithAdapter,
+  type ErpCloudBackupDocument,
+  type RestoreExecutionReport,
+  type RestorePreviewPlan,
+  type RestoreProgressEvent,
+} from './erp/backupEngine';
+import {
+  createFirestoreBackupRestoreAdapter,
+  deleteCloudBackupSnapshot,
+  listCloudBackupSnapshots,
+  persistCloudBackupSnapshot,
+  pruneExpiredCloudBackups,
+} from './erp/backupFirestoreService';
+import {
+  useErpNavigation,
+  DEFAULT_CATALOG_FILTERS,
+  type ActiveTab,
+} from './hooks/useErpNavigation';
+import { ErpLayoutShell } from './components/ErpLayoutShell';
+import { DashboardView } from './components/DashboardView';
+import { CatalogView } from './components/CatalogView';
+import { OrdersView } from './components/OrdersView';
+import { ProductFormView } from './components/ProductFormView';
+import { EventLogView } from './components/EventLogView';
+import { QuotePricingModal } from './components/QuotePricingModal';
+import { ContractMigrationView } from './components/ContractMigrationView';
+import { SettingsBackupsView } from './components/SettingsBackupsView';
+
+export default function App() {
+  const {
+    activeTab,
+    canGoBack,
+    canGoForward,
+    isMobileMenuOpen,
+    setIsMobileMenuOpen,
+    navigateToTab,
+    navigateBack,
+    navigateForward,
+    catalogFilters,
+    setCatalogFilters,
+    activeOrdersFilters,
+    setActiveOrdersFilters,
+    historyOrdersFilters,
+    setHistoryOrdersFilters,
+    eventLogFilters,
+    setEventLogFilters,
+  } = useErpNavigation();
+
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [firestoreConnected, setFirestoreConnected] = useState<boolean>(false);
+  const [firestoreErrorBanner, setFirestoreErrorBanner] = useState<
+    string | null
+  >(null);
+
+  useEffect(() => {
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setFirestoreConnected(false);
+      } else {
+        setFirestoreErrorBanner(null);
+      }
+    });
+    return () => unsubscribeAuth();
+  }, []);
+
+  const handleGoogleSignIn = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : 'Falha ao autenticar com o Google.';
+      if (msg.includes('popup-closed-by-user')) {
+        setAuthError(
+          'Janela de login fechada antes da conclusão. Tente novamente.'
+        );
+      } else if (msg.includes('popup-blocked')) {
+        setAuthError(
+          'O navegador bloqueou a janela de login. Permita pop-ups e tente novamente.'
+        );
+      } else {
+        setAuthError(`Não foi possível entrar com o Google: ${msg}`);
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOutFromFirebase();
+      setFirestoreConnected(false);
+      setFirestoreErrorBanner(null);
+    } catch (error) {
+      console.error('Erro ao sair:', error);
+    }
+  };
+
+  // Cache local apenas para leitura rápida inicial; fonte oficial é sempre o Firestore
+  const [products, setProducts] = useState<Product[]>(() => {
+    try {
+      const saved = localStorage.getItem(PRODUCTS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const realProducts = filterOutDemoProducts(parsed);
+          if (realProducts.length !== parsed.length) {
+            localStorage.setItem(
+              PRODUCTS_STORAGE_KEY,
+              JSON.stringify(realProducts)
+            );
+          }
+          localStorage.setItem(DEMO_PRODUCTS_CLEANUP_STORAGE_KEY, 'done');
+          return realProducts;
+        }
+      }
+      localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify([]));
+      localStorage.setItem(DEMO_PRODUCTS_CLEANUP_STORAGE_KEY, 'done');
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [productCodeLastNumber, setProductCodeLastNumber] = useState<number>(
+    () => {
+      try {
+        const rawCounter = localStorage.getItem(
+          PRODUCT_CODE_COUNTER_STORAGE_KEY
+        );
+        const parsedCounter = rawCounter ? Number.parseInt(rawCounter, 10) : 0;
+        const safeCounter =
+          Number.isFinite(parsedCounter) && parsedCounter > 0
+            ? parsedCounter
+            : 0;
+        return getHighestSequentialProductCode(products, safeCounter);
+      } catch {
+        return getHighestSequentialProductCode(products, 0);
+      }
+    }
+  );
+
+  const [orders, setOrders] = useState<Order[]>(() => {
+    try {
+      const cleanupDone = localStorage.getItem(REAL_ORDERS_CLEANUP_STORAGE_KEY);
+      if (!cleanupDone) {
+        localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify([]));
+        return [];
+      }
+      const saved = localStorage.getItem(ORDERS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const realOrders = filterOutHypotheticalOrders(parsed);
+          const cotOrders = realOrders.filter(
+            (o) =>
+              Boolean(o.solicitacaoId) ||
+              o.id.startsWith('ord-from-') ||
+              o.protocol.toUpperCase().startsWith('#COT')
+          );
+          const pedOrders = realOrders.filter(
+            (o) =>
+              !o.solicitacaoId &&
+              !o.id.startsWith('ord-from-') &&
+              !o.protocol.toUpperCase().startsWith('#COT')
+          );
+          return deduplicateAndMergeOrders(cotOrders, pedOrders, []);
+        }
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [solicitacoes, setSolicitacoes] = useState<SolicitacaoOrcamento[]>(
+    () => {
+      try {
+        const cleanupDone = localStorage.getItem(
+          REAL_ORDERS_CLEANUP_STORAGE_KEY
+        );
+        if (!cleanupDone) {
+          localStorage.setItem(SOLICITACOES_STORAGE_KEY, JSON.stringify([]));
+          localStorage.setItem(REAL_ORDERS_CLEANUP_STORAGE_KEY, 'done');
+          return [];
+        }
+        const saved = localStorage.getItem(SOLICITACOES_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            return filterOutHypotheticalSolicitacoes(parsed);
+          }
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    }
+  );
+
+  const [events, setEvents] = useState<SystemEvent[]>(() => {
+    try {
+      const saved = localStorage.getItem(EVENTS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const { prunedEvents } = pruneEventLog(parsed, MAX_EVENT_LOG_ENTRIES);
+          return prunedEvents.length > 0 ? prunedEvents : INITIAL_EVENTS;
+        }
+      }
+      return INITIAL_EVENTS;
+    } catch {
+      return INITIAL_EVENTS;
+    }
+  });
+
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [isSavingProduct, setIsSavingProduct] = useState<boolean>(false);
+  const [productSaveError, setProductSaveError] = useState<string | null>(null);
+
+  const [activeQuoteOrder, setActiveQuoteOrder] = useState<Order | null>(null);
+  const [incomingOrderAlert, setIncomingOrderAlert] = useState<{
+    visible: boolean;
+    protocol: string;
+    customerName: string;
+  }>({ visible: false, protocol: '', customerName: '' });
+  const [lastSyncTime, setLastSyncTime] = useState<string>(() =>
+    new Date().toLocaleTimeString('pt-BR')
+  );
+
+  const [soundSettings, setSoundSettings] = useState<UserSoundSettings>(() => {
+    try {
+      const saved = localStorage.getItem(SOUND_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        return normalizeSoundSettings(JSON.parse(saved));
+      }
+      return DEFAULT_SOUND_SETTINGS;
+    } catch {
+      return DEFAULT_SOUND_SETTINGS;
+    }
+  });
+
+  const soundSettingsRef = useRef<UserSoundSettings>(soundSettings);
+  useEffect(() => {
+    soundSettingsRef.current = soundSettings;
+  }, [soundSettings]);
+
+  const handleUpdateSoundSettings = (next: UserSoundSettings) => {
+    const normalized = normalizeSoundSettings(next);
+    setSoundSettings(normalized);
+    soundSettingsRef.current = normalized;
+    try {
+      localStorage.setItem(
+        SOUND_SETTINGS_STORAGE_KEY,
+        JSON.stringify(normalized)
+      );
+    } catch {
+      // Ignore storage quota
+    }
+  };
+
+  const triggerIncomingQuoteAlert = (params: {
+    protocol: string;
+    customerName: string;
+  }) => {
+    setIncomingOrderAlert({
+      visible: true,
+      protocol: params.protocol,
+      customerName: params.customerName,
+    });
+    playNotificationPing(soundSettingsRef.current);
+  };
+
+  const [rawSolicitacoesDocs, setRawSolicitacoesDocs] = useState<
+    Array<{ docId: string; raw: Record<string, unknown> }>
+  >([]);
+  const [rawOrdersDocs, setRawOrdersDocs] = useState<
+    Array<{ docId: string; raw: Record<string, unknown> }>
+  >([]);
+  const [activeQuoteConflict, setActiveQuoteConflict] =
+    useState<ConcurrencyConflictInfo | null>(null);
+  const [quoteReloadNonce, setQuoteReloadNonce] = useState<number>(0);
+  const [isSavingProposal, setIsSavingProposal] = useState<boolean>(false);
+  const [proposalSaveError, setProposalSaveError] = useState<string | null>(
+    null
+  );
+  const [ordersOperationFeedback, setOrdersOperationFeedback] = useState<{
+    type: 'success' | 'error' | 'conflict';
+    message: string;
+  } | null>(null);
+  const [migrationBusyDocId, setMigrationBusyDocId] = useState<string | null>(
+    null
+  );
+  const [migrationFeedback, setMigrationFeedback] = useState<{
+    type: 'success' | 'error' | 'info';
+    message: string;
+  } | null>(null);
+
+  // Estado dos Backups Corporativos em Nuvem (`erp_backups`, retenção 14 dias)
+  const [cloudSnapshots, setCloudSnapshots] = useState<
+    ErpCloudBackupDocument[]
+  >([]);
+  const [isLoadingSnapshots, setIsLoadingSnapshots] = useState<boolean>(false);
+  const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
+
+  const canonicalAdapter = useMemo(
+    () => createFirestoreCanonicalAdapter(db),
+    []
+  );
+  const backupRestoreAdapter = useMemo(
+    () => createFirestoreBackupRestoreAdapter(db),
+    []
+  );
+
+  const migrationInventory = useMemo(
+    () => buildMigrationInventory(rawSolicitacoesDocs, rawOrdersDocs),
+    [rawSolicitacoesDocs, rawOrdersDocs]
+  );
+
+  const activeDraftRef = useRef<ActiveDraftState | null>(null);
+  const knownFirestoreOrderIdsRef = useRef<Set<string>>(new Set());
+  const initialOrdersLoadedRef = useRef<boolean>(false);
+  const knownSolicitacaoIdsRef = useRef<Set<string>>(new Set());
+  const initialSolicitacoesLoadedRef = useRef<boolean>(false);
+  const initialProductsLoadedRef = useRef<boolean>(false);
+  const cloudSnapshotsLoadedRef = useRef<boolean>(false);
+  const dailyBackupAttemptedRef = useRef<boolean>(false);
+  const latestFirestoreOrdersRef = useRef<Order[]>([]);
+  const latestRawOrdersRef = useRef<
+    Array<{ docId: string; raw: Record<string, unknown> }>
+  >([]);
+  const latestSolicitacoesRef = useRef<SolicitacaoOrcamento[]>(solicitacoes);
+  const deletedProductIdsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = localStorage.getItem(DELETED_PRODUCTS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            return new Set<string>(parsed.map(String));
+          }
+        }
+      } catch {
+        // Ignore
+      }
+      return new Set<string>();
+    })()
+  );
+
+  const reportFirestoreError = useCallback(
+    (
+      error: unknown,
+      operationType: OperationType,
+      path: string | null
+    ): string => {
+      let friendly = `Erro de sincronização com o Firestore (${operationType} em ${path || 'banco'}).`;
+      try {
+        handleFirestoreError(error, operationType, path);
+      } catch (wrappedError) {
+        const rawMsg =
+          wrappedError instanceof Error
+            ? wrappedError.message
+            : String(wrappedError);
+        try {
+          const parsed = JSON.parse(rawMsg) as { error?: string };
+          const errText = String(parsed.error || '');
+          const lower = errText.toLowerCase();
+          if (
+            lower.includes('quota exceeded') ||
+            lower.includes('resource-exhausted')
+          ) {
+            friendly =
+              'Limite gratuito diário do Firestore atingido. Aguarde a renovação da cota para persistir novas alterações.';
+          } else if (
+            lower.includes('permission-denied') ||
+            lower.includes('insufficient permissions')
+          ) {
+            friendly = `Permissão negada no Firestore ao executar "${operationType}" em "${path || 'coleção'}".`;
+          } else if (errText) {
+            friendly = `Erro no Firestore (${operationType} em ${path || 'coleção'}): ${errText}`;
+          }
+        } catch {
+          // Keep fallback message
+        }
+        setFirestoreErrorBanner(friendly);
+      }
+      return friendly;
+    },
+    []
+  );
+
+  const appendEvent = useCallback(
+    (params: {
+      category: EventCategory;
+      action: string;
+      description: string;
+      reference?: string;
+      delta?: string;
+    }) => {
+      const newEvt = createSystemEvent(params);
+      setEvents((prev) => {
+        const { prunedEvents } = pruneEventLog(
+          [newEvt, ...prev],
+          MAX_EVENT_LOG_ENTRIES
+        );
+        try {
+          localStorage.setItem(
+            EVENTS_STORAGE_KEY,
+            JSON.stringify(prunedEvents)
+          );
+        } catch {
+          // Ignore storage quota
+        }
+        return prunedEvents;
+      });
+    },
+    []
+  );
+
+  const handlePruneEvents = (): number => {
+    let removedTotal = 0;
+    setEvents((prev) => {
+      const { prunedEvents, removedCount } = pruneEventLog(
+        prev,
+        MAX_EVENT_LOG_ENTRIES
+      );
+      removedTotal = removedCount;
+      try {
+        localStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(prunedEvents));
+      } catch {
+        // Ignore storage quota
+      }
+      return prunedEvents;
+    });
+    return removedTotal;
+  };
+
+  const persistProductCodeCounter = async (
+    nextLastCode: number,
+    syncToFirestore: boolean
+  ) => {
+    const safeNext = Math.max(0, Math.floor(Number(nextLastCode) || 0));
+    let resolvedHighWater = safeNext;
+    setProductCodeLastNumber((prev) => {
+      resolvedHighWater = Math.max(prev, safeNext);
+      try {
+        localStorage.setItem(
+          PRODUCT_CODE_COUNTER_STORAGE_KEY,
+          String(resolvedHighWater)
+        );
+      } catch {
+        // Ignore storage quota
+      }
+      return resolvedHighWater;
+    });
+
+    if (syncToFirestore && currentUser && resolvedHighWater > 0) {
+      try {
+        await setDoc(doc(db, 'erp_metadata', 'product_counter'), {
+          lastCode: resolvedHighWater,
+          updatedAt: new Date().toISOString(),
+        });
+      } catch (error) {
+        reportFirestoreError(
+          error,
+          OperationType.WRITE,
+          'erp_metadata/product_counter'
+        );
+      }
+    }
+  };
+
+  // ===========================================================================
+  // BACKUPS CORPORATIVOS INDEPENDENTES DO DISPOSITIVO (FIRESTORE `erp_backups`)
+  // ===========================================================================
+  const getBackupActor = useCallback(
+    () => ({
+      uid: currentUser?.uid || 'admin',
+      email: currentUser?.email || 'admin@temdetudo.local',
+    }),
+    [currentUser]
+  );
+
+  const refreshCloudSnapshots = useCallback(async () => {
+    if (!currentUser) return;
+    setIsLoadingSnapshots(true);
+    setSnapshotsError(null);
+    try {
+      const list = await listCloudBackupSnapshots(db);
+      const { prunedIds } = await pruneExpiredCloudBackups(db, list);
+      const remaining =
+        prunedIds.length > 0
+          ? list.filter((snap) => !prunedIds.includes(snap.id))
+          : list;
+      setCloudSnapshots(remaining);
+      cloudSnapshotsLoadedRef.current = true;
+
+      if (prunedIds.length > 0) {
+        appendEvent({
+          category: 'Sistema',
+          action: 'Retenção de Backups (14 dias) Aplicada',
+          description: `${prunedIds.length} snapshot(s) expirado(s) removido(s) automaticamente da coleção erp_backups.`,
+          reference: 'erp_backups',
+          delta: `-${prunedIds.length} expirado(s)`,
+        });
+      }
+    } catch (error) {
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.LIST,
+        'erp_backups'
+      );
+      setSnapshotsError(friendly);
+    } finally {
+      setIsLoadingSnapshots(false);
+    }
+  }, [currentUser, appendEvent, reportFirestoreError]);
+
+  useEffect(() => {
+    if (!authReady || !currentUser) {
+      setCloudSnapshots([]);
+      cloudSnapshotsLoadedRef.current = false;
+      dailyBackupAttemptedRef.current = false;
+      return;
+    }
+    void refreshCloudSnapshots();
+  }, [authReady, currentUser, refreshCloudSnapshots]);
+
+  const handleCreateCloudSnapshot = useCallback(
+    async (
+      kind: 'manual' | 'daily'
+    ): Promise<{
+      ok: boolean;
+      message: string;
+      snapshot?: ErpCloudBackupDocument;
+    }> => {
+      try {
+        const snapshot = buildErpBackupDocument({
+          products,
+          solicitacoes,
+          orders,
+          kind,
+          actor: getBackupActor(),
+        });
+        await persistCloudBackupSnapshot(db, snapshot);
+        setCloudSnapshots((prev) =>
+          [snapshot, ...prev.filter((s) => s.id !== snapshot.id)].sort(
+            (a, b) => b.createdAtMs - a.createdAtMs
+          )
+        );
+        appendEvent({
+          category: 'Sistema',
+          action:
+            kind === 'daily'
+              ? 'Snapshot Diário Gravado no Firestore'
+              : 'Snapshot Manual Gravado no Firestore',
+          description: `Backup "${snapshot.label}" persistido na nuvem (erp_backups) com ${snapshot.summary.productsCount} produto(s) e ${snapshot.summary.quotesCount} orçamento(s). Checksum ${snapshot.checksum}.`,
+          reference: snapshot.id,
+          delta: `${snapshot.summary.productsCount} SKUs · ${snapshot.summary.quotesCount} orçamentos`,
+        });
+        setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+        return {
+          ok: true,
+          message: `Snapshot "${snapshot.label}" persistido com sucesso no Firestore (${snapshot.checksum}).`,
+          snapshot,
+        };
+      } catch (error) {
+        const msg =
+          error instanceof Error
+            ? error.message
+            : 'Falha ao gravar snapshot no Firestore.';
+        reportFirestoreError(error, OperationType.WRITE, 'erp_backups');
+        return { ok: false, message: msg };
+      }
+    },
+    [products, solicitacoes, orders, getBackupActor, appendEvent, reportFirestoreError]
+  );
+
+  // Gera automaticamente 1 snapshot diário na nuvem por dia quando os dados reais carregam
+  useEffect(() => {
+    if (
+      !authReady ||
+      !currentUser ||
+      !firestoreConnected ||
+      !initialProductsLoadedRef.current ||
+      !initialSolicitacoesLoadedRef.current ||
+      !cloudSnapshotsLoadedRef.current ||
+      dailyBackupAttemptedRef.current
+    ) {
+      return;
+    }
+    if (products.length === 0 && orders.length === 0) {
+      return;
+    }
+
+    const todayKey = getLocalDateKeyYYYYMMDD(new Date());
+    const alreadyHasDailyToday = cloudSnapshots.some(
+      (snap) => snap.kind === 'daily' && snap.backupDateKey === todayKey
+    );
+
+    dailyBackupAttemptedRef.current = true;
+    if (!alreadyHasDailyToday) {
+      void handleCreateCloudSnapshot('daily');
+    }
+  }, [
+    authReady,
+    currentUser,
+    firestoreConnected,
+    products.length,
+    orders.length,
+    cloudSnapshots,
+    handleCreateCloudSnapshot,
+  ]);
+
+  const handleDeleteCloudSnapshot = async (
+    snapshotId: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      await deleteCloudBackupSnapshot(db, snapshotId);
+      setCloudSnapshots((prev) => prev.filter((s) => s.id !== snapshotId));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Snapshot de Backup Excluído',
+        description: `Snapshot ${snapshotId} removido da coleção erp_backups no Firestore.`,
+        reference: snapshotId,
+        delta: 'Removido',
+      });
+      return {
+        ok: true,
+        message: `Snapshot ${snapshotId} excluído do Firestore com sucesso.`,
+      };
+    } catch (error) {
+      const msg = reportFirestoreError(
+        error,
+        OperationType.DELETE,
+        `erp_backups/${snapshotId}`
+      );
+      return { ok: false, message: msg };
+    }
+  };
+
+  const handleExportCurrentJsonBackup = async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    try {
+      const snapshot = buildErpBackupDocument({
+        products,
+        solicitacoes,
+        orders,
+        kind: 'manual',
+        actor: getBackupActor(),
+        label: `Exportação JSON v2 (${getLocalDateKeyYYYYMMDD(new Date())})`,
+      });
+      const filename = downloadBackupSnapshotJson(snapshot);
+      appendEvent({
+        category: 'Sistema',
+        action: 'Backup Completo Exportado (.JSON v2)',
+        description: `Arquivo "${filename}" exportado com checksum ${snapshot.checksum} (${snapshot.summary.productsCount} produto(s), ${snapshot.summary.quotesCount} orçamento(s)).`,
+        reference: filename,
+        delta: `${snapshot.summary.productsCount} SKUs · ${snapshot.summary.quotesCount} orçamentos`,
+      });
+      return {
+        ok: true,
+        message: `Arquivo "${filename}" baixado com integridade verificável (${snapshot.checksum}).`,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Falha ao gerar arquivo JSON de backup.',
+      };
+    }
+  };
+
+  const handleBuildRestorePreview = (
+    snapshot: ErpCloudBackupDocument,
+    meta?: { isLegacyV1?: boolean; checksumVerified?: boolean }
+  ): RestorePreviewPlan => {
+    return analyzeBackupRestorePlan(
+      snapshot,
+      { products, solicitacoes, orders },
+      meta
+    );
+  };
+
+  const handleExecuteRestorePlan = async (params: {
+    plan: RestorePreviewPlan;
+    overwriteNewerRecords: boolean;
+    explicitOverwriteConfirmed: boolean;
+    onProgress: (event: RestoreProgressEvent) => void;
+  }): Promise<RestoreExecutionReport> => {
+    // Libera IDs que possam estar na lista local de exclusão antes de restaurar no Firestore
+    for (const prodEntry of params.plan.snapshot.products) {
+      deletedProductIdsRef.current.delete(prodEntry.id);
+      deletedProductIdsRef.current.delete(prodEntry.data.sku);
+    }
+    try {
+      localStorage.setItem(
+        DELETED_PRODUCTS_STORAGE_KEY,
+        JSON.stringify(Array.from(deletedProductIdsRef.current))
+      );
+    } catch {
+      // Ignore
+    }
+
+    const report = await executeSafeRestoreWithAdapter({
+      plan: params.plan,
+      currentState: { products, solicitacoes, orders },
+      adapter: backupRestoreAdapter,
+      actor: getBackupActor(),
+      overwriteNewerRecords: params.overwriteNewerRecords,
+      explicitOverwriteConfirmed: params.explicitOverwriteConfirmed,
+      onProgress: params.onProgress,
+    });
+
+    const restoredHighWater = getHighestSequentialProductCode(
+      params.plan.snapshot.products.map((p) => p.data),
+      productCodeLastNumber
+    );
+    if (restoredHighWater > productCodeLastNumber) {
+      void persistProductCodeCounter(restoredHighWater, true);
+    }
+
+    appendEvent({
+      category: 'Sistema',
+      action: 'Restauração Segura de Backup Executada',
+      description: `Restauração a partir de "${params.plan.snapshotLabel}": ${report.summary.restoredCount} restaurado(s), ${report.summary.overwrittenNewerCount} sobrescrito(s), ${report.summary.preservedNewerCount} preservado(s), ${report.summary.failedCount} falha(s).`,
+      reference: params.plan.snapshotId,
+      delta: `${report.summary.restoredCount + report.summary.overwrittenNewerCount} aplicados`,
+    });
+
+    setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+    void refreshCloudSnapshots();
+    return report;
+  };
+
+  const handleRollbackRestore = async (params: {
+    rollbackSnapshot: ErpCloudBackupDocument;
+    onProgress: (event: RestoreProgressEvent) => void;
+  }): Promise<RestoreExecutionReport> => {
+    const report = await executeRestoreRollback({
+      rollbackSnapshot: params.rollbackSnapshot,
+      currentState: { products, solicitacoes, orders },
+      adapter: backupRestoreAdapter,
+      actor: getBackupActor(),
+      onProgress: params.onProgress,
+    });
+
+    appendEvent({
+      category: 'Sistema',
+      action: 'Reversão (Rollback) de Restauração Executada',
+      description: `Estado anterior restaurado via "${params.rollbackSnapshot.label}": ${report.summary.restoredCount + report.summary.overwrittenNewerCount} registro(s) revertido(s), ${report.summary.failedCount} falha(s).`,
+      reference: params.rollbackSnapshot.id,
+      delta: 'Rollback concluído',
+    });
+
+    setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+    void refreshCloudSnapshots();
+    return report;
+  };
+
+  // ===========================================================================
+  // 1. SINCRONIZAÇÃO EM TEMPO REAL COM O FIREBASE FIRESTORE
+  // ===========================================================================
+  useEffect(() => {
+    if (!authReady || !currentUser) {
+      return;
+    }
+
+    const unsubscribeProductCounter = onSnapshot(
+      doc(db, 'erp_metadata', 'product_counter'),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data() as { lastCode?: unknown };
+          const remoteLast = Number(data?.lastCode ?? 0);
+          if (Number.isFinite(remoteLast) && remoteLast >= 0) {
+            setProductCodeLastNumber((prev) => {
+              const merged = Math.max(prev, Math.floor(remoteLast));
+              try {
+                localStorage.setItem(
+                  PRODUCT_CODE_COUNTER_STORAGE_KEY,
+                  String(merged)
+                );
+              } catch {
+                // Ignore
+              }
+              return merged;
+            });
+          }
+        }
+      },
+      (error) => {
+        reportFirestoreError(
+          error,
+          OperationType.GET,
+          'erp_metadata/product_counter'
+        );
+      }
+    );
+
+    const productsQuery = query(
+      collection(db, 'products'),
+      where('stock', '>=', 0)
+    );
+
+    const unsubscribeProducts = onSnapshot(
+      productsQuery,
+      async (snapshot) => {
+        setFirestoreConnected(true);
+        initialProductsLoadedRef.current = true;
+        if (snapshot.empty) {
+          setProducts([]);
+          try {
+            localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify([]));
+          } catch {
+            // Ignore
+          }
+          setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+          return;
+        }
+
+        const rawProductDocs = snapshot.docs.map((docSnap) => ({
+          docId: docSnap.id,
+          product: normalizeFirestoreProduct(
+            docSnap.id,
+            docSnap.data() as Record<string, unknown>
+          ),
+        }));
+
+        const demoDocs = rawProductDocs.filter(({ product }) =>
+          isDemoSeedProduct(product)
+        );
+        for (const item of demoDocs) {
+          try {
+            await deleteDoc(doc(db, 'products', item.docId));
+          } catch {
+            // Ignore
+          }
+        }
+
+        const loadedProducts = rawProductDocs
+          .filter(({ product }) => !isDemoSeedProduct(product))
+          .map(({ product }) => product)
+          .filter(
+            (prod) =>
+              !deletedProductIdsRef.current.has(prod.id) &&
+              !deletedProductIdsRef.current.has(prod.sku)
+          )
+          .sort(compareProductCodes);
+
+        const maxLoadedCode = getHighestSequentialProductCode(
+          loadedProducts,
+          0
+        );
+        if (maxLoadedCode > 0) {
+          setProductCodeLastNumber((prev) => {
+            const merged = Math.max(prev, maxLoadedCode);
+            try {
+              localStorage.setItem(
+                PRODUCT_CODE_COUNTER_STORAGE_KEY,
+                String(merged)
+              );
+            } catch {
+              // Ignore
+            }
+            return merged;
+          });
+        }
+
+        setProducts(loadedProducts);
+        try {
+          localStorage.setItem(
+            PRODUCTS_STORAGE_KEY,
+            JSON.stringify(loadedProducts)
+          );
+        } catch {
+          // Ignore storage quota
+        }
+        setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'products');
+      }
+    );
+
+    const ordersQuery = query(
+      collection(db, 'orders'),
+      where('itemsCount', '>=', 1)
+    );
+
+    const unsubscribeOrders = onSnapshot(
+      ordersQuery,
+      (snapshot) => {
+        setFirestoreConnected(true);
+        const rawOrderEntries = snapshot.docs.map((docSnap) => ({
+          docId: docSnap.id,
+          raw: docSnap.data() as Record<string, unknown>,
+        }));
+        latestRawOrdersRef.current = rawOrderEntries;
+        setRawOrdersDocs(rawOrderEntries);
+
+        const firestoreOrders = rawOrderEntries
+          .map(({ docId, raw }) => normalizeFirestoreOrder(docId, raw))
+          .filter((order) => !isHypotheticalOrder(order));
+
+        latestFirestoreOrdersRef.current = firestoreOrders;
+
+        const currentCotFromSolicitacoes = latestSolicitacoesRef.current.map(
+          (sol) => convertSolicitacaoToOrderForPricing(sol)
+        );
+
+        if (initialOrdersLoadedRef.current) {
+          for (const ord of firestoreOrders) {
+            if (!knownFirestoreOrderIdsRef.current.has(ord.id)) {
+              const hasMatchingCot = currentCotFromSolicitacoes.some(
+                (cot) =>
+                  cot.canonicalId === ord.canonicalId ||
+                  cot.solicitacaoId === ord.id ||
+                  areOrdersDuplicateLandingPagePair(cot, ord)
+              );
+              if (!hasMatchingCot) {
+                triggerIncomingQuoteAlert({
+                  protocol: ord.protocol,
+                  customerName: ord.customerName,
+                });
+                appendEvent({
+                  category: 'Orçamentos',
+                  action: 'Novo Orçamento Recebido da Loja',
+                  description: `${ord.customerName} enviou solicitação para ${ord.vehicleInfo}.`,
+                  reference: ord.protocol,
+                  delta: `${ord.itemsCount} un. solicitadas`,
+                });
+              }
+            }
+          }
+        }
+        knownFirestoreOrderIdsRef.current = new Set(
+          firestoreOrders.map((o) => o.id)
+        );
+        initialOrdersLoadedRef.current = true;
+
+        setOrders((prevOrders) => {
+          const cleanPrevOrders = filterOutHypotheticalOrders(prevOrders);
+          const currentCotOrders = cleanPrevOrders.filter(
+            (o) =>
+              Boolean(o.solicitacaoId) ||
+              Boolean(o.canonicalId) ||
+              o.id.startsWith('ord-from-') ||
+              o.protocol.toUpperCase().startsWith('#COT')
+          );
+
+          const cotIdSet = new Set(
+            currentCotOrders.map(
+              (c) => c.canonicalId || c.solicitacaoId || c.id
+            )
+          );
+          const standaloneOrders = firestoreOrders.filter(
+            (o) => !cotIdSet.has(o.id) && !cotIdSet.has(o.canonicalId || '')
+          );
+
+          const combined = deduplicateAndMergeOrders(
+            currentCotOrders,
+            standaloneOrders,
+            []
+          );
+          try {
+            localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(combined));
+          } catch {
+            // Ignore
+          }
+          return combined;
+        });
+
+        setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'orders');
+      }
+    );
+
+    const solicitacoesQuery = query(
+      collection(db, 'solicitacoes_orcamento'),
+      where('status', 'in', ['pendente', 'respondido', 'fechado', 'cancelado'])
+    );
+
+    const unsubscribeSolicitacoes = onSnapshot(
+      solicitacoesQuery,
+      (snapshot) => {
+        setFirestoreConnected(true);
+        const rawSolEntries = snapshot.docs.map((docSnap) => ({
+          docId: docSnap.id,
+          raw: docSnap.data() as Record<string, unknown>,
+        }));
+        setRawSolicitacoesDocs(rawSolEntries);
+
+        if (snapshot.empty) {
+          knownSolicitacaoIdsRef.current = new Set();
+          initialSolicitacoesLoadedRef.current = true;
+          latestSolicitacoesRef.current = [];
+          setSolicitacoes([]);
+          setOrders((prevOrders) => {
+            const remaining = filterOutHypotheticalOrders(prevOrders).filter(
+              (o) =>
+                !o.solicitacaoId &&
+                !o.id.startsWith('ord-from-') &&
+                !o.protocol.toUpperCase().startsWith('#COT')
+            );
+            try {
+              localStorage.setItem(
+                ORDERS_STORAGE_KEY,
+                JSON.stringify(remaining)
+              );
+            } catch {
+              // Ignore
+            }
+            return remaining;
+          });
+          try {
+            localStorage.setItem(SOLICITACOES_STORAGE_KEY, JSON.stringify([]));
+          } catch {
+            // Ignore
+          }
+          setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+          return;
+        }
+
+        const loadedSolicitacoes = rawSolEntries
+          .map(({ docId, raw }) => normalizeSolicitacaoOrcamento(docId, raw))
+          .filter((sol) => !isHypotheticalSolicitacao(sol))
+          .sort((a, b) => b.timestamp_ms - a.timestamp_ms);
+
+        latestSolicitacoesRef.current = loadedSolicitacoes;
+
+        const canonicalRecords = rawSolEntries
+          .map(({ docId, raw }) =>
+            normalizeRawToCanonicalQuote(docId, raw, 'solicitacoes_orcamento')
+          )
+          .filter((rec) => !isHypotheticalOrder(canonicalQuoteToOrder(rec)))
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+        const activeDraft = activeDraftRef.current;
+        if (activeDraft) {
+          const matchingRemote = canonicalRecords.find(
+            (r) => r.canonicalId === activeDraft.canonicalId
+          );
+          if (matchingRemote) {
+            const reconciliation = reconcileIncomingSnapshotWithActiveDraft(
+              matchingRemote,
+              activeDraft
+            );
+            if (reconciliation.conflictDetected) {
+              setActiveQuoteConflict({
+                canonicalId: matchingRemote.canonicalId,
+                expectedVersion: activeDraft.baseVersion,
+                remoteVersion: matchingRemote.version,
+                remoteStatus: matchingRemote.canonicalStatus,
+                remoteUpdatedAt: matchingRemote.updatedAt,
+                remoteRecord: matchingRemote,
+              });
+            }
+          }
+        }
+
+        const dupRecognition = detectDuplicateOrderLinks(
+          canonicalRecords,
+          latestRawOrdersRef.current
+        );
+
+        const canonicalOrdersList: Order[] = canonicalRecords.map((rec) => {
+          const mergedDups = Array.from(
+            new Set([
+              ...rec.recognizedDuplicateIds,
+              ...(dupRecognition.duplicatesByCanonicalId[rec.canonicalId] ||
+                []),
+            ])
+          );
+          return canonicalQuoteToOrder({
+            ...rec,
+            recognizedDuplicateIds: mergedDups,
+          });
+        });
+
+        if (initialSolicitacoesLoadedRef.current) {
+          for (const sol of loadedSolicitacoes) {
+            if (!knownSolicitacaoIdsRef.current.has(sol.id)) {
+              triggerIncomingQuoteAlert({
+                protocol: sol.protocolo,
+                customerName: sol.nome_cliente,
+              });
+            }
+          }
+        }
+
+        knownSolicitacaoIdsRef.current = new Set(
+          loadedSolicitacoes.map((s) => s.id)
+        );
+        initialSolicitacoesLoadedRef.current = true;
+
+        setSolicitacoes(loadedSolicitacoes);
+        try {
+          localStorage.setItem(
+            SOLICITACOES_STORAGE_KEY,
+            JSON.stringify(loadedSolicitacoes)
+          );
+        } catch {
+          // Ignore storage quota
+        }
+
+        setOrders(() => {
+          const standaloneOrderIdSet = new Set(
+            dupRecognition.standaloneOrderIds
+          );
+          const standaloneLegacyOrders =
+            latestFirestoreOrdersRef.current.filter((ord) =>
+              standaloneOrderIdSet.has(ord.id)
+            );
+          const combined = deduplicateAndMergeOrders(
+            canonicalOrdersList,
+            standaloneLegacyOrders,
+            []
+          );
+          try {
+            localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(combined));
+          } catch {
+            // Ignore
+          }
+          return combined;
+        });
+
+        setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      },
+      (error) => {
+        reportFirestoreError(
+          error,
+          OperationType.LIST,
+          'solicitacoes_orcamento'
+        );
+      }
+    );
+
+    return () => {
+      unsubscribeProductCounter();
+      unsubscribeProducts();
+      unsubscribeOrders();
+      unsubscribeSolicitacoes();
+    };
+  }, [authReady, currentUser, appendEvent, reportFirestoreError]);
+
+  const persistAndBroadcastOrders = (nextOrders: Order[]) => {
+    setOrders(nextOrders);
+    try {
+      localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(nextOrders));
+    } catch {
+      // Ignore storage quota errors
+    }
+    setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+  };
+
+  const filteredProducts = useMemo(
+    () => filterProducts(products, catalogFilters),
+    [products, catalogFilters]
+  );
+
+  const deduplicatedOrders = useMemo(
+    () => deduplicateOrdersForMetrics(orders),
+    [orders]
+  );
+
+  const metrics = useMemo(
+    () => calculateDashboardMetrics(products, deduplicatedOrders),
+    [products, deduplicatedOrders]
+  );
+
+  // ===========================================================================
+  // HANDLERS DE PRODUTOS E ESTOQUE (CONFIRMAÇÃO SOMENTE APÓS FIRESTORE REAL)
+  // ===========================================================================
+  const handleOpenNewProduct = () => {
+    setEditingProduct(null);
+    setProductSaveError(null);
+    navigateToTab('form');
+  };
+
+  const handleEditProduct = (product: Product) => {
+    setEditingProduct(product);
+    setProductSaveError(null);
+    navigateToTab('form');
+  };
+
+  const handleSaveProduct = async (productData: {
+    id: string;
+    sku: string;
+    name: string;
+    oem: string;
+    category: string;
+    system: string;
+    vehicleModel: string;
+    vehicleYear: string;
+    licensePlate: string;
+    chassis: string;
+    application: string;
+    stock: number;
+    demo: boolean;
+    madeToOrder?: boolean;
+    costPrice?: number;
+  }): Promise<{ ok: boolean; errorMessage?: string }> => {
+    setIsSavingProduct(true);
+    setProductSaveError(null);
+
+    const isEditing =
+      Boolean(editingProduct) || products.some((p) => p.id === productData.id);
+    const previousProduct = products.find((p) => p.id === productData.id);
+
+    const nextSeq = !isEditing
+      ? getNextSequentialProductCode(products, productCodeLastNumber)
+      : null;
+
+    const resolvedProductData = nextSeq
+      ? {
+          ...productData,
+          id: nextSeq.formattedCode,
+          sku: nextSeq.formattedCode,
+        }
+      : productData;
+
+    const payload = toFirestoreProductPayload(resolvedProductData);
+
+    try {
+      // Persiste primeiro no Firestore — sem falsa confirmação antes da gravação real
+      await setDoc(doc(db, 'products', payload.id), payload);
+
+      deletedProductIdsRef.current.delete(payload.id);
+      deletedProductIdsRef.current.delete(payload.sku);
+      try {
+        localStorage.setItem(
+          DELETED_PRODUCTS_STORAGE_KEY,
+          JSON.stringify(Array.from(deletedProductIdsRef.current))
+        );
+      } catch {
+        // Ignore
+      }
+
+      const savedProduct: Product = {
+        ...payload,
+        application: resolvedProductData.application,
+        vehicleModel: resolvedProductData.vehicleModel,
+        vehicleYear: resolvedProductData.vehicleYear,
+        licensePlate: resolvedProductData.licensePlate,
+        chassis: resolvedProductData.chassis,
+        stockStatus: resolvedProductData.madeToOrder
+          ? 'Sob Encomenda'
+          : getStockStatusFromQuantity(payload.stock),
+        madeToOrder: Boolean(resolvedProductData.madeToOrder),
+        costPrice: resolvedProductData.costPrice,
+        referencePrice: previousProduct?.referencePrice,
+      };
+
+      setProducts((prev) => {
+        const exists = prev.some((p) => p.id === payload.id);
+        const next = (
+          exists
+            ? prev.map((p) => (p.id === payload.id ? savedProduct : p))
+            : [savedProduct, ...prev]
+        ).sort(compareProductCodes);
+        try {
+          localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+
+      if (nextSeq) {
+        void persistProductCodeCounter(nextSeq.codeNumber, true);
+      }
+
+      const vehicleSummary = `${resolvedProductData.vehicleModel} (${resolvedProductData.vehicleYear})${
+        resolvedProductData.licensePlate
+          ? ` · Placa ${resolvedProductData.licensePlate}`
+          : ''
+      }`;
+
+      appendEvent({
+        category: 'Produtos',
+        action: isEditing
+          ? 'Cadastro de Produto Atualizado'
+          : 'Novo Produto Cadastrado',
+        description: isEditing
+          ? `Peça "${payload.name}" atualizada para ${vehicleSummary}.`
+          : `Peça "${payload.name}" cadastrada com código automático ${payload.sku} para ${vehicleSummary}.`,
+        reference: payload.sku,
+        delta:
+          isEditing && previousProduct
+            ? `Estoque: ${previousProduct.stock} un. → ${payload.stock} un.`
+            : `Saldo inicial: ${payload.stock} un.`,
+      });
+
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      setEditingProduct(null);
+      navigateToTab('catalog');
+      return { ok: true };
+    } catch (error) {
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        `products/${payload.id}`
+      );
+      setProductSaveError(friendly);
+      return { ok: false, errorMessage: friendly };
+    } finally {
+      setIsSavingProduct(false);
+    }
+  };
+
+  const handleDeleteProduct = async (
+    productId: string
+  ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    const removedProduct = products.find(
+      (p) => p.id === productId || p.sku === productId
+    );
+    const highWaterBeforeDelete = getHighestSequentialProductCode(
+      removedProduct ? [removedProduct, ...products] : products,
+      productCodeLastNumber
+    );
+
+    try {
+      await deleteDoc(doc(db, 'products', productId));
+
+      if (highWaterBeforeDelete > 0) {
+        void persistProductCodeCounter(highWaterBeforeDelete, true);
+      }
+
+      deletedProductIdsRef.current.add(productId);
+      if (removedProduct?.sku) {
+        deletedProductIdsRef.current.add(removedProduct.sku);
+      }
+      try {
+        localStorage.setItem(
+          DELETED_PRODUCTS_STORAGE_KEY,
+          JSON.stringify(Array.from(deletedProductIdsRef.current))
+        );
+      } catch {
+        // Ignore
+      }
+
+      setProducts((prev) => {
+        const next = prev.filter(
+          (p) => p.id !== productId && p.sku !== productId
+        );
+        try {
+          localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+
+      appendEvent({
+        category: 'Produtos',
+        action: 'Produto Removido do Catálogo',
+        description: removedProduct
+          ? `A peça "${removedProduct.name}" foi excluída do catálogo e do Firestore.`
+          : `A peça de código ${productId} foi excluída do catálogo e do Firestore.`,
+        reference: removedProduct?.sku || productId,
+        delta: 'Removido',
+      });
+
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      return { ok: true };
+    } catch (error) {
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.DELETE,
+        `products/${productId}`
+      );
+      return { ok: false, errorMessage: friendly };
+    }
+  };
+
+  const handleQuickStockChange = async (
+    product: Product,
+    nextStock: number
+  ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    const previousStock = product.stock ?? 0;
+    const safeStock = Math.min(
+      1000000,
+      Math.max(0, Math.floor(Number(nextStock) || 0))
+    );
+    if (previousStock === safeStock) return { ok: true };
+
+    const payload = toFirestoreProductPayload({
+      ...product,
+      stock: safeStock,
+    });
+
+    try {
+      await setDoc(doc(db, 'products', payload.id), payload);
+
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === payload.id
+            ? {
+                ...p,
+                stock: safeStock,
+                stockStatus: p.madeToOrder
+                  ? 'Sob Encomenda'
+                  : getStockStatusFromQuantity(safeStock),
+              }
+            : p
+        )
+      );
+
+      appendEvent({
+        category: 'Estoque',
+        action:
+          safeStock > previousStock
+            ? 'Entrada / Aumento de Saldo em Estoque'
+            : 'Baixa / Redução de Saldo em Estoque',
+        description: `Ajuste de saldo físico para "${product.name}" (${product.category}).`,
+        reference: product.sku,
+        delta: `${previousStock} un. → ${safeStock} un.`,
+      });
+
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      return { ok: true };
+    } catch (error) {
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `products/${payload.id}`
+      );
+      return { ok: false, errorMessage: friendly };
+    }
+  };
+
+  const handleBatchDeleteProducts = async (
+    productIds: string[]
+  ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    const { deletedProducts } = applyBatchDeleteProducts(products, productIds);
+    if (deletedProducts.length === 0) return { ok: true };
+
+    const highWaterBeforeBatchDelete = getHighestSequentialProductCode(
+      products,
+      productCodeLastNumber
+    );
+    if (highWaterBeforeBatchDelete > 0) {
+      void persistProductCodeCounter(highWaterBeforeBatchDelete, true);
+    }
+
+    const succeededIds = new Set<string>();
+    const failedSkus: string[] = [];
+
+    for (const prod of deletedProducts) {
+      try {
+        await deleteDoc(doc(db, 'products', prod.id));
+        succeededIds.add(prod.id);
+        deletedProductIdsRef.current.add(prod.id);
+        deletedProductIdsRef.current.add(prod.sku);
+      } catch (error) {
+        failedSkus.push(prod.sku);
+        reportFirestoreError(
+          error,
+          OperationType.DELETE,
+          `products/${prod.id}`
+        );
+      }
+    }
+
+    if (succeededIds.size > 0) {
+      setProducts((prev) => {
+        const remaining = prev.filter((p) => !succeededIds.has(p.id));
+        try {
+          localStorage.setItem(
+            DELETED_PRODUCTS_STORAGE_KEY,
+            JSON.stringify(Array.from(deletedProductIdsRef.current))
+          );
+          localStorage.setItem(
+            PRODUCTS_STORAGE_KEY,
+            JSON.stringify(remaining)
+          );
+        } catch {
+          // Ignore
+        }
+        return remaining;
+      });
+
+      const deletedList = deletedProducts.filter((p) => succeededIds.has(p.id));
+      const skuPreview = deletedList
+        .slice(0, 4)
+        .map((p) => p.sku)
+        .join(', ');
+
+      appendEvent({
+        category: 'Produtos',
+        action: 'Exclusão em Lote de Produtos no Catálogo',
+        description: `${deletedList.length} peça(s) excluída(s) em lote no Firestore (${skuPreview}${deletedList.length > 4 ? '...' : ''}).`,
+        reference: `${deletedList.length} SKUs`,
+        delta: `-${deletedList.length} registro(s)`,
+      });
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+    }
+
+    if (failedSkus.length > 0) {
+      return {
+        ok: false,
+        errorMessage: `Falha ao excluir ${failedSkus.length} peça(s) no Firestore (${failedSkus.slice(0, 4).join(', ')}).`,
+      };
+    }
+    return { ok: true };
+  };
+
+  const handleBatchUpdateCategory = async (
+    productIds: string[],
+    newCategory: string
+  ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    const { affectedProducts } = applyBatchCategoryUpdate(
+      products,
+      productIds,
+      newCategory
+    );
+    if (affectedProducts.length === 0) return { ok: true };
+
+    const succeededMap = new Map<string, Product>();
+    const failedSkus: string[] = [];
+
+    for (const prod of affectedProducts) {
+      const payload = toFirestoreProductPayload(prod);
+      try {
+        await setDoc(doc(db, 'products', payload.id), payload);
+        succeededMap.set(prod.id, prod);
+      } catch (error) {
+        failedSkus.push(prod.sku);
+        reportFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `products/${payload.id}`
+        );
+      }
+    }
+
+    if (succeededMap.size > 0) {
+      setProducts((prev) => {
+        const next = prev.map((p) => succeededMap.get(p.id) ?? p);
+        try {
+          localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+
+      appendEvent({
+        category: 'Produtos',
+        action: 'Categoria Alterada em Lote no Catálogo',
+        description: `${succeededMap.size} peça(s) movida(s) em lote para a categoria "${newCategory}" no Firestore.`,
+        reference: `${succeededMap.size} SKUs`,
+        delta: newCategory,
+      });
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+    }
+
+    if (failedSkus.length > 0) {
+      return {
+        ok: false,
+        errorMessage: `Falha ao atualizar categoria de ${failedSkus.length} peça(s) (${failedSkus.slice(0, 4).join(', ')}).`,
+      };
+    }
+    return { ok: true };
+  };
+
+  // ===========================================================================
+  // HANDLERS TRANSACIONAIS CANÔNICOS (MÁQUINA DE ESTADOS, PROPOSTA, MIGRAÇÃO)
+  // ===========================================================================
+  const getCurrentActorContext = (options?: {
+    reason?: string;
+    authorizedByAdmin?: boolean;
+  }) => ({
+    uid: currentUser?.uid || 'admin',
+    email: currentUser?.email || 'admin@temdetudo',
+    role: 'admin' as const,
+    reason: options?.reason,
+    authorizedByAdmin: options?.authorizedByAdmin,
+  });
+
+  const handleTransitionOrderStatus = async (
+    order: Order,
+    targetStatus: CanonicalQuoteStatus,
+    options?: { reason?: string; authorizedByAdmin?: boolean }
+  ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    const canonicalId =
+      order.canonicalId ||
+      order.solicitacaoId ||
+      order.id.replace(/^ord-from-/, '');
+    const expectedVersion = Math.max(1, Number(order.version ?? 1) || 1);
+
+    setOrdersOperationFeedback(null);
+
+    try {
+      const result = await executeCanonicalStatusTransition(canonicalAdapter, {
+        canonicalId,
+        targetStatus,
+        expectedVersion,
+        actor: getCurrentActorContext(options),
+      });
+
+      if (!result.ok) {
+        const type =
+          result.errorCode === 'CONCURRENCY_CONFLICT' ? 'conflict' : 'error';
+        const message =
+          result.message || 'Falha ao executar transição de status.';
+        setOrdersOperationFeedback({ type, message });
+        if (result.errorCode === 'INSUFFICIENT_STOCK') {
+          appendEvent({
+            category: 'Estoque',
+            action: 'Venda Bloqueada por Estoque Insuficiente',
+            description: message,
+            reference: order.protocol,
+            delta: 'Bloqueio transacional',
+          });
+        }
+        return { ok: false, errorMessage: message };
+      }
+
+      if (result.record) {
+        const updatedOrder = canonicalQuoteToOrder(result.record);
+        setOrders((prev) =>
+          prev.map((o) =>
+            (o.canonicalId || o.solicitacaoId || o.id) === canonicalId
+              ? {
+                  ...updatedOrder,
+                  recognizedDuplicateIds:
+                    o.recognizedDuplicateIds ||
+                    updatedOrder.recognizedDuplicateIds,
+                }
+              : o
+          )
+        );
+      }
+
+      appendEvent({
+        category: 'Orçamentos',
+        action: options?.authorizedByAdmin
+          ? 'Transição Crítica Autorizada por Administrador'
+          : 'Status Comercial Atualizado (Máquina de Estados)',
+        description: `${order.customerName} (${order.protocol}) avançou para "${CANONICAL_STATUS_METADATA[targetStatus].label}"${
+          options?.reason ? ` — Motivo: ${options.reason}` : ''
+        }.`,
+        reference: order.protocol,
+        delta: `${CANONICAL_STATUS_METADATA[getEffectiveCanonicalStatus(order)].shortLabel} → ${CANONICAL_STATUS_METADATA[targetStatus].shortLabel}`,
+      });
+
+      if (
+        result.deductedStockSummary &&
+        result.deductedStockSummary.length > 0
+      ) {
+        const summaryText = result.deductedStockSummary
+          .map(
+            (d) =>
+              `${d.sku}: ${d.previousStock} un. → ${d.newStock} un. (-${d.deductedQuantity} un.)`
+          )
+          .join(' · ');
+        appendEvent({
+          category: 'Estoque',
+          action: 'Baixa Transacional Idempotente de Estoque',
+          description: `Venda concluída para ${order.protocol} (${order.customerName})${
+            result.stockOperationId ? ` [${result.stockOperationId}]` : ''
+          }: ${summaryText}.`,
+          reference: result.stockOperationId || order.protocol,
+          delta: summaryText,
+        });
+      }
+
+      if (
+        result.reversedStockSummary &&
+        result.reversedStockSummary.length > 0
+      ) {
+        const reversalText = result.reversedStockSummary
+          .map(
+            (r) =>
+              `${r.sku}: ${r.previousStock} un. → ${r.newStock} un. (+${Math.abs(r.deductedQuantity)} un.)`
+          )
+          .join(' · ');
+        appendEvent({
+          category: 'Estoque',
+          action: 'Estorno Transacional de Estoque por Cancelamento',
+          description: `Cancelamento de venda concluída ${order.protocol} (${order.customerName})${
+            result.stockOperationId ? ` [${result.stockOperationId}]` : ''
+          }: ${reversalText}.`,
+          reference: result.stockOperationId || order.protocol,
+          delta: reversalText,
+        });
+        setOrdersOperationFeedback({
+          type: 'success',
+          message: `Venda cancelada com estorno atômico de estoque (${result.stockOperationId || 'estorno gravado'}): ${reversalText}.`,
+        });
+      }
+
+      if (result.partialMirrorFailure) {
+        setOrdersOperationFeedback({
+          type: 'conflict',
+          message: `Status salvo em solicitacoes_orcamento/${canonicalId}, porém o espelho em orders ficou pendente de recuperação. Use "Reconciliar Espelho" para concluir.`,
+        });
+      } else {
+        setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      }
+
+      return { ok: true };
+    } catch (error) {
+      const message = reportFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `solicitacoes_orcamento/${canonicalId}`
+      );
+      setOrdersOperationFeedback({ type: 'error', message });
+      return { ok: false, errorMessage: message };
+    }
+  };
+
+  const handleSaveCanonicalProposal = async (params: {
+    canonicalId: string;
+    expectedVersion: number;
+    targetStatus:
+      | 'proposta_preparada'
+      | 'proposta_disponibilizada'
+      | 'proposta_enviada_confirmada';
+    items: OrderItem[];
+    discountPercent: number;
+    freightCost: number;
+    paymentTerms: string;
+    deliveryLeadTime: string;
+    notes?: string;
+  }): Promise<{
+    ok: boolean;
+    errorMessage?: string;
+    savedRecord?: CanonicalQuoteRecord;
+  }> => {
+    setIsSavingProposal(true);
+    setProposalSaveError(null);
+    try {
+      const canonicalItems: CanonicalItem[] = params.items.map((it) => ({
+        ...(it.lineId ? { lineId: it.lineId } : {}),
+        sku: it.sku,
+        name: it.name,
+        quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+        unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
+        ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost)
+          ? { unitCost: Math.max(0, it.unitCost) }
+          : {}),
+        ...(it.madeToOrder ? { madeToOrder: true } : {}),
+        ...(it.catalogProductId
+          ? { catalogProductId: it.catalogProductId }
+          : {}),
+        ...(it.catalogSku ? { catalogSku: it.catalogSku } : {}),
+      }));
+
+      const result = await executeCanonicalProposalSave(canonicalAdapter, {
+        canonicalId: params.canonicalId,
+        expectedVersion: params.expectedVersion,
+        targetStatus: params.targetStatus,
+        items: canonicalItems,
+        discountPercent: params.discountPercent,
+        freightCost: params.freightCost,
+        paymentTerms: params.paymentTerms,
+        deliveryLeadTime: params.deliveryLeadTime,
+        notes: params.notes,
+        actor: getCurrentActorContext(),
+      });
+
+      if (!result.ok) {
+        if (result.errorCode === 'CONCURRENCY_CONFLICT' && result.conflict) {
+          setActiveQuoteConflict(result.conflict);
+        }
+        const msg = result.message || 'Não foi possível salvar a proposta.';
+        setProposalSaveError(msg);
+        return { ok: false, errorMessage: msg };
+      }
+
+      if (result.record) {
+        const updatedOrder = canonicalQuoteToOrder(result.record);
+        setActiveQuoteConflict(null);
+        setActiveQuoteOrder(updatedOrder);
+        setOrders((prev) =>
+          prev.map((o) =>
+            (o.canonicalId || o.solicitacaoId || o.id) === params.canonicalId
+              ? updatedOrder
+              : o
+          )
+        );
+        appendEvent({
+          category: 'Orçamentos',
+          action: `Proposta Comercial Salva (${CANONICAL_STATUS_METADATA[params.targetStatus].shortLabel})`,
+          description: `Proposta de ${updatedOrder.customerName} gravada na versão v${result.record.version}${
+            result.record.proposal.proposalVersionNumber
+              ? ` (Proposta #${result.record.proposal.proposalVersionNumber})`
+              : ''
+          }.`,
+          reference: updatedOrder.protocol,
+          delta: `Total: ${formatCurrencyBRL(result.record.proposal.finalTotal)}`,
+        });
+      }
+
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      return { ok: true, savedRecord: result.record };
+    } catch (error) {
+      const msg = reportFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `solicitacoes_orcamento/${params.canonicalId}`
+      );
+      setProposalSaveError(msg);
+      return { ok: false, errorMessage: msg };
+    } finally {
+      setIsSavingProposal(false);
+    }
+  };
+
+  const handleReloadLatestQuoteVersion = (
+    latestRecord: CanonicalQuoteRecord
+  ) => {
+    const updatedOrder = canonicalQuoteToOrder(latestRecord);
+    setActiveQuoteOrder(updatedOrder);
+    setActiveQuoteConflict(null);
+    setProposalSaveError(null);
+    setQuoteReloadNonce((n) => n + 1);
+  };
+
+  const handleRecoverMirror = async (canonicalId: string) => {
+    setMigrationBusyDocId(canonicalId);
+    setMigrationFeedback(null);
+    try {
+      const res = await executeMirrorRecovery(canonicalAdapter, canonicalId);
+      if (res.ok) {
+        const msg = `Espelho orders/${canonicalId} reconciliado com sucesso (v${res.record?.version ?? 1}).`;
+        setMigrationFeedback({ type: 'success', message: msg });
+        setOrdersOperationFeedback({ type: 'success', message: msg });
+        appendEvent({
+          category: 'Sistema',
+          action: 'Espelho orders Reconciliado',
+          description: msg,
+          reference: canonicalId,
+          delta: 'Sincronizado',
+        });
+      } else {
+        const msg = res.message || 'Falha ao reconciliar espelho.';
+        setMigrationFeedback({ type: 'error', message: msg });
+        setOrdersOperationFeedback({ type: 'error', message: msg });
+      }
+    } catch (error) {
+      reportFirestoreError(error, OperationType.WRITE, `orders/${canonicalId}`);
+      setMigrationFeedback({
+        type: 'error',
+        message: 'Erro ao reconciliar espelho no Firestore.',
+      });
+    } finally {
+      setMigrationBusyDocId(null);
+    }
+  };
+
+  const handleMigrateSingle = async (item: MigrationInventoryItem) => {
+    setMigrationBusyDocId(item.docId);
+    setMigrationFeedback(null);
+    try {
+      const res = await executeReversibleMigration(canonicalAdapter, {
+        docId: item.docId,
+        sourceCollection: item.sourceCollection,
+        actor: getBackupActor(),
+        recognizedDuplicateIds: item.recognizedDuplicateIds,
+      });
+      if (res.ok && res.record) {
+        const msg = `Documento ${item.protocol} migrado para Contrato Canônico v2 com snapshot de rollback preservado.`;
+        setMigrationFeedback({ type: 'success', message: msg });
+        appendEvent({
+          category: 'Sistema',
+          action: 'Migração Reversível para Contrato Canônico v2',
+          description: msg,
+          reference: item.protocol,
+          delta: 'schema v2 · Rollback ativo',
+        });
+      } else {
+        setMigrationFeedback({
+          type: 'error',
+          message: res.message || 'Falha ao migrar documento.',
+        });
+      }
+    } catch (error) {
+      reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        `${item.sourceCollection}/${item.docId}`
+      );
+      setMigrationFeedback({
+        type: 'error',
+        message: 'Erro ao gravar migração no Firestore.',
+      });
+    } finally {
+      setMigrationBusyDocId(null);
+    }
+  };
+
+  const handleMigrateAllLegacy = async () => {
+    const targets = migrationInventory.items.filter((it) => it.canMigrate);
+    if (targets.length === 0) return;
+
+    setMigrationBusyDocId('__BATCH__');
+    setMigrationFeedback(null);
+    let migratedOk = 0;
+    let failedCount = 0;
+
+    for (const item of targets) {
+      try {
+        const res = await executeReversibleMigration(canonicalAdapter, {
+          docId: item.docId,
+          sourceCollection: item.sourceCollection,
+          actor: getBackupActor(),
+          recognizedDuplicateIds: item.recognizedDuplicateIds,
+        });
+        if (res.ok) migratedOk += 1;
+        else failedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    setMigrationBusyDocId(null);
+    const msg =
+      failedCount === 0
+        ? `Migração em lote concluída: ${migratedOk} documento(s) convertidos para Contrato Canônico v2 com snapshot de rollback salvo.`
+        : `Migração concluída parcialmente: ${migratedOk} migrado(s), ${failedCount} com erro.`;
+    setMigrationFeedback({
+      type: failedCount === 0 ? 'success' : 'error',
+      message: msg,
+    });
+    appendEvent({
+      category: 'Sistema',
+      action: 'Migração Reversível em Lote Executada',
+      description: msg,
+      reference: `${migratedOk} docs`,
+      delta: 'schema v2',
+    });
+  };
+
+  const handleRollbackSingle = async (canonicalId: string) => {
+    setMigrationBusyDocId(canonicalId);
+    setMigrationFeedback(null);
+    try {
+      const res = await executeMigrationRollback(canonicalAdapter, canonicalId);
+      if (res.ok) {
+        const msg = `Rollback concluído para ${canonicalId}: estrutura original restaurada integralmente a partir do snapshot.`;
+        setMigrationFeedback({ type: 'success', message: msg });
+        appendEvent({
+          category: 'Sistema',
+          action: 'Rollback de Migração Executado',
+          description: msg,
+          reference: canonicalId,
+          delta: 'Snapshot restaurado',
+        });
+      } else {
+        setMigrationFeedback({
+          type: 'error',
+          message: res.message || 'Rollback indisponível para este registro.',
+        });
+      }
+    } catch (error) {
+      reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        `solicitacoes_orcamento/${canonicalId}`
+      );
+      setMigrationFeedback({
+        type: 'error',
+        message: 'Erro ao executar rollback no Firestore.',
+      });
+    } finally {
+      setMigrationBusyDocId(null);
+    }
+  };
+
+  const handleCreateCustomSolicitacao = async (data: {
+    nome_cliente: string;
+    whatsapp: string;
+    dados_veiculo: string;
+    peca_solicitada: string;
+    observacoes?: string;
+  }): Promise<{ ok: boolean; errorMessage?: string }> => {
+    const canonicalId = generateCanonicalQuoteId();
+    knownSolicitacaoIdsRef.current.add(canonicalId);
+    knownFirestoreOrderIdsRef.current.add(canonicalId);
+
+    try {
+      const created = await executeCanonicalCreateQuote(
+        canonicalAdapter,
+        {
+          canonicalId,
+          origin: 'erp_manual',
+          customerName: data.nome_cliente.trim(),
+          customerPhone: data.whatsapp.trim(),
+          vehicleSummary: data.dados_veiculo.trim(),
+          rawPartsText: data.peca_solicitada.trim(),
+          notes: data.observacoes?.trim() || '',
+        },
+        getBackupActor()
+      );
+
+      if (created.ok && created.record) {
+        const newOrder = canonicalQuoteToOrder(created.record);
+        persistAndBroadcastOrders([newOrder, ...orders]);
+        appendEvent({
+          category: 'Orçamentos',
+          action: 'Novo Orçamento Canônico Registrado Manualmente',
+          description: `${newOrder.customerName} solicitou "${data.peca_solicitada.trim()}" para ${newOrder.vehicleInfo}.`,
+          reference: newOrder.protocol,
+          delta: 'schema v2 · Espelho synced',
+        });
+        setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+        return { ok: true };
+      }
+
+      knownSolicitacaoIdsRef.current.delete(canonicalId);
+      knownFirestoreOrderIdsRef.current.delete(canonicalId);
+      return {
+        ok: false,
+        errorMessage:
+          created.message || 'Falha ao gravar o pedido manual no Firestore.',
+      };
+    } catch (error) {
+      knownSolicitacaoIdsRef.current.delete(canonicalId);
+      knownFirestoreOrderIdsRef.current.delete(canonicalId);
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.CREATE,
+        `solicitacoes_orcamento/${canonicalId}`
+      );
+      return { ok: false, errorMessage: friendly };
+    }
+  };
+
+  const handleDeleteOrder = async (
+    orderId: string
+  ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    const removed = orders.find((o) => o.id === orderId);
+    const canonicalId =
+      removed?.canonicalId ||
+      removed?.solicitacaoId ||
+      (orderId.startsWith('ord-from-')
+        ? orderId.replace(/^ord-from-/, '')
+        : orderId);
+
+    try {
+      await deleteDoc(doc(db, 'solicitacoes_orcamento', canonicalId));
+      try {
+        await deleteDoc(doc(db, 'orders', canonicalId));
+      } catch {
+        // Espelho pode não existir para documentos legados v1
+      }
+
+      const nextOrders = orders.filter((o) => o.id !== orderId);
+      persistAndBroadcastOrders(nextOrders);
+
+      setSolicitacoes((prev) => {
+        const nextSol = prev.filter((s) => s.id !== canonicalId);
+        latestSolicitacoesRef.current = nextSol;
+        try {
+          localStorage.setItem(
+            SOLICITACOES_STORAGE_KEY,
+            JSON.stringify(nextSol)
+          );
+        } catch {
+          // Ignore
+        }
+        return nextSol;
+      });
+
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Orçamento Excluído Manualmente pelo Administrador',
+        description: removed
+          ? `Registro de orçamento de ${removed.customerName} (${removed.vehicleInfo}) foi excluído do Firestore.`
+          : `Orçamento ${orderId} foi excluído do Firestore.`,
+        reference: removed?.protocol || orderId,
+        delta: 'Removido',
+      });
+
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+      return { ok: true };
+    } catch (error) {
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.DELETE,
+        `solicitacoes_orcamento/${canonicalId}`
+      );
+      return { ok: false, errorMessage: friendly };
+    }
+  };
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    newStatus: OrderStatus
+  ) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+    if (!targetOrder) return;
+    const mappedTarget: CanonicalQuoteStatus =
+      newStatus === 'Cancelado'
+        ? 'cancelado'
+        : newStatus === 'Venda Concluída'
+          ? 'venda_concluida'
+          : newStatus === 'Orçamento Respondido no WhatsApp'
+            ? 'proposta_enviada_confirmada'
+            : 'em_analise';
+
+    await handleTransitionOrderStatus(targetOrder, mappedTarget, {
+      authorizedByAdmin: true,
+      reason: 'Alteração de status solicitada pelo painel administrativo.',
+    });
+  };
+
+  const handleSaveQuoteAndReply = async (
+    orderId: string,
+    updatedPrices: Record<string, number>,
+    discountPercent: number,
+    freightCost: number,
+    paymentTerms: string,
+    deliveryLeadTime: string,
+    updatedItems?: OrderItem[]
+  ) => {
+    const targetOrder =
+      orders.find((o) => o.id === orderId) ||
+      (activeQuoteOrder?.id === orderId ? activeQuoteOrder : undefined);
+    if (!targetOrder) return;
+
+    const baseItems =
+      updatedItems && updatedItems.length > 0
+        ? updatedItems
+        : targetOrder.items;
+    const finalItems: OrderItem[] = baseItems.map((it) => ({
+      ...it,
+      unitPrice:
+        (it.lineId !== undefined ? updatedPrices[it.lineId] : undefined) ??
+        updatedPrices[it.sku] ??
+        it.unitPrice ??
+        0,
+    }));
+
+    const canonicalId =
+      targetOrder.canonicalId ||
+      targetOrder.solicitacaoId ||
+      targetOrder.id.replace(/^ord-from-/, '');
+
+    await handleSaveCanonicalProposal({
+      canonicalId,
+      expectedVersion: Math.max(1, Number(targetOrder.version ?? 1) || 1),
+      targetStatus: 'proposta_enviada_confirmada',
+      items: finalItems,
+      discountPercent,
+      freightCost,
+      paymentTerms,
+      deliveryLeadTime,
+    });
+  };
+
+  const handleResetEvents = () => {
+    setEvents(INITIAL_EVENTS);
+    try {
+      localStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(INITIAL_EVENTS));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleExportCatalogCsv = (itemsToExport: Product[]) => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const filename = `tem-de-tudo-catalogo-produtos-${dateStamp}.csv`;
+    const csvContent = generateProductsCsv(itemsToExport);
+    downloadCsvFile(csvContent, filename);
+
+    appendEvent({
+      category: 'Produtos',
+      action: 'Catálogo de Produtos Exportado para CSV',
+      description: `Planilha CSV gerada com ${itemsToExport.length} peça(s) do catálogo e estoque atual.`,
+      reference: filename,
+      delta: `${itemsToExport.length} registro(s)`,
+    });
+  };
+
+  const handleExportOrdersCsv = (ordersToExport: Order[]) => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const filename = `tem-de-tudo-orcamentos-pedidos-${dateStamp}.csv`;
+    const csvContent = generateOrdersCsv(ordersToExport);
+    downloadCsvFile(csvContent, filename);
+
+    appendEvent({
+      category: 'Orçamentos',
+      action: 'Lista de Orçamentos Exportada para CSV',
+      description: `Planilha CSV gerada com ${ordersToExport.length} orçamento(s) / pedido(s) da gestão comercial.`,
+      reference: filename,
+      delta: `${ordersToExport.length} orçamento(s)`,
+    });
+  };
+
+  const activeOrdersCount = useMemo(
+    () =>
+      deduplicatedOrders.filter((o) =>
+        isCanonicalActiveStatus(getEffectiveCanonicalStatus(o))
+      ).length,
+    [deduplicatedOrders]
+  );
+
+  const historyOrdersCount = useMemo(
+    () =>
+      deduplicatedOrders.filter((o) =>
+        isCanonicalTerminalStatus(getEffectiveCanonicalStatus(o))
+      ).length,
+    [deduplicatedOrders]
+  );
+
+  const overdue24hCount = useMemo(
+    () =>
+      deduplicatedOrders.filter(
+        (o) =>
+          isCanonicalActiveStatus(getEffectiveCanonicalStatus(o)) &&
+          getOrderPendingAgeInfo(o).isOverdue24h
+      ).length,
+    [deduplicatedOrders]
+  );
+
+  const migrationPendingCount = useMemo(
+    () =>
+      migrationInventory.summary.legacyV1Count +
+      migrationInventory.summary.standaloneLegacyOrdersCount +
+      migrationInventory.summary.pendingRecoveryCount,
+    [migrationInventory]
+  );
+
+  const nextAutoProductCode = useMemo(
+    () => getNextSequentialProductCode(products, productCodeLastNumber),
+    [products, productCodeLastNumber]
+  );
+
+  const viewTitles: Record<ActiveTab, string> = {
+    dashboard: 'Visão Geral / Dashboard Operacional',
+    orders: 'Central Unificada de Orçamentos & Pedidos',
+    history: 'Histórico de Pedidos Concluídos & Cancelados',
+    catalog: 'Catálogo de Peças & Controle de Estoque',
+    form: editingProduct
+      ? `Editando Peça: ${editingProduct.sku}`
+      : 'Novo Cadastro de Produto',
+    events: 'Log de Eventos e Histórico de Alterações',
+    contract: 'Contrato Canônico v2, Inventário & Migração Reversível',
+    settings: 'Configurações & Backups Independentes do Dispositivo',
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-slate-300">
+          <Loader2
+            className="w-8 h-8 text-orange-500 animate-spin"
+            aria-hidden="true"
+          />
+          <p className="text-sm font-medium">
+            Verificando sessão administrativa...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-md bg-[#111827] border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-xl bg-orange-500/15 border border-orange-500/40 flex items-center justify-center text-orange-500 shrink-0">
+              <Wrench className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-base font-bold text-white leading-tight">
+                TEM DE TUDO AUTO PEÇAS
+              </h1>
+              <p className="text-xs text-slate-400">
+                Painel Administrativo ERP &amp; Controle de Estoque
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#0D131F] border border-slate-800 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-orange-400">
+              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Acesso Restrito ao Administrador</span>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Faça login com sua conta Google autorizada para sincronizar o
+              catálogo de peças, orçamentos, pedidos e backups em nuvem com o
+              Firestore.
+            </p>
+          </div>
+
+          {authError && (
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-950/70 border border-rose-500/40 px-4 py-3 text-xs text-rose-200 flex items-start gap-2.5"
+            >
+              <AlertTriangle
+                className="w-4 h-4 text-rose-400 shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <span>{authError}</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="google-signin-btn"
+            disabled={authLoading}
+            onClick={handleGoogleSignIn}
+            className="w-full min-h-[44px] py-3 px-4 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-60 text-slate-950 font-bold text-sm transition-colors inline-flex items-center justify-center gap-2.5 cursor-pointer"
+          >
+            {authLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <LogIn className="w-4 h-4" aria-hidden="true" />
+            )}
+            <span>
+              {authLoading ? 'Autenticando...' : 'Entrar com Google'}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <ErpLayoutShell
+        activeTab={activeTab}
+        viewTitle={viewTitles[activeTab]}
+        currentUser={currentUser}
+        firestoreConnected={firestoreConnected}
+        lastSyncTime={lastSyncTime}
+        activeOrdersCount={activeOrdersCount}
+        historyOrdersCount={historyOrdersCount}
+        overdue24hCount={overdue24hCount}
+        productsCount={products.length}
+        eventsCount={events.length}
+        migrationPendingCount={migrationPendingCount}
+        cloudBackupsCount={cloudSnapshots.length}
+        editingProductSku={editingProduct?.sku ?? null}
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        isMobileMenuOpen={isMobileMenuOpen}
+        soundSettings={soundSettings}
+        firestoreErrorBanner={firestoreErrorBanner}
+        incomingOrderAlert={incomingOrderAlert}
+        onNavigateTab={navigateToTab}
+        onNavigateBack={navigateBack}
+        onNavigateForward={navigateForward}
+        onToggleMobileMenu={setIsMobileMenuOpen}
+        onOpenNewProduct={handleOpenNewProduct}
+        onToggleSound={() => {
+          const nextEnabled = !soundSettings.enabled;
+          const nextSettings = {
+            ...soundSettings,
+            enabled: nextEnabled,
+          };
+          handleUpdateSoundSettings(nextSettings);
+          if (nextEnabled) {
+            playNotificationPing(nextSettings);
+          }
+        }}
+        onSignOut={handleSignOut}
+        onDismissFirestoreError={() => setFirestoreErrorBanner(null)}
+        onOpenIncomingOrder={() => {
+          navigateToTab('orders');
+          setIncomingOrderAlert((prev) => ({ ...prev, visible: false }));
+        }}
+        onDismissIncomingOrder={() =>
+          setIncomingOrderAlert((prev) => ({ ...prev, visible: false }))
+        }
+      >
+        {activeTab === 'dashboard' && (
+          <DashboardView
+            metrics={metrics}
+            recentOrders={deduplicatedOrders}
+            firestoreConnected={firestoreConnected}
+            onSwitchTab={navigateToTab}
+            onFilterByCategory={(category) => {
+              setCatalogFilters({
+                ...DEFAULT_CATALOG_FILTERS,
+                category,
+              });
+              navigateToTab('catalog');
+            }}
+            onOpenNewQuotes={() => {
+              setActiveOrdersFilters((prev) => ({
+                ...prev,
+                status: 'novo_pedido',
+                overdueOnly: false,
+              }));
+              navigateToTab('orders');
+            }}
+            onOpenOverdueOrders={() => {
+              setActiveOrdersFilters((prev) => ({
+                ...prev,
+                status: 'ALL',
+                overdueOnly: true,
+              }));
+              navigateToTab('orders');
+            }}
+            onOpenCancelledOrders={() => {
+              setHistoryOrdersFilters((prev) => ({
+                ...prev,
+                status: 'cancelado',
+                overdueOnly: false,
+              }));
+              navigateToTab('history');
+            }}
+            onSelectQuoteStatus={(statusKey) => {
+              if (statusKey === 'pendente') {
+                setActiveOrdersFilters((prev) => ({
+                  ...prev,
+                  status: 'Pendente de Análise',
+                  overdueOnly: false,
+                }));
+                navigateToTab('orders');
+              } else if (statusKey === 'respondido') {
+                setActiveOrdersFilters((prev) => ({
+                  ...prev,
+                  status: 'Orçamento Respondido no WhatsApp',
+                  overdueOnly: false,
+                }));
+                navigateToTab('orders');
+              } else if (statusKey === 'fechado') {
+                setHistoryOrdersFilters((prev) => ({
+                  ...prev,
+                  status: 'venda_concluida',
+                  overdueOnly: false,
+                }));
+                navigateToTab('history');
+              }
+            }}
+            onOpenQuoteModal={(order) => {
+              setActiveQuoteConflict(null);
+              setProposalSaveError(null);
+              setActiveQuoteOrder(order);
+            }}
+            onOpenNewProduct={handleOpenNewProduct}
+          />
+        )}
+
+        {activeTab === 'orders' && (
+          <OrdersView
+            orders={deduplicatedOrders}
+            mode="active"
+            statusFilter={activeOrdersFilters.status}
+            onStatusFilterChange={(status) =>
+              setActiveOrdersFilters((prev) => ({ ...prev, status }))
+            }
+            filters={activeOrdersFilters}
+            onFiltersChange={(next) =>
+              setActiveOrdersFilters((prev) => ({ ...prev, ...next }))
+            }
+            onUpdateOrderStatus={handleUpdateOrderStatus}
+            onTransitionOrderStatus={handleTransitionOrderStatus}
+            onRecoverMirror={handleRecoverMirror}
+            operationFeedback={ordersOperationFeedback}
+            onDismissOperationFeedback={() => setOrdersOperationFeedback(null)}
+            onOpenQuoteModal={(order) => {
+              setActiveQuoteConflict(null);
+              setProposalSaveError(null);
+              setActiveQuoteOrder(order);
+            }}
+            onExportOrdersCsv={handleExportOrdersCsv}
+            onDeleteOrder={handleDeleteOrder}
+            onCreateCustomSolicitacao={handleCreateCustomSolicitacao}
+            onSwitchToHistoryTab={() => navigateToTab('history')}
+          />
+        )}
+
+        {activeTab === 'history' && (
+          <OrdersView
+            orders={deduplicatedOrders}
+            mode="history"
+            statusFilter={historyOrdersFilters.status}
+            onStatusFilterChange={(status) =>
+              setHistoryOrdersFilters((prev) => ({ ...prev, status }))
+            }
+            filters={historyOrdersFilters}
+            onFiltersChange={(next) =>
+              setHistoryOrdersFilters((prev) => ({ ...prev, ...next }))
+            }
+            onUpdateOrderStatus={handleUpdateOrderStatus}
+            onTransitionOrderStatus={handleTransitionOrderStatus}
+            onRecoverMirror={handleRecoverMirror}
+            operationFeedback={ordersOperationFeedback}
+            onDismissOperationFeedback={() => setOrdersOperationFeedback(null)}
+            onOpenQuoteModal={(order) => {
+              setActiveQuoteConflict(null);
+              setProposalSaveError(null);
+              setActiveQuoteOrder(order);
+            }}
+            onExportOrdersCsv={handleExportOrdersCsv}
+            onDeleteOrder={handleDeleteOrder}
+            onSwitchToActiveTab={() => navigateToTab('orders')}
+          />
+        )}
+
+        {activeTab === 'catalog' && (
+          <CatalogView
+            products={products}
+            filteredProducts={filteredProducts}
+            filters={catalogFilters}
+            onFilterChange={(next) =>
+              setCatalogFilters((prev) => ({ ...prev, ...next }))
+            }
+            onResetFilters={() =>
+              setCatalogFilters({ ...DEFAULT_CATALOG_FILTERS })
+            }
+            onEditProduct={handleEditProduct}
+            onDeleteProduct={handleDeleteProduct}
+            onBatchDeleteProducts={handleBatchDeleteProducts}
+            onBatchUpdateCategory={handleBatchUpdateCategory}
+            onQuickStockChange={handleQuickStockChange}
+            onOpenNewProduct={handleOpenNewProduct}
+            onExportCatalogCsv={handleExportCatalogCsv}
+          />
+        )}
+
+        {activeTab === 'form' && (
+          <ProductFormView
+            editingProduct={editingProduct}
+            nextAutoCode={nextAutoProductCode.formattedCode}
+            isSaving={isSavingProduct}
+            saveError={productSaveError}
+            onSaveProduct={handleSaveProduct}
+            onCancel={() => {
+              setEditingProduct(null);
+              setProductSaveError(null);
+              navigateToTab('catalog');
+            }}
+          />
+        )}
+
+        {activeTab === 'events' && (
+          <EventLogView
+            events={events}
+            filters={eventLogFilters}
+            onFiltersChange={(next) =>
+              setEventLogFilters((prev) => ({ ...prev, ...next }))
+            }
+            onResetEvents={handleResetEvents}
+            onPruneEvents={handlePruneEvents}
+          />
+        )}
+
+        {activeTab === 'contract' && (
+          <ContractMigrationView
+            inventory={migrationInventory}
+            rawSolicitacoes={rawSolicitacoesDocs}
+            rawOrders={rawOrdersDocs}
+            busyDocId={migrationBusyDocId}
+            actionFeedback={migrationFeedback}
+            onDismissFeedback={() => setMigrationFeedback(null)}
+            onMigrateSingle={handleMigrateSingle}
+            onMigrateAllLegacy={handleMigrateAllLegacy}
+            onRollbackSingle={handleRollbackSingle}
+            onRecoverMirror={handleRecoverMirror}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsBackupsView
+            soundSettings={soundSettings}
+            onUpdateSoundSettings={handleUpdateSoundSettings}
+            cloudSnapshots={cloudSnapshots}
+            isLoadingSnapshots={isLoadingSnapshots}
+            snapshotsError={snapshotsError}
+            onRefreshSnapshots={refreshCloudSnapshots}
+            onCreateCloudSnapshot={handleCreateCloudSnapshot}
+            onDeleteCloudSnapshot={handleDeleteCloudSnapshot}
+            onExportCurrentJsonBackup={handleExportCurrentJsonBackup}
+            onBuildRestorePreview={handleBuildRestorePreview}
+            onExecuteRestorePlan={handleExecuteRestorePlan}
+            onRollbackRestore={handleRollbackRestore}
+          />
+        )}
+      </ErpLayoutShell>
+
+      {/* Modal de Precificação Comercial, Vínculo de Estoque e Geração de Resposta WhatsApp */}
+      <QuotePricingModal
+        order={activeQuoteOrder}
+        catalogProducts={products}
+        remoteConflict={activeQuoteConflict}
+        isSaving={isSavingProposal}
+        saveError={proposalSaveError}
+        reloadNonce={quoteReloadNonce}
+        onDraftStateChange={(draft) => {
+          activeDraftRef.current = draft;
+        }}
+        onReloadLatestVersion={handleReloadLatestQuoteVersion}
+        onDismissConflict={() => setActiveQuoteConflict(null)}
+        onClose={() => {
+          activeDraftRef.current = null;
+          setActiveQuoteConflict(null);
+          setProposalSaveError(null);
+          setActiveQuoteOrder(null);
+        }}
+        onSaveCanonicalProposal={handleSaveCanonicalProposal}
+        onSaveQuoteAndReply={handleSaveQuoteAndReply}
+      />
+    </>
+  );
+}

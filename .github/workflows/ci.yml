@@ -1,0 +1,115 @@
+name: ERP Quality, Security & Production Readiness Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck-and-tests:
+    name: TypeScript, Unit, Contract & 12-Step E2E Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Run ERP unit, integration, contract & 12-step E2E suites
+        run: npm test
+
+  security-rules-and-contracts:
+    name: Security Rules (ESLint + Real Firebase Emulator) & Contract Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21 for Firebase Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Guard against legacy unauthenticated admin.html surface
+        run: |
+          if [ -f "public/admin.html" ]; then
+            echo "ERROR: Legacy insecure public/admin.html detected!"
+            exit 1
+          fi
+
+      - name: Guard against committed private keys or service account secrets
+        run: |
+          if grep -rnE "BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|\"type\":\s*\"service_account\"" src public tests .github firestore.rules firebase-blueprint.json 2>/dev/null; then
+            echo "ERROR: Potential private key or service account secret detected in repository!"
+            exit 1
+          fi
+
+      - name: Validate firebase-blueprint.json schema structure
+        run: node -e "const bp = JSON.parse(require('fs').readFileSync('firebase-blueprint.json','utf8')); if (!bp.entities || !bp.firestore) process.exit(1); console.log('Blueprint entities:', Object.keys(bp.entities).length, 'collections:', Object.keys(bp.firestore).length);"
+
+      - name: Lint Firestore security rules
+        run: npm run test:rules:lint
+
+      - name: Execute real Firestore rules tests on Firebase Emulator
+        run: npx --yes firebase-tools emulators:exec --only firestore --project gestao-tem-de-tudo-rules-test "npm run test:rules:emulator"
+
+  build-and-audit:
+    name: Production Vite Build, Bundle Budget & Dependency Audit
+    runs-on: ubuntu-latest
+    needs: [typecheck-and-tests, security-rules-and-contracts]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify no legacy admin.html emitted in dist
+        run: |
+          if [ -f "dist/admin.html" ]; then
+            echo "ERROR: dist/admin.html must not exist in production bundle!"
+            exit 1
+          fi
+
+      - name: Report production bundle sizes
+        run: ls -lh dist/assets
+
+      - name: Run dependency vulnerability audit (non-destructive)
+        run: npm audit --audit-level=high || true

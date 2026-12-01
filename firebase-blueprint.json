@@ -1,0 +1,787 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Peça automotiva ou hidráulica cadastrada no Catálogo e Controle de Estoque do ERP.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificador único da peça (igual ao ID do documento no Firestore).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sku": {
+          "type": "string",
+          "description": "Código SKU comercial/técnico da peça.",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "description": "Nome comercial e técnico da peça.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "oem": {
+          "type": "string",
+          "description": "Código de referência original OEM ou norma técnica (SAE/DIN).",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Categoria de veículo ou equipamento.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "system": {
+          "type": "string",
+          "description": "Sistema automotivo ou hidráulico.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "application": {
+          "type": "string",
+          "description": "Aplicação detalhada em veículos, motores ou máquinas.",
+          "minLength": 3,
+          "maxLength": 600
+        },
+        "stock": {
+          "type": "number",
+          "description": "Saldo numérico de estoque (>= 0)."
+        },
+        "demo": {
+          "type": "boolean",
+          "description": "Indica se o registro faz parte do catálogo demonstrativo padrão."
+        },
+        "madeToOrder": {
+          "type": "boolean",
+          "description": "Indica se a peça é vendida sob encomenda (não exige nem baixa estoque físico)."
+        },
+        "costPrice": {
+          "type": "number",
+          "description": "Custo interno unitário de referência da peça (>= 0)."
+        },
+        "referencePrice": {
+          "type": "number",
+          "description": "Preço de venda de referência unitário da peça (>= 0)."
+        }
+      },
+      "required": [
+        "id",
+        "sku",
+        "name",
+        "oem",
+        "category",
+        "system",
+        "application",
+        "stock",
+        "demo"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Espelho determinístico compatível (orders/{canonicalId}) ou pedido comercial legado registrado no sistema de gestão.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "ID canônico do pedido (igual ao canonicalId)",
+          "maxLength": 128
+        },
+        "canonicalId": {
+          "type": "string",
+          "description": "Identificador canônico compartilhado entre solicitacoes_orcamento e orders",
+          "maxLength": 128
+        },
+        "solicitacaoId": {
+          "type": "string",
+          "description": "Referência explícita à solicitação canônica de origem",
+          "maxLength": 128
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Versão do contrato de dados (1 = legado, 2 = canônico v2)"
+        },
+        "version": {
+          "type": "number",
+          "description": "Versão otimista de concorrência incrementada a cada mutação"
+        },
+        "lastMutationId": {
+          "type": "string",
+          "description": "Identificador da última mutação aplicada para idempotência",
+          "maxLength": 128
+        },
+        "protocol": {
+          "type": "string",
+          "description": "Protocolo comercial do orçamento (#COT-YYYYMMDD-XXXXXX)",
+          "maxLength": 64
+        },
+        "origin": {
+          "type": "string",
+          "description": "Origem do pedido (site_landing, erp_manual, whatsapp_balcao, legacy_import)",
+          "maxLength": 40
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Nome do cliente ou empresa",
+          "maxLength": 160
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Telefone / WhatsApp de contato",
+          "maxLength": 40
+        },
+        "cityState": {
+          "type": "string",
+          "description": "Cidade e UF do cliente",
+          "maxLength": 120
+        },
+        "vehicleInfo": {
+          "type": "string",
+          "description": "Veículo, caminhão ou máquina informada",
+          "maxLength": 500
+        },
+        "itemsCount": {
+          "type": "number",
+          "description": "Quantidade total de itens solicitados no orçamento (>= 1)"
+        },
+        "items": {
+          "type": "array",
+          "description": "Lista estruturada de peças do pedido (até 100 itens)."
+        },
+        "catalogLinks": {
+          "type": "array",
+          "description": "Vínculos explícitos com peças do catálogo products (até 100 itens)."
+        },
+        "canonicalStatus": {
+          "type": "string",
+          "description": "Estado canônico na máquina de estados de 8 etapas",
+          "enum": [
+            "novo_pedido",
+            "em_analise",
+            "proposta_preparada",
+            "proposta_disponibilizada",
+            "proposta_enviada_confirmada",
+            "aguardando_cliente",
+            "venda_concluida",
+            "cancelado"
+          ]
+        },
+        "legacyStatus": {
+          "type": "string",
+          "description": "Valor histórico original de status preservado sem perda",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "description": "Status comercial projetado para compatibilidade legada",
+          "maxLength": 80
+        },
+        "notes": {
+          "type": "string",
+          "description": "Observações técnicas ou comerciais do pedido",
+          "maxLength": 1000
+        },
+        "freightCost": {
+          "type": "number",
+          "description": "Valor do frete configurado para o pedido"
+        },
+        "discountPercent": {
+          "type": "number",
+          "description": "Percentual de desconto comercial (0 a 100)"
+        },
+        "finalTotal": {
+          "type": "number",
+          "description": "Valor final consolidado da proposta comercial"
+        },
+        "paymentTerms": {
+          "type": "string",
+          "description": "Condições de pagamento",
+          "maxLength": 240
+        },
+        "deliveryLeadTime": {
+          "type": "string",
+          "description": "Prazo de entrega",
+          "maxLength": 240
+        },
+        "stockDeducted": {
+          "type": "boolean",
+          "description": "Indica se as peças do catálogo já tiveram baixa no estoque"
+        },
+        "activeStockOperationId": {
+          "type": "string",
+          "description": "ID da operação ativa de baixa de estoque no ledger stock_operations",
+          "maxLength": 128
+        },
+        "lastStockReversalOperationId": {
+          "type": "string",
+          "description": "ID da última operação de estorno de estoque vinculada ao cancelamento",
+          "maxLength": 128
+        },
+        "isSimulation": {
+          "type": "boolean",
+          "description": "Indica se o pedido é uma simulação/demonstração (nunca altera estoque real)"
+        },
+        "proposalVersions": {
+          "type": "array",
+          "description": "Histórico de versões salvas da proposta comercial (até 25 versões)"
+        },
+        "recognizedDuplicateIds": {
+          "type": "array",
+          "description": "IDs de registros duplicados reconhecidos sem exclusão automática (até 20 itens)"
+        }
+      },
+      "required": [
+        "customerName",
+        "itemsCount"
+      ]
+    },
+    "SolicitacaoOrcamento": {
+      "title": "SolicitacaoOrcamento",
+      "description": "Fonte canônica principal (schema v2) de solicitações de orçamento e propostas comerciais compartilhada entre Tem-d-tudo e gestao-tem-de-tudo.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "ID canônico único da solicitação de orçamento.",
+          "maxLength": 128
+        },
+        "canonicalId": {
+          "type": "string",
+          "description": "Identificador canônico imutável (COT-YYYYMMDD-XXXXXX).",
+          "maxLength": 128
+        },
+        "protocol": {
+          "type": "string",
+          "description": "Protocolo canônico (#COT-YYYYMMDD-XXXXXX).",
+          "maxLength": 64
+        },
+        "protocolo": {
+          "type": "string",
+          "description": "Alias legado do código de protocolo.",
+          "maxLength": 64
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Versão do contrato de dados (2 = Canônico v2)."
+        },
+        "version": {
+          "type": "number",
+          "description": "Versão monotônica para controle de concorrência otimista."
+        },
+        "lastMutationId": {
+          "type": "string",
+          "description": "ID idempotente da última mutação aplicada.",
+          "maxLength": 128
+        },
+        "origin": {
+          "type": "string",
+          "description": "Origem canônica do pedido (site_landing, erp_manual, whatsapp_balcao, legacy_import).",
+          "maxLength": 40
+        },
+        "canonicalStatus": {
+          "type": "string",
+          "description": "Estado comercial explícito na máquina de estados de 8 etapas.",
+          "enum": [
+            "novo_pedido",
+            "em_analise",
+            "proposta_preparada",
+            "proposta_disponibilizada",
+            "proposta_enviada_confirmada",
+            "aguardando_cliente",
+            "venda_concluida",
+            "cancelado"
+          ]
+        },
+        "legacyStatus": {
+          "type": "string",
+          "description": "Status legado original preservado integralmente sem perda.",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "description": "Projeção legada de status para retrocompatibilidade: pendente, respondido, fechado ou cancelado.",
+          "enum": [
+            "pendente",
+            "respondido",
+            "fechado",
+            "cancelado"
+          ]
+        },
+        "customer": {
+          "type": "object",
+          "description": "Bloco canônico estruturado de cliente e contato."
+        },
+        "vehicle": {
+          "type": "object",
+          "description": "Bloco canônico estruturado de veículo e identificação técnica (modelo, ano, placa, chassi)."
+        },
+        "items": {
+          "type": "array",
+          "description": "Lista canônica estruturada de peças e quantidades (até 100 itens)."
+        },
+        "itemsCount": {
+          "type": "number",
+          "description": "Quantidade total de unidades solicitadas."
+        },
+        "catalogLinks": {
+          "type": "array",
+          "description": "Vínculos explícitos com o catálogo products para baixa de estoque."
+        },
+        "proposal": {
+          "type": "object",
+          "description": "Bloco canônico da proposta comercial (subtotal, desconto, frete, total final, prazos e confirmações)."
+        },
+        "changeHistory": {
+          "type": "array",
+          "description": "Trilha de auditoria imutável de transições e alterações comerciais (até 50 entradas)."
+        },
+        "recognizedDuplicateIds": {
+          "type": "array",
+          "description": "IDs de documentos duplicados reconhecidos sem exclusão automática."
+        },
+        "syncMeta": {
+          "type": "object",
+          "description": "Metadados de sincronização e recuperação do espelho em orders/{canonicalId}."
+        },
+        "migrationMeta": {
+          "type": "object",
+          "description": "Metadados de migração reversível contendo legacySnapshot para rollback seguro."
+        },
+        "nome_cliente": {
+          "type": "string",
+          "description": "Alias legado do nome do cliente.",
+          "maxLength": 160
+        },
+        "whatsapp": {
+          "type": "string",
+          "description": "Alias legado do WhatsApp do cliente.",
+          "maxLength": 40
+        },
+        "dados_veiculo": {
+          "type": "string",
+          "description": "Resumo textual do veículo/máquina.",
+          "maxLength": 500
+        },
+        "peca_solicitada": {
+          "type": "string",
+          "description": "Descrição textual das peças solicitadas.",
+          "maxLength": 5000
+        },
+        "cliente": {
+          "type": "object",
+          "description": "Objeto legado de cliente enviado pela Landing Page."
+        },
+        "veiculo": {
+          "type": "object",
+          "description": "Objeto legado de veículo enviado pela Landing Page."
+        },
+        "data_criacao": {
+          "type": "string",
+          "description": "Data e horário de envio da solicitação.",
+          "maxLength": 80
+        },
+        "horario_exibicao": {
+          "type": "string",
+          "description": "Data e hora formatada em PT-BR para exibição.",
+          "maxLength": 80
+        },
+        "timestamp_ms": {
+          "type": "number",
+          "description": "Timestamp Unix em milissegundos da criação da solicitação."
+        },
+        "custo_fornecedor": {
+          "type": "number",
+          "description": "Custo do fornecedor (somente admin)."
+        },
+        "margem_lucro": {
+          "type": "number",
+          "description": "Percentual de margem de lucro (somente admin)."
+        },
+        "preco_final": {
+          "type": "number",
+          "description": "Preço final calculado para o cliente (somente admin)."
+        },
+        "condicoes_pagamento": {
+          "type": "string",
+          "description": "Condições comerciais de pagamento.",
+          "maxLength": 240
+        },
+        "prazo_entrega": {
+          "type": "string",
+          "description": "Prazo de entrega ou disponibilidade.",
+          "maxLength": 240
+        },
+        "observacoes": {
+          "type": "string",
+          "description": "Observações técnicas ou comerciais.",
+          "maxLength": 1000
+        },
+        "frete": {
+          "type": "number",
+          "description": "Valor do frete."
+        },
+        "desconto_percentual": {
+          "type": "number",
+          "description": "Percentual de desconto comercial."
+        },
+        "precos_itens": {
+          "type": "object",
+          "description": "Mapa de preços unitários por SKU."
+        },
+        "itens_proposta": {
+          "type": "array",
+          "description": "Lista estruturada legada de peças da proposta comercial."
+        },
+        "estoque_baixado": {
+          "type": "boolean",
+          "description": "Indica se as peças do catálogo já tiveram baixa no estoque."
+        },
+        "activeStockOperationId": {
+          "type": "string",
+          "description": "ID da operação ativa de baixa de estoque no ledger stock_operations.",
+          "maxLength": 128
+        },
+        "lastStockReversalOperationId": {
+          "type": "string",
+          "description": "ID da última operação de estorno de estoque vinculada ao cancelamento.",
+          "maxLength": 128
+        },
+        "isSimulation": {
+          "type": "boolean",
+          "description": "Indica pedido de simulação/demonstração (nunca altera estoque físico)."
+        },
+        "proposalVersions": {
+          "type": "array",
+          "description": "Histórico imutável de versões salvas da proposta comercial (até 25 versões)."
+        }
+      },
+      "required": [
+        "peca_solicitada",
+        "status"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Registro de administrador autorizado do ERP no caminho /admins/{adminId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID do Firebase Auth do administrador.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "E-mail verificado do administrador.",
+          "minLength": 5,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "description": "Papel administrativo autorizado.",
+          "enum": [
+            "admin"
+          ]
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "role"
+      ]
+    },
+    "ErpProductCounter": {
+      "title": "ErpProductCounter",
+      "description": "Contador sequencial persistente de códigos automáticos de peças no caminho /erp_metadata/product_counter.",
+      "type": "object",
+      "properties": {
+        "lastCode": {
+          "type": "number",
+          "description": "Último número sequencial inteiro atribuído a um cadastro de peça (>= 0)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Data e hora ISO da última atualização do contador.",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "lastCode",
+        "updatedAt"
+      ]
+    },
+    "StockOperation": {
+      "title": "StockOperation",
+      "description": "Registro imutável (append-only) de baixa ou estorno transacional de estoque vinculado a um ID de operação.",
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "description": "Identificador único e idempotente da operação de estoque.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "description": "Tipo da movimentação transacional.",
+          "enum": [
+            "deduction",
+            "reversal"
+          ]
+        },
+        "canonicalQuoteId": {
+          "type": "string",
+          "description": "ID canônico do orçamento/venda associado.",
+          "maxLength": 128
+        },
+        "protocol": {
+          "type": "string",
+          "description": "Protocolo comercial da venda.",
+          "maxLength": 64
+        },
+        "relatedOperationId": {
+          "type": "string",
+          "description": "ID da operação original estornada (quando type == reversal).",
+          "maxLength": 128
+        },
+        "actorUid": {
+          "type": "string",
+          "description": "UID do operador/admin responsável pela operação.",
+          "maxLength": 128
+        },
+        "actorEmail": {
+          "type": "string",
+          "description": "E-mail do operador/admin responsável pela operação.",
+          "maxLength": 200
+        },
+        "reason": {
+          "type": "string",
+          "description": "Motivo administrativo registrado em estornos.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Timestamp ISO da execução transacional.",
+          "maxLength": 80
+        },
+        "items": {
+          "type": "array",
+          "description": "Lista detalhada das linhas movimentadas ou marcadas como sob encomenda."
+        }
+      },
+      "required": [
+        "operationId",
+        "type",
+        "canonicalQuoteId",
+        "protocol",
+        "actorUid",
+        "actorEmail",
+        "createdAt",
+        "items"
+      ]
+    },
+    "ErpBackupSnapshot": {
+      "title": "ErpBackupSnapshot",
+      "description": "Snapshot imutável de backup independente do dispositivo (catálogo + orçamentos canônicos) gravado no Firestore com checksum FNV2 e retenção de 14 dias.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificador único do snapshot de backup.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Versão do formato de backup (2 = Snapshot estruturado v2 com checksum)."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Tipo do snapshot: daily (diário automático), manual ou pre_restore (ponto de segurança para rollback).",
+          "enum": [
+            "daily",
+            "manual",
+            "pre_restore"
+          ]
+        },
+        "backupDateKey": {
+          "type": "string",
+          "description": "Chave de data local YYYY-MM-DD da geração do snapshot.",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Data e hora ISO de criação do snapshot.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Timestamp Unix em milissegundos da criação."
+        },
+        "expiresAtMs": {
+          "type": "number",
+          "description": "Timestamp Unix em milissegundos de expiração segundo a política de retenção de 14 dias."
+        },
+        "actorUid": {
+          "type": "string",
+          "description": "UID do administrador que gerou o snapshot.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actorEmail": {
+          "type": "string",
+          "description": "E-mail do administrador que gerou o snapshot.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "label": {
+          "type": "string",
+          "description": "Descrição legível do ponto de restauração.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "checksum": {
+          "type": "string",
+          "description": "Checksum determinístico FNV2 dos dados de produtos e cotações.",
+          "minLength": 4,
+          "maxLength": 128
+        },
+        "summary": {
+          "type": "object",
+          "description": "Contadores resumidos (productsCount, quotesCount, ordersCount, estimatedBytes)."
+        },
+        "products": {
+          "type": "array",
+          "description": "Lista de produtos do catálogo capturados no snapshot (até 500 itens)."
+        },
+        "quotes": {
+          "type": "array",
+          "description": "Lista deduplicada de orçamentos canônicos capturados no snapshot (até 500 itens)."
+        }
+      },
+      "required": [
+        "id",
+        "schemaVersion",
+        "kind",
+        "backupDateKey",
+        "createdAt",
+        "createdAtMs",
+        "expiresAtMs",
+        "actorUid",
+        "actorEmail",
+        "label",
+        "checksum",
+        "summary",
+        "products",
+        "quotes"
+      ]
+    },
+    "ProductInternalCost": {
+      "title": "ProductInternalCost",
+      "description": "Custo interno de fornecedor isolado do catálogo público (/products) em coleção restrita a administradores (Split Collection).",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "description": "Identificador da peça correspondente em /products/{productId}.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "costPrice": {
+          "type": "number",
+          "description": "Custo interno unitário de fornecedor (>= 0)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Data e hora ISO da última atualização de custo.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID do administrador autenticado responsável pela gravação.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "description": "E-mail verificado do administrador responsável.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "description": "Observação interna de compra ou fornecedor.",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "productId",
+        "costPrice",
+        "updatedAt",
+        "updatedByUid"
+      ]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": {
+        "$ref": "#/entities/Product"
+      },
+      "description": "Coleção principal de produtos e controle de estoque interno do ERP."
+    },
+    "/product_internal_costs/{productId}": {
+      "schema": {
+        "$ref": "#/entities/ProductInternalCost"
+      },
+      "description": "Coleção restrita a administradores para isolamento de custos internos de fornecedor fora do catálogo público."
+    },
+    "/orders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/Order"
+      },
+      "description": "Coleção de pedidos e orçamentos estruturados."
+    },
+    "/solicitacoes_orcamento/{solicitacaoId}": {
+      "schema": {
+        "$ref": "#/entities/SolicitacaoOrcamento"
+      },
+      "description": "Coleção centralizada de solicitações de orçamento livres enviadas pelos clientes na Landing Page."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Lista de administradores autorizados do ERP."
+    },
+    "/erp_metadata/{docId}": {
+      "schema": {
+        "$ref": "#/entities/ErpProductCounter"
+      },
+      "description": "Metadados internos do ERP, incluindo o contador sequencial de códigos de peças (product_counter)."
+    },
+    "/stock_operations/{operationId}": {
+      "schema": {
+        "$ref": "#/entities/StockOperation"
+      },
+      "description": "Ledger imutável (append-only) de operações transacionais de baixa e estorno de estoque."
+    },
+    "/erp_backups/{backupId}": {
+      "schema": {
+        "$ref": "#/entities/ErpBackupSnapshot"
+      },
+      "description": "Snapshots imutáveis de backup independente do dispositivo com retenção automática de 14 dias."
+    }
+  }
+}
