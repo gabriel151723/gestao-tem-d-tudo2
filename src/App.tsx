@@ -3,7 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useState,
+  useEffect,
+  useRef,
+  useMemo,
+  useCallback,
+} from 'react';
 import { Loader2 } from 'lucide-react';
 import {
   collection,
@@ -135,15 +143,44 @@ import {
   type ActiveTab,
 } from './hooks/useErpNavigation';
 import { ErpLayoutShell } from './components/ErpLayoutShell';
-import { DashboardView } from './components/DashboardView';
-import { CatalogView } from './components/CatalogView';
-import { OrdersView } from './components/OrdersView';
-import { ProductFormView } from './components/ProductFormView';
-import { EventLogView } from './components/EventLogView';
-import { QuotePricingModal } from './components/QuotePricingModal';
-import { ContractMigrationView } from './components/ContractMigrationView';
-import { SettingsBackupsView } from './components/SettingsBackupsView';
 import { AuthGateView } from './components/AuthGateView';
+
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({
+    default: m.DashboardView,
+  }))
+);
+const CatalogView = lazy(() =>
+  import('./components/CatalogView').then((m) => ({ default: m.CatalogView }))
+);
+const OrdersView = lazy(() =>
+  import('./components/OrdersView').then((m) => ({ default: m.OrdersView }))
+);
+const ProductFormView = lazy(() =>
+  import('./components/ProductFormView').then((m) => ({
+    default: m.ProductFormView,
+  }))
+);
+const EventLogView = lazy(() =>
+  import('./components/EventLogView').then((m) => ({
+    default: m.EventLogView,
+  }))
+);
+const QuotePricingModal = lazy(() =>
+  import('./components/QuotePricingModal').then((m) => ({
+    default: m.QuotePricingModal,
+  }))
+);
+const ContractMigrationView = lazy(() =>
+  import('./components/ContractMigrationView').then((m) => ({
+    default: m.ContractMigrationView,
+  }))
+);
+const SettingsBackupsView = lazy(() =>
+  import('./components/SettingsBackupsView').then((m) => ({
+    default: m.SettingsBackupsView,
+  }))
+);
 import {
   authorizeAdminInFirestore,
   isPrimaryAdminEmail,
@@ -2963,7 +3000,17 @@ export default function App() {
           setIncomingOrderAlert((prev) => ({ ...prev, visible: false }))
         }
       >
-        {activeTab === 'dashboard' && (
+        <Suspense
+          fallback={
+            <div className="min-h-[280px] flex items-center justify-center">
+              <Loader2
+                className="w-6 h-6 text-orange-500 animate-spin"
+                aria-hidden="true"
+              />
+            </div>
+          }
+        >
+          {activeTab === 'dashboard' && (
           <DashboardView
             metrics={metrics}
             recentOrders={deduplicatedOrders}
@@ -3179,30 +3226,35 @@ export default function App() {
             onRevokeAdmin={handleRevokeAdmin}
           />
         )}
+        </Suspense>
       </ErpLayoutShell>
 
       {/* Modal de Precificação Comercial, Vínculo de Estoque e Geração de Resposta WhatsApp */}
-      <QuotePricingModal
-        order={activeQuoteOrder}
-        catalogProducts={products}
-        remoteConflict={activeQuoteConflict}
-        isSaving={isSavingProposal}
-        saveError={proposalSaveError}
-        reloadNonce={quoteReloadNonce}
-        onDraftStateChange={(draft) => {
-          activeDraftRef.current = draft;
-        }}
-        onReloadLatestVersion={handleReloadLatestQuoteVersion}
-        onDismissConflict={() => setActiveQuoteConflict(null)}
-        onClose={() => {
-          activeDraftRef.current = null;
-          setActiveQuoteConflict(null);
-          setProposalSaveError(null);
-          setActiveQuoteOrder(null);
-        }}
-        onSaveCanonicalProposal={handleSaveCanonicalProposal}
-        onSaveQuoteAndReply={handleSaveQuoteAndReply}
-      />
+      {activeQuoteOrder && (
+        <Suspense fallback={null}>
+          <QuotePricingModal
+            order={activeQuoteOrder}
+            catalogProducts={products}
+            remoteConflict={activeQuoteConflict}
+            isSaving={isSavingProposal}
+            saveError={proposalSaveError}
+            reloadNonce={quoteReloadNonce}
+            onDraftStateChange={(draft) => {
+              activeDraftRef.current = draft;
+            }}
+            onReloadLatestVersion={handleReloadLatestQuoteVersion}
+            onDismissConflict={() => setActiveQuoteConflict(null)}
+            onClose={() => {
+              activeDraftRef.current = null;
+              setActiveQuoteConflict(null);
+              setProposalSaveError(null);
+              setActiveQuoteOrder(null);
+            }}
+            onSaveCanonicalProposal={handleSaveCanonicalProposal}
+            onSaveQuoteAndReply={handleSaveQuoteAndReply}
+          />
+        </Suspense>
+      )}
     </>
   );
 }
