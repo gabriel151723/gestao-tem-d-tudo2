@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Wrench, AlertTriangle, LogIn, Lock, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import {
   collection,
   doc,
@@ -17,8 +17,14 @@ import {
 import {
   auth,
   db,
-  onAuthStateChanged,
+  onIdTokenChanged,
   signInWithGoogle,
+  signInWithEmailPassword,
+  sendResetPasswordEmail,
+  resendUserEmailVerification,
+  ensureFreshVerifiedSession,
+  linkOrUpdateOwnPassword,
+  provisionSecondaryAdminAuthUser,
   signOutFromFirebase,
   handleFirestoreError,
   OperationType,
@@ -137,6 +143,17 @@ import { EventLogView } from './components/EventLogView';
 import { QuotePricingModal } from './components/QuotePricingModal';
 import { ContractMigrationView } from './components/ContractMigrationView';
 import { SettingsBackupsView } from './components/SettingsBackupsView';
+import { AuthGateView } from './components/AuthGateView';
+import {
+  authorizeAdminInFirestore,
+  isPrimaryAdminEmail,
+  listAuthorizedAdmins,
+  revokeAdminInFirestore,
+  translateFirebaseAuthError,
+  validateAdminRegistrationInput,
+  verifyUserAdminAuthorization,
+  type AdminUserRecord,
+} from './erp/adminAccessService';
 
 export default function App() {
   const {
@@ -160,48 +177,223 @@ export default function App() {
 
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authAccessState, setAuthAccessState] = useState<
+    'signed_out' | 'verifying' | 'authorized' | 'unverified_email' | 'unauthorized'
+  >('signed_out');
+  const [isPrimaryAdmin, setIsPrimaryAdmin] = useState<boolean>(false);
+  const [rememberDevice, setRememberDevice] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('tem_de_tudo_remember_device') !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authSuccessMessage, setAuthSuccessMessage] = useState<string | null>(null);
+  const [adminsList, setAdminsList] = useState<AdminUserRecord[]>([]);
+  const [isLoadingAdmins, setIsLoadingAdmins] = useState<boolean>(false);
+  const [adminsError, setAdminsError] = useState<string | null>(null);
+  const [isUpdatingAuthCredential, setIsUpdatingAuthCredential] =
+    useState<boolean>(false);
+  const lastAuthIdentityKeyRef = useRef<string>('');
+  const isAuthActionInFlightRef = useRef<boolean>(false);
   const [firestoreConnected, setFirestoreConnected] = useState<boolean>(false);
   const [firestoreErrorBanner, setFirestoreErrorBanner] = useState<
     string | null
   >(null);
 
+  const handleChangeRememberDevice = (next: boolean) => {
+    setRememberDevice(next);
+    try {
+      localStorage.setItem('tem_de_tudo_remember_device', String(next));
+    } catch {
+      // Ignore storage error
+    }
+  };
+
+  const evaluateUserAuthorization = useCallback(
+    async (user: User, forceTokenRefresh: boolean = false) => {
+      setAuthAccessState('verifying');
+      try {
+        const session = await ensureFreshVerifiedSession(
+          user,
+          forceTokenRefresh
+        );
+        const activeUser = session.user;
+        lastAuthIdentityKeyRef.current = `${activeUser.uid}|${
+          session.tokenEmailVerified ? '1' : '0'
+        }`;
+        setCurrentUser(activeUser);
+
+        const check = await verifyUserAdminAuthorization(
+          db,
+          activeUser,
+          session.tokenEmailVerified
+        );
+        setIsPrimaryAdmin(check.isPrimaryAdmin);
+        setAuthAccessState(check.status);
+        return {
+          status: check.status,
+          tokenEmailVerified: session.tokenEmailVerified,
+          user: activeUser,
+        };
+      } catch (error) {
+        console.error('Erro ao verificar autorização administrativa:', error);
+        const fallbackVerified = Boolean(user.emailVerified);
+        if (isPrimaryAdminEmail(user.email) && fallbackVerified) {
+          setIsPrimaryAdmin(true);
+          setAuthAccessState('authorized');
+          return {
+            status: 'authorized' as const,
+            tokenEmailVerified: true,
+            user,
+          };
+        } else {
+          setIsPrimaryAdmin(false);
+          const nextStatus = fallbackVerified
+            ? ('unauthorized' as const)
+            : ('unverified_email' as const);
+          setAuthAccessState(nextStatus);
+          return {
+            status: nextStatus,
+            tokenEmailVerified: fallbackVerified,
+            user,
+          };
+        }
+      }
+    },
+    []
+  );
+
   useEffect(() => {
-    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+    const unsubscribeAuth = onIdTokenChanged(auth, (user) => {
+      if (isAuthActionInFlightRef.current) {
+        return;
+      }
       setCurrentUser(user);
       setAuthReady(true);
+      const nextKey = user
+        ? `${user.uid}|${user.emailVerified ? '1' : '0'}`
+        : 'signed_out';
+      if (nextKey === lastAuthIdentityKeyRef.current) {
+        return;
+      }
+      lastAuthIdentityKeyRef.current = nextKey;
+
       if (!user) {
+        setAuthAccessState('signed_out');
+        setIsPrimaryAdmin(false);
+        setAdminsList([]);
         setFirestoreConnected(false);
+        setFirestoreErrorBanner(null);
       } else {
         setFirestoreErrorBanner(null);
+        void evaluateUserAuthorization(user, false);
       }
     });
     return () => unsubscribeAuth();
-  }, []);
+  }, [evaluateUserAuthorization]);
+
+  const handleEmailPasswordSignIn = async (
+    emailInput: string,
+    passwordInput: string
+  ) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessMessage(null);
+    isAuthActionInFlightRef.current = true;
+    try {
+      const cred = await signInWithEmailPassword(
+        emailInput,
+        passwordInput,
+        rememberDevice
+      );
+      setFirestoreErrorBanner(null);
+      await evaluateUserAuthorization(cred.user, true);
+    } catch (error) {
+      setAuthError(translateFirebaseAuthError(error));
+    } finally {
+      isAuthActionInFlightRef.current = false;
+      setAuthLoading(false);
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
     setAuthError(null);
+    setAuthSuccessMessage(null);
+    isAuthActionInFlightRef.current = true;
     try {
-      await signInWithGoogle();
+      const cred = await signInWithGoogle(rememberDevice);
+      setFirestoreErrorBanner(null);
+      await evaluateUserAuthorization(cred.user, true);
     } catch (error) {
-      const msg =
-        error instanceof Error
-          ? error.message
-          : 'Falha ao autenticar com o Google.';
-      if (msg.includes('popup-closed-by-user')) {
-        setAuthError(
-          'Janela de login fechada antes da conclusão. Tente novamente.'
-        );
-      } else if (msg.includes('popup-blocked')) {
-        setAuthError(
-          'O navegador bloqueou a janela de login. Permita pop-ups e tente novamente.'
-        );
-      } else {
-        setAuthError(`Não foi possível entrar com o Google: ${msg}`);
-      }
+      setAuthError(translateFirebaseAuthError(error));
     } finally {
+      isAuthActionInFlightRef.current = false;
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSendPasswordReset = async (emailInput: string): Promise<boolean> => {
+    const cleanEmail = emailInput.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setAuthError('Informe um e-mail válido para receber o link de recuperação.');
+      return false;
+    }
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessMessage(null);
+    try {
+      await sendResetPasswordEmail(cleanEmail);
+      setAuthSuccessMessage(
+        `Link de redefinição enviado para ${cleanEmail}. Verifique sua caixa de entrada e spam.`
+      );
+      return true;
+    } catch (error) {
+      setAuthError(translateFirebaseAuthError(error));
+      return false;
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!currentUser) return;
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessMessage(null);
+    try {
+      await resendUserEmailVerification(currentUser);
+      setAuthSuccessMessage(
+        `Novo link de confirmação enviado para ${currentUser.email}. Confira sua caixa de entrada e spam.`
+      );
+    } catch (error) {
+      setAuthError(translateFirebaseAuthError(error));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleRefreshAuthorization = async () => {
+    if (!currentUser) return;
+    setAuthLoading(true);
+    setAuthError(null);
+    setAuthSuccessMessage(null);
+    isAuthActionInFlightRef.current = true;
+    try {
+      setFirestoreErrorBanner(null);
+      const result = await evaluateUserAuthorization(currentUser, true);
+      if (!result.tokenEmailVerified) {
+        setAuthError(
+          'Seu e-mail ainda consta como não verificado no token de acesso. Clique no link enviado ao seu e-mail (ou use "Confirmar agora com Google") e tente novamente.'
+        );
+      }
+    } catch (error) {
+      setAuthError(translateFirebaseAuthError(error));
+    } finally {
+      isAuthActionInFlightRef.current = false;
       setAuthLoading(false);
     }
   };
@@ -211,6 +403,8 @@ export default function App() {
       await signOutFromFirebase();
       setFirestoreConnected(false);
       setFirestoreErrorBanner(null);
+      setAuthError(null);
+      setAuthSuccessMessage(null);
     } catch (error) {
       console.error('Erro ao sair:', error);
     }
@@ -601,8 +795,278 @@ export default function App() {
     [currentUser]
   );
 
+  const refreshAuthorizedAdmins = useCallback(async () => {
+    if (
+      !currentUser ||
+      !currentUser.emailVerified ||
+      authAccessState !== 'authorized' ||
+      !isPrimaryAdmin ||
+      isUpdatingAuthCredential
+    ) {
+      setAdminsList([]);
+      return;
+    }
+    setIsLoadingAdmins(true);
+    setAdminsError(null);
+    try {
+      const list = await listAuthorizedAdmins(db);
+      setAdminsList(list);
+    } catch (error) {
+      const msg = reportFirestoreError(
+        error,
+        OperationType.LIST,
+        'admins'
+      );
+      setAdminsError(msg);
+    } finally {
+      setIsLoadingAdmins(false);
+    }
+  }, [
+    currentUser,
+    authAccessState,
+    isPrimaryAdmin,
+    isUpdatingAuthCredential,
+    reportFirestoreError,
+  ]);
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !currentUser ||
+      !currentUser.emailVerified ||
+      authAccessState !== 'authorized' ||
+      !isPrimaryAdmin ||
+      isUpdatingAuthCredential
+    ) {
+      setAdminsList([]);
+      return;
+    }
+    if (activeTab === 'settings') {
+      void refreshAuthorizedAdmins();
+    }
+  }, [
+    authReady,
+    currentUser,
+    authAccessState,
+    isPrimaryAdmin,
+    isUpdatingAuthCredential,
+    activeTab,
+    refreshAuthorizedAdmins,
+  ]);
+
+  const handleSaveOwnPassword = async (
+    newPassword: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!currentUser) {
+      return { ok: false, message: 'Sessão não encontrada.' };
+    }
+    setIsUpdatingAuthCredential(true);
+    isAuthActionInFlightRef.current = true;
+    try {
+      // Desconecta listeners ativos antes de vincular credencial de senha para evitar
+      // erro de permissão transitório caso o Firebase redefina email_verified no token.
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+
+      const outcome = await linkOrUpdateOwnPassword(currentUser, newPassword);
+      const session = await ensureFreshVerifiedSession(currentUser, true);
+      const activeUser = session.user;
+
+      appendEvent({
+        category: 'Sistema',
+        action:
+          outcome === 'linked'
+            ? 'Senha de E-mail Vinculada à Conta'
+            : 'Senha de Acesso Atualizada',
+        description: `Credencial de e-mail e senha atualizada para ${activeUser.email}.`,
+        reference: activeUser.email || activeUser.uid,
+      });
+
+      if (!activeUser.emailVerified || !session.tokenEmailVerified) {
+        try {
+          await resendUserEmailVerification(activeUser);
+        } catch {
+          // Non-fatal: user can also re-verify instantly via Google button
+        }
+        lastAuthIdentityKeyRef.current = `${activeUser.uid}|0`;
+        setCurrentUser(activeUser);
+        setFirestoreErrorBanner(null);
+        setAuthError(null);
+        setAuthSuccessMessage(
+          'Senha cadastrada com sucesso! Por segurança do Firebase, toque em "Confirmar agora com Google" abaixo (ou no link enviado ao seu e-mail) para revalidar o acesso.'
+        );
+        setAuthAccessState('unverified_email');
+        return {
+          ok: true,
+          message:
+            'Senha cadastrada! Confirme seu e-mail para liberar a sincronização.',
+        };
+      }
+
+      lastAuthIdentityKeyRef.current = `${activeUser.uid}|1`;
+      setCurrentUser(activeUser);
+      return {
+        ok: true,
+        message:
+          outcome === 'linked'
+            ? 'Senha cadastrada com sucesso! Agora você já pode entrar usando seu e-mail e senha ou o botão Google.'
+            : 'Sua senha de acesso foi atualizada com sucesso.',
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        message: translateFirebaseAuthError(error),
+      };
+    } finally {
+      isAuthActionInFlightRef.current = false;
+      setIsUpdatingAuthCredential(false);
+    }
+  };
+
+  const handleRegisterNewAdmin = async (params: {
+    displayName: string;
+    email: string;
+    password: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!currentUser || !isPrimaryAdmin) {
+      return {
+        ok: false,
+        message: 'Apenas o administrador principal pode cadastrar novos acessos.',
+      };
+    }
+    const validation = validateAdminRegistrationInput({
+      displayName: params.displayName,
+      email: params.email,
+      password: params.password,
+      requirePassword: true,
+    });
+    if (!validation.valid) {
+      return { ok: false, message: validation.error || 'Dados inválidos.' };
+    }
+
+    try {
+      const created = await provisionSecondaryAdminAuthUser({
+        email: params.email,
+        password: params.password,
+        displayName: params.displayName,
+      });
+      await authorizeAdminInFirestore(db, {
+        uid: created.uid,
+        email: created.email,
+        role: 'admin',
+        displayName: params.displayName.trim(),
+        addedAt: new Date().toISOString(),
+        addedByEmail: currentUser.email || undefined,
+      });
+      await refreshAuthorizedAdmins();
+      appendEvent({
+        category: 'Sistema',
+        action: 'Novo Administrador Cadastrado e Autorizado',
+        description: `Acesso administrativo liberado para ${params.displayName.trim()} (${created.email}).`,
+        reference: created.email,
+      });
+      return {
+        ok: true,
+        message: created.verificationEmailSent
+          ? `Acesso criado e autorizado para ${created.email}! Enviamos um link de confirmação para o e-mail cadastrado; ele deve clicar nesse link uma vez antes do primeiro login.`
+          : `Acesso criado e autorizado para ${created.email}! Peça para ele entrar e usar a opção de confirmar o e-mail na tela inicial.`,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        message: translateFirebaseAuthError(error),
+      };
+    }
+  };
+
+  const handleAuthorizeExistingByUid = async (params: {
+    displayName: string;
+    email: string;
+    uid: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!currentUser || !isPrimaryAdmin) {
+      return {
+        ok: false,
+        message: 'Apenas o administrador principal pode autorizar novos acessos.',
+      };
+    }
+    const validation = validateAdminRegistrationInput({
+      displayName: params.displayName,
+      email: params.email,
+      password: '',
+      requirePassword: false,
+      uid: params.uid,
+    });
+    if (!validation.valid) {
+      return { ok: false, message: validation.error || 'Dados inválidos.' };
+    }
+    try {
+      const cleanEmail = params.email.trim().toLowerCase();
+      await authorizeAdminInFirestore(db, {
+        uid: params.uid.trim(),
+        email: cleanEmail,
+        role: 'admin',
+        displayName: params.displayName.trim(),
+        addedAt: new Date().toISOString(),
+        addedByEmail: currentUser.email || undefined,
+      });
+      await refreshAuthorizedAdmins();
+      appendEvent({
+        category: 'Sistema',
+        action: 'Conta Google/Existente Autorizada como Admin',
+        description: `UID ${params.uid.trim()} (${cleanEmail}) adicionado à equipe administrativa.`,
+        reference: cleanEmail,
+      });
+      return {
+        ok: true,
+        message: `Conta ${cleanEmail} autorizada com sucesso! O usuário já pode atualizar a tela ou entrar novamente.`,
+      };
+    } catch (error) {
+      const msg = reportFirestoreError(error, OperationType.WRITE, 'admins');
+      return { ok: false, message: msg };
+    }
+  };
+
+  const handleRevokeAdmin = async (
+    uid: string,
+    email: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!currentUser || !isPrimaryAdmin) {
+      return {
+        ok: false,
+        message: 'Apenas o administrador principal pode remover acessos.',
+      };
+    }
+    try {
+      await revokeAdminInFirestore(db, uid, email);
+      await refreshAuthorizedAdmins();
+      appendEvent({
+        category: 'Sistema',
+        action: 'Acesso Administrativo Revogado',
+        description: `Permissão administrativa removida para ${email}.`,
+        reference: email,
+      });
+      return {
+        ok: true,
+        message: `Acesso removido para ${email}.`,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        message:
+          error instanceof Error ? error.message : 'Falha ao remover acesso.',
+      };
+    }
+  };
+
   const refreshCloudSnapshots = useCallback(async () => {
-    if (!currentUser) return;
+    if (
+      !currentUser ||
+      !currentUser.emailVerified ||
+      authAccessState !== 'authorized' ||
+      isUpdatingAuthCredential
+    ) {
+      return;
+    }
     setIsLoadingSnapshots(true);
     setSnapshotsError(null);
     try {
@@ -634,17 +1098,35 @@ export default function App() {
     } finally {
       setIsLoadingSnapshots(false);
     }
-  }, [currentUser, appendEvent, reportFirestoreError]);
+  }, [
+    currentUser,
+    authAccessState,
+    isUpdatingAuthCredential,
+    appendEvent,
+    reportFirestoreError,
+  ]);
 
   useEffect(() => {
-    if (!authReady || !currentUser) {
+    if (
+      !authReady ||
+      !currentUser ||
+      !currentUser.emailVerified ||
+      authAccessState !== 'authorized' ||
+      isUpdatingAuthCredential
+    ) {
       setCloudSnapshots([]);
       cloudSnapshotsLoadedRef.current = false;
       dailyBackupAttemptedRef.current = false;
       return;
     }
     void refreshCloudSnapshots();
-  }, [authReady, currentUser, refreshCloudSnapshots]);
+  }, [
+    authReady,
+    currentUser,
+    authAccessState,
+    isUpdatingAuthCredential,
+    refreshCloudSnapshots,
+  ]);
 
   const handleCreateCloudSnapshot = useCallback(
     async (
@@ -701,6 +1183,7 @@ export default function App() {
     if (
       !authReady ||
       !currentUser ||
+      authAccessState !== 'authorized' ||
       !firestoreConnected ||
       !initialProductsLoadedRef.current ||
       !initialSolicitacoesLoadedRef.current ||
@@ -725,6 +1208,7 @@ export default function App() {
   }, [
     authReady,
     currentUser,
+    authAccessState,
     firestoreConnected,
     products.length,
     orders.length,
@@ -886,7 +1370,13 @@ export default function App() {
   // 1. SINCRONIZAÇÃO EM TEMPO REAL COM O FIREBASE FIRESTORE
   // ===========================================================================
   useEffect(() => {
-    if (!authReady || !currentUser) {
+    if (
+      !authReady ||
+      !currentUser ||
+      !currentUser.emailVerified ||
+      authAccessState !== 'authorized' ||
+      isUpdatingAuthCredential
+    ) {
       return;
     }
 
@@ -1267,7 +1757,14 @@ export default function App() {
       unsubscribeOrders();
       unsubscribeSolicitacoes();
     };
-  }, [authReady, currentUser, appendEvent, reportFirestoreError]);
+  }, [
+    authReady,
+    currentUser,
+    authAccessState,
+    isUpdatingAuthCredential,
+    appendEvent,
+    reportFirestoreError,
+  ]);
 
   const persistAndBroadcastOrders = (nextOrders: Order[]) => {
     setOrders(nextOrders);
@@ -2386,67 +2883,35 @@ export default function App() {
     );
   }
 
-  if (!currentUser) {
+  if (!currentUser || authAccessState !== 'authorized') {
+    const gateMode = !currentUser
+      ? 'login'
+      : authAccessState === 'unverified_email'
+        ? 'unverified_email'
+        : authAccessState === 'unauthorized'
+          ? 'unauthorized'
+          : 'verifying_access';
+
     return (
-      <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex items-center justify-center p-4 sm:p-6">
-        <div className="w-full max-w-md bg-[#111827] border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-xl bg-orange-500/15 border border-orange-500/40 flex items-center justify-center text-orange-500 shrink-0">
-              <Wrench className="w-6 h-6" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-base font-bold text-white leading-tight">
-                TEM DE TUDO AUTO PEÇAS
-              </h1>
-              <p className="text-xs text-slate-400">
-                Painel Administrativo ERP &amp; Controle de Estoque
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-[#0D131F] border border-slate-800 p-4 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-orange-400">
-              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Acesso Restrito ao Administrador</span>
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Faça login com sua conta Google autorizada para sincronizar o
-              catálogo de peças, orçamentos, pedidos e backups em nuvem com o
-              Firestore.
-            </p>
-          </div>
-
-          {authError && (
-            <div
-              role="alert"
-              className="rounded-xl bg-rose-950/70 border border-rose-500/40 px-4 py-3 text-xs text-rose-200 flex items-start gap-2.5"
-            >
-              <AlertTriangle
-                className="w-4 h-4 text-rose-400 shrink-0 mt-0.5"
-                aria-hidden="true"
-              />
-              <span>{authError}</span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            data-testid="google-signin-btn"
-            disabled={authLoading}
-            onClick={handleGoogleSignIn}
-            className="w-full min-h-[44px] py-3 px-4 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-60 text-slate-950 font-bold text-sm transition-colors inline-flex items-center justify-center gap-2.5 cursor-pointer"
-          >
-            {authLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <LogIn className="w-4 h-4" aria-hidden="true" />
-            )}
-            <span>
-              {authLoading ? 'Autenticando...' : 'Entrar com Google'}
-            </span>
-          </button>
-        </div>
-      </div>
+      <AuthGateView
+        mode={gateMode}
+        currentUser={currentUser}
+        rememberDevice={rememberDevice}
+        onChangeRememberDevice={handleChangeRememberDevice}
+        authLoading={authLoading}
+        authError={authError}
+        authSuccessMessage={authSuccessMessage}
+        onClearMessages={() => {
+          setAuthError(null);
+          setAuthSuccessMessage(null);
+        }}
+        onSignInEmailPassword={handleEmailPasswordSignIn}
+        onSignInGoogle={handleGoogleSignIn}
+        onSendPasswordReset={handleSendPasswordReset}
+        onResendVerification={handleResendVerification}
+        onRefreshAuthorization={handleRefreshAuthorization}
+        onSignOut={handleSignOut}
+      />
     );
   }
 
@@ -2702,6 +3167,16 @@ export default function App() {
             onBuildRestorePreview={handleBuildRestorePreview}
             onExecuteRestorePlan={handleExecuteRestorePlan}
             onRollbackRestore={handleRollbackRestore}
+            currentUser={currentUser}
+            isPrimaryAdmin={isPrimaryAdmin}
+            adminsList={adminsList}
+            isLoadingAdmins={isLoadingAdmins}
+            adminsError={adminsError}
+            onRefreshAdmins={refreshAuthorizedAdmins}
+            onSaveOwnPassword={handleSaveOwnPassword}
+            onRegisterNewAdmin={handleRegisterNewAdmin}
+            onAuthorizeExistingByUid={handleAuthorizeExistingByUid}
+            onRevokeAdmin={handleRevokeAdmin}
           />
         )}
       </ErpLayoutShell>

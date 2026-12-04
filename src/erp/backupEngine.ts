@@ -193,6 +193,48 @@ export function computeDeterministicChecksum(input: string): string {
   return `fnv2-${part1}${part2}`;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Remove recursivamente propriedades `undefined` de objetos e arrays para garantir
+ * compatibilidade estrita com o Firestore (`setDoc` rejeita valores `undefined`).
+ */
+export function stripUndefinedDeep<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (value instanceof Date) {
+    return value.toISOString() as unknown as T;
+  }
+  if (
+    'toDate' in value &&
+    typeof (value as { toDate?: unknown }).toDate === 'function'
+  ) {
+    return (value as { toDate: () => Date }).toDate().toISOString() as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v !== undefined) {
+      clean[k] = stripUndefinedDeep(v);
+    }
+  }
+  return clean as T;
+}
+
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value);
@@ -372,7 +414,12 @@ export function buildErpBackupDocument(params: {
     a.canonicalId.localeCompare(b.canonicalId)
   );
 
-  const checksum = computeBackupPayloadChecksum(productEntries, quoteEntries);
+  const sanitizedProducts = stripUndefinedDeep(productEntries);
+  const sanitizedQuotes = stripUndefinedDeep(quoteEntries);
+  const checksum = computeBackupPayloadChecksum(
+    sanitizedProducts,
+    sanitizedQuotes
+  );
 
   const defaultId =
     params.kind === 'daily'
@@ -388,7 +435,7 @@ export function buildErpBackupDocument(params: {
         ? `Ponto de Segurança Pré-Restauração (${nowDate.toLocaleString('pt-BR')})`
         : `Snapshot Manual (${nowDate.toLocaleString('pt-BR')})`;
 
-  const baseDoc: ErpCloudBackupDocument = {
+  const baseDoc: ErpCloudBackupDocument = stripUndefinedDeep({
     id: sanitizeBackupDocId(params.customId || defaultId),
     schemaVersion: BACKUP_SCHEMA_VERSION,
     kind: params.kind,
@@ -401,14 +448,14 @@ export function buildErpBackupDocument(params: {
     label: (params.label || defaultLabel).slice(0, 180),
     checksum,
     summary: {
-      productsCount: productEntries.length,
-      quotesCount: quoteEntries.length,
-      ordersCount: quoteEntries.length,
+      productsCount: sanitizedProducts.length,
+      quotesCount: sanitizedQuotes.length,
+      ordersCount: sanitizedQuotes.length,
       estimatedBytes: 0,
     },
-    products: productEntries,
-    quotes: quoteEntries,
-  };
+    products: sanitizedProducts,
+    quotes: sanitizedQuotes,
+  });
 
   const estimatedBytes = new TextEncoder().encode(JSON.stringify(baseDoc)).length;
   baseDoc.summary.estimatedBytes = estimatedBytes;

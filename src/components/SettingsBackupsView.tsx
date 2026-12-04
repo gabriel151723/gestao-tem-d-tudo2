@@ -33,6 +33,9 @@ import {
   type RestoreProgressEvent,
   type RestoreExecutionReport,
 } from '../erp/backupEngine';
+import type { User } from '../firebase';
+import type { AdminUserRecord } from '../erp/adminAccessService';
+import { AdminAccessSettingsSection } from './AdminAccessSettingsSection';
 
 export interface SettingsBackupsViewProps {
   soundSettings: UserSoundSettings;
@@ -65,6 +68,30 @@ export interface SettingsBackupsViewProps {
     rollbackSnapshot: ErpCloudBackupDocument;
     onProgress: (event: RestoreProgressEvent) => void;
   }) => Promise<RestoreExecutionReport>;
+  currentUser: User;
+  isPrimaryAdmin: boolean;
+  adminsList: AdminUserRecord[];
+  isLoadingAdmins: boolean;
+  adminsError: string | null;
+  onRefreshAdmins: () => Promise<void>;
+  onSaveOwnPassword: (newPassword: string) => Promise<{
+    ok: boolean;
+    message: string;
+  }>;
+  onRegisterNewAdmin: (params: {
+    displayName: string;
+    email: string;
+    password: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  onAuthorizeExistingByUid: (params: {
+    displayName: string;
+    email: string;
+    uid: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  onRevokeAdmin: (
+    uid: string,
+    email: string
+  ) => Promise<{ ok: boolean; message: string }>;
 }
 
 export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
@@ -80,6 +107,16 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   onBuildRestorePreview,
   onExecuteRestorePlan,
   onRollbackRestore,
+  currentUser,
+  isPrimaryAdmin,
+  adminsList,
+  isLoadingAdmins,
+  adminsError,
+  onRefreshAdmins,
+  onSaveOwnPassword,
+  onRegisterNewAdmin,
+  onAuthorizeExistingByUid,
+  onRevokeAdmin,
 }) => {
   const [testedSound, setTestedSound] = useState(false);
   const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
@@ -432,7 +469,21 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
         )}
       </section>
 
-      {/* Seção 2: Backups Corporativos Independentes do Dispositivo (Firestore + JSON v2) */}
+      {/* Seção 2: Acesso ao Sistema (E-mail/Senha) & Equipe Administrativa */}
+      <AdminAccessSettingsSection
+        currentUser={currentUser}
+        isPrimaryAdmin={isPrimaryAdmin}
+        adminsList={adminsList}
+        isLoadingAdmins={isLoadingAdmins}
+        adminsError={adminsError}
+        onRefreshAdmins={onRefreshAdmins}
+        onSaveOwnPassword={onSaveOwnPassword}
+        onRegisterNewAdmin={onRegisterNewAdmin}
+        onAuthorizeExistingByUid={onAuthorizeExistingByUid}
+        onRevokeAdmin={onRevokeAdmin}
+      />
+
+      {/* Seção 3: Backups Corporativos Independentes do Dispositivo (Firestore + JSON v2) */}
       <section
         aria-labelledby="settings-backups-heading"
         data-testid="cloud-backups-section"

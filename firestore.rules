@@ -55,10 +55,13 @@ service cloud.firestore {
 
     function isValidAdminDoc(data) {
       return data.keys().hasAll(['uid', 'email', 'role'])
-        && data.keys().hasOnly(['uid', 'email', 'role'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'displayName', 'addedAt', 'addedByEmail'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 200
-        && data.role == 'admin';
+        && data.role == 'admin'
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120))
+        && (!('addedAt' in data) || (data.addedAt is string && data.addedAt.size() >= 1 && data.addedAt.size() <= 80))
+        && (!('addedByEmail' in data) || (data.addedByEmail is string && data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 200));
     }
 
     function isValidProductCounter(data) {
@@ -496,13 +499,13 @@ service cloud.firestore {
 
     match /admins/{adminId} {
       allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isBootstrappedAdmin());
-      allow list: if false;
+      allow list: if isBootstrappedAdmin();
       allow create: if isBootstrappedAdmin() && isValidId(adminId) && isValidAdminDoc(incoming()) && incoming().uid == adminId;
       allow update: if isBootstrappedAdmin()
         && isValidId(adminId)
         && isValidAdminDoc(incoming())
         && incoming().uid == existing().uid
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'displayName']);
       allow delete: if isBootstrappedAdmin() && isValidId(adminId);
     }
 
@@ -520,7 +523,7 @@ service cloud.firestore {
 
     match /product_internal_costs/{productId} {
       allow get: if isAdmin() && isValidId(productId);
-      allow list: if isBootstrappedAdmin() && existing().costPrice >= 0;
+      allow list: if isAdmin() && existing().costPrice >= 0;
       allow create: if isAdmin()
         && isValidId(productId)
         && isValidProductInternalCost(incoming())
@@ -535,7 +538,7 @@ service cloud.firestore {
 
     match /stock_operations/{operationId} {
       allow get: if isAdmin() && isValidId(operationId);
-      allow list: if isBootstrappedAdmin() && existing().type in ['deduction', 'reversal'];
+      allow list: if isAdmin() && existing().type in ['deduction', 'reversal'];
       allow create: if isAdmin()
         && isValidId(operationId)
         && isValidStockOperation(incoming())
@@ -546,7 +549,7 @@ service cloud.firestore {
 
     match /erp_backups/{backupId} {
       allow get: if isAdmin() && isValidId(backupId);
-      allow list: if isBootstrappedAdmin() && existing().schemaVersion >= 1;
+      allow list: if isAdmin() && existing().schemaVersion >= 1;
       allow create: if isAdmin()
         && isValidId(backupId)
         && isValidErpBackup(incoming())
@@ -569,7 +572,7 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow get: if isAdmin() && isValidId(orderId);
-      allow list: if isBootstrappedAdmin() && existing().itemsCount >= 1;
+      allow list: if isAdmin() && existing().itemsCount >= 1;
       allow create: if isValidId(orderId)
         && isValidOrderCreate(incoming())
         && (isAdmin() || isPublicSafeOrderCreate(incoming(), orderId));
@@ -620,7 +623,7 @@ service cloud.firestore {
 
     match /solicitacoes_orcamento/{solicitacaoId} {
       allow get: if isAdmin() && isValidId(solicitacaoId);
-      allow list: if isBootstrappedAdmin() && existing().status in ['pendente', 'respondido', 'fechado', 'cancelado'];
+      allow list: if isAdmin() && existing().status in ['pendente', 'respondido', 'fechado', 'cancelado'];
       allow create: if isValidId(solicitacaoId)
         && isValidSolicitacaoOrcamentoCreate(incoming())
         && (isAdmin() || isPublicSafeSolicitacaoCreate(incoming(), solicitacaoId));

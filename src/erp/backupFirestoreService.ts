@@ -21,6 +21,7 @@ import {
   BACKUP_RETENTION_DAYS,
   MAX_BACKUP_PAYLOAD_BYTES,
   computeExpiredBackupIds,
+  stripUndefinedDeep,
   type BackupRestorePersistenceAdapter,
   type ErpCloudBackupDocument,
 } from './backupEngine';
@@ -35,15 +36,19 @@ export async function persistCloudBackupSnapshot(
   db: Firestore,
   snapshot: ErpCloudBackupDocument
 ): Promise<void> {
+  const sanitizedSnapshot = stripUndefinedDeep(snapshot);
   const serializedSize = new TextEncoder().encode(
-    JSON.stringify(snapshot)
+    JSON.stringify(sanitizedSnapshot)
   ).length;
   if (serializedSize > MAX_BACKUP_PAYLOAD_BYTES) {
     throw new Error(
       `Snapshot excede o limite seguro por documento (${Math.round(serializedSize / 1024)} KB > ${Math.round(MAX_BACKUP_PAYLOAD_BYTES / 1024)} KB). Exporte o backup completo em arquivo .JSON.`
     );
   }
-  await setDoc(doc(db, ERP_BACKUPS_COLLECTION, snapshot.id), snapshot);
+  await setDoc(
+    doc(db, ERP_BACKUPS_COLLECTION, sanitizedSnapshot.id),
+    sanitizedSnapshot
+  );
 }
 
 /**
@@ -113,7 +118,7 @@ export function createFirestoreBackupRestoreAdapter(
       docId: string,
       payload: Record<string, unknown>
     ): Promise<void> {
-      await setDoc(doc(db, 'products', docId), payload);
+      await setDoc(doc(db, 'products', docId), stripUndefinedDeep(payload));
     },
     async writeQuoteAndMirror(
       canonicalId: string,
@@ -122,9 +127,12 @@ export function createFirestoreBackupRestoreAdapter(
     ): Promise<void> {
       await setDoc(
         doc(db, 'solicitacoes_orcamento', canonicalId),
-        solicitacaoPayload
+        stripUndefinedDeep(solicitacaoPayload)
       );
-      await setDoc(doc(db, 'orders', canonicalId), orderMirrorPayload);
+      await setDoc(
+        doc(db, 'orders', canonicalId),
+        stripUndefinedDeep(orderMirrorPayload)
+      );
     },
     async deleteProduct(docId: string): Promise<void> {
       await deleteDoc(doc(db, 'products', docId));

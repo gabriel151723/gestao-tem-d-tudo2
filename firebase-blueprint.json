@@ -488,6 +488,24 @@
           "enum": [
             "admin"
           ]
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nome ou apelido amigável do administrador (ex.: Pai / Sócio).",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "addedAt": {
+          "type": "string",
+          "description": "Data e hora ISO de criação da autorização administrativa.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "addedByEmail": {
+          "type": "string",
+          "description": "E-mail do administrador principal que autorizou este acesso.",
+          "minLength": 5,
+          "maxLength": 200
         }
       },
       "required": [

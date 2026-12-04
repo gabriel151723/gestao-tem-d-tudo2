@@ -11,6 +11,7 @@ import {
   setDoc,
   type Firestore,
 } from 'firebase/firestore';
+import { stripUndefinedDeep } from './backupEngine';
 import {
   CANONICAL_SCHEMA_VERSION,
   MAX_CHANGE_HISTORY_ENTRIES,
@@ -90,7 +91,7 @@ export function createFirestoreCanonicalAdapter(
         : null;
     },
     async setDoc(collectionName, docId, data) {
-      await setDoc(doc(db, collectionName, docId), data);
+      await setDoc(doc(db, collectionName, docId), stripUndefinedDeep(data));
     },
     async runTransaction(updater) {
       return runTransaction(db, async (tx) => {
@@ -102,7 +103,7 @@ export function createFirestoreCanonicalAdapter(
               : null;
           },
           set(collectionName, docId, data) {
-            tx.set(doc(db, collectionName, docId), data);
+            tx.set(doc(db, collectionName, docId), stripUndefinedDeep(data));
           },
         };
         return updater(ctx);

@@ -4,6 +4,9 @@ import {
   calculateDashboardMetrics,
   deduplicateOrdersForMetrics,
   getOrderPendingAgeInfo,
+  normalizeFirestoreOrder,
+  normalizeFirestoreProduct,
+  normalizeSolicitacaoOrcamento,
   PENDING_OVERDUE_24H_THRESHOLD_HOURS,
   type Order,
   type Product,
@@ -548,3 +551,63 @@ test('Restauração reporta falha real por item sem emitir falsa confirmação',
   assert.equal(failedItem?.id, '000002');
   assert.match(failedItem?.errorMessage || '', /Permissão negada/i);
 });
+
+test('Regressão Firestore: buildErpBackupDocument remove recursivamente campos undefined de produtos, solicitações e pedidos normalizados', () => {
+  const normalizedProd = normalizeFirestoreProduct('000099', {
+    id: '000099',
+    sku: '000099',
+    name: 'Mangueira R2AT 1/2',
+    stock: 4,
+    demo: false,
+  });
+
+  const normalizedSol = normalizeSolicitacaoOrcamento('COT-20261203-AAAAAA', {
+    id: 'COT-20261203-AAAAAA',
+    nome_cliente: 'Cliente Site',
+    whatsapp: '61991234567',
+    peca_solicitada: 'Mangueira R2AT',
+    status: 'pendente',
+  });
+
+  const normalizedOrd = normalizeFirestoreOrder('COT-20261203-AAAAAA', {
+    id: 'COT-20261203-AAAAAA',
+    customerName: 'Cliente Site',
+    customerPhone: '61991234567',
+    items: [{ sku: '000099', name: 'Mangueira R2AT', quantity: 1 }],
+    status: 'Pendente de Análise',
+  });
+
+  // Confirma que os objetos normalizados em memória possuem chaves opcionais com `undefined`
+  assert.equal('observacoes' in normalizedSol, true);
+  assert.equal(normalizedSol.observacoes, undefined);
+  assert.equal('notes' in normalizedOrd, true);
+  assert.equal(normalizedOrd.notes, undefined);
+
+  const snapshot = buildErpBackupDocument({
+    products: [normalizedProd],
+    solicitacoes: [normalizedSol],
+    orders: [normalizedOrd],
+    kind: 'daily',
+    actor: { uid: 'admin-1', email: 'gabriel.gold1709@gmail.com' },
+    now: new Date('2026-12-03T20:02:31.000Z'),
+  });
+
+  const findUndefinedPaths = (val: unknown, path = '$'): string[] => {
+    if (val === undefined) return [path];
+    if (val === null || typeof val !== 'object') return [];
+    if (Array.isArray(val)) {
+      return val.flatMap((item, idx) => findUndefinedPaths(item, `${path}[${idx}]`));
+    }
+    return Object.entries(val as Record<string, unknown>).flatMap(([k, v]) =>
+      v === undefined
+        ? [`${path}.${k}`]
+        : findUndefinedPaths(v, `${path}.${k}`)
+    );
+  };
+
+  const undefinedPaths = findUndefinedPaths(snapshot);
+  assert.deepEqual(undefinedPaths, []);
+  assert.equal(verifyBackupSnapshotIntegrity(snapshot), true);
+  assert.equal(parseAndVerifyBackupJson(JSON.stringify(snapshot)).valid, true);
+});
+
