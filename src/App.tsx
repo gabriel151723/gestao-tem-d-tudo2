@@ -16,6 +16,7 @@ import { Loader2 } from 'lucide-react';
 import {
   collection,
   doc,
+  limit,
   setDoc,
   deleteDoc,
   onSnapshot,
@@ -1450,7 +1451,8 @@ export default function App() {
 
     const productsQuery = query(
       collection(db, 'products'),
-      where('stock', '>=', 0)
+      where('stock', '>=', 0),
+      limit(500)
     );
 
     const unsubscribeProducts = onSnapshot(
@@ -1535,7 +1537,8 @@ export default function App() {
 
     const ordersQuery = query(
       collection(db, 'orders'),
-      where('itemsCount', '>=', 1)
+      where('itemsCount', '>=', 1),
+      limit(500)
     );
 
     const unsubscribeOrders = onSnapshot(
@@ -1630,7 +1633,8 @@ export default function App() {
 
     const solicitacoesQuery = query(
       collection(db, 'solicitacoes_orcamento'),
-      where('status', 'in', ['pendente', 'respondido', 'fechado', 'cancelado'])
+      where('status', 'in', ['pendente', 'respondido', 'fechado', 'cancelado']),
+      limit(500)
     );
 
     const unsubscribeSolicitacoes = onSnapshot(

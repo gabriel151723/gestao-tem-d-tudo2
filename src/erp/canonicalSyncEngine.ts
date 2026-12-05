@@ -1066,6 +1066,8 @@ export async function executeCanonicalStatusTransition(
 
       const updatedRecord: CanonicalQuoteRecord = {
         ...current,
+        id: canonicalId,
+        canonicalId,
         schemaVersion: CANONICAL_SCHEMA_VERSION,
         version: nextVersion,
         lastMutationId: mutationId,
@@ -1411,6 +1413,8 @@ export async function executeCanonicalProposalSave(
 
       const updatedRecord: CanonicalQuoteRecord = {
         ...current,
+        id: canonicalId,
+        canonicalId,
         schemaVersion: CANONICAL_SCHEMA_VERSION,
         version: nextVersion,
         lastMutationId: mutationId,

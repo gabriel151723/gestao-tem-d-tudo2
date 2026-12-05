@@ -1,5 +1,6 @@
 {
   "firestore": {
+    "database": "ai-studio-mangueirasengenh-32e9732f-8e30-4eaf-bc45-b518026cd7f1",
     "rules": "firestore.rules"
   },
   "emulators": {

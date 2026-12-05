@@ -12,6 +12,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   query,
   setDoc,
   where,
@@ -59,7 +60,8 @@ export async function listCloudBackupSnapshots(
 ): Promise<ErpCloudBackupDocument[]> {
   const backupsQuery = query(
     collection(db, ERP_BACKUPS_COLLECTION),
-    where('schemaVersion', '>=', 1)
+    where('schemaVersion', '>=', 1),
+    limit(100)
   );
   const snap = await getDocs(backupsQuery);
   const docs = snap.docs

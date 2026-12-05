@@ -430,5 +430,79 @@ describe('Firestore Security Rules — Real Firebase Emulator Audit (Missão 08/
       })
     );
     await assertFails(deleteDoc(doc(adminDb, 'erp_metadata', 'product_counter')));
+
+    // Regressão: cotação v1 criada pelo site com escrita dupla + campos legados extras (ex: linha, legacyExtraKey)
+    const uuidQuoteId = 'COT-91F4E63E-1CF8-454D-B83B-22504EF9A4E6';
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const rootDb = ctx.firestore();
+      await setDoc(doc(rootDb, 'solicitacoes_orcamento', uuidQuoteId), {
+        id: `#${uuidQuoteId}`,
+        status: 'pendente',
+        nome_cliente: 'Andressa dos Santos',
+        whatsapp: '(71) 98290-1653',
+        dados_veiculo: 'chevrolet camaro 3.0 6v biturbo · Ano 2023',
+        peca_solicitada: '[Linha Leve] correia dentada (Qtd: 1)',
+        linha: 'Linha Leve',
+        legacyExtraKey: 'from-site-v1',
+      });
+      await setDoc(doc(rootDb, 'orders', uuidQuoteId), {
+        name: 'Andressa dos Santos',
+        whatsapp: '(71) 98290-1653',
+        vehicle: 'chevrolet camaro 3.0 6v biturbo · Ano 2023',
+        itemsSummary: '[Linha Leve] correia dentada (Qtd: 1)',
+        itemsCount: 1,
+        status: 'Pendente de Análise',
+        origin: 'site_landing',
+        linha: 'Linha Leve',
+        legacyExtraKey: 'from-site-v1',
+      });
+    });
+
+    await assertSucceeds(
+      setDoc(doc(adminDb, 'orders', uuidQuoteId), {
+        id: uuidQuoteId,
+        canonicalId: uuidQuoteId,
+        solicitacaoId: uuidQuoteId,
+        schemaVersion: 2,
+        version: 2,
+        lastMutationId: 'status-v1-to-v2',
+        protocol: `#${uuidQuoteId}`,
+        origin: 'site_landing',
+        createdAt: '2026-12-05T13:52:43.000Z',
+        timestamp_ms: 1796478763000,
+        updatedAt: '2026-12-05T14:00:00.000Z',
+        updatedAtMs: 1796479200000,
+        customerName: 'Andressa dos Santos',
+        customerPhone: '(71) 98290-1653',
+        cityState: 'Solicitação Direta / Loja',
+        vehicleInfo: 'chevrolet camaro 3.0 6v biturbo · Ano 2023',
+        itemsCount: 1,
+        items: [
+          {
+            lineId: 'line-1',
+            sku: 'PECA-1',
+            name: '[Linha Leve] correia dentada (Qtd: 1)',
+            quantity: 1,
+            unitPrice: 0,
+          },
+        ],
+        catalogLinks: [],
+        canonicalStatus: 'em_analise',
+        legacyStatus: 'pendente',
+        status: 'Pendente de Análise',
+        freightCost: 0,
+        discountPercent: 0,
+        finalTotal: 0,
+        stockDeducted: false,
+        recognizedDuplicateIds: [],
+      })
+    );
+
+    // Shadow field em update continua estritamente bloqueado
+    await assertFails(
+      updateDoc(doc(adminDb, 'orders', uuidQuoteId), {
+        isVerified: true,
+      })
+    );
   });
 });

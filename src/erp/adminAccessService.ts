@@ -9,6 +9,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  query,
   setDoc,
   type Firestore,
 } from 'firebase/firestore';
@@ -196,7 +198,7 @@ export async function verifyUserAdminAuthorization(
 export async function listAuthorizedAdmins(
   db: Firestore
 ): Promise<AdminUserRecord[]> {
-  const snap = await getDocs(collection(db, ADMINS_COLLECTION));
+  const snap = await getDocs(query(collection(db, ADMINS_COLLECTION), limit(100)));
   return snap.docs
     .filter((d) => {
       const data = d.data() as Partial<AdminUserRecord>;
@@ -222,15 +224,34 @@ export async function authorizeAdminInFirestore(
   db: Firestore,
   record: AdminUserRecord
 ): Promise<void> {
-  const payload = stripUndefinedDeep({
-    uid: record.uid.trim(),
+  const cleanUid = record.uid.trim();
+  const adminRef = doc(db, ADMINS_COLLECTION, cleanUid);
+  const existingSnap = await getDoc(adminRef);
+
+  if (existingSnap.exists()) {
+    const existingData = existingSnap.data() as Partial<AdminUserRecord>;
+    const updatePayload = stripUndefinedDeep({
+      uid: cleanUid,
+      email: record.email.trim().toLowerCase(),
+      role: 'admin' as const,
+      displayName:
+        record.displayName?.trim() || existingData.displayName || undefined,
+      addedAt: existingData.addedAt,
+      addedByEmail: existingData.addedByEmail,
+    });
+    await setDoc(adminRef, updatePayload);
+    return;
+  }
+
+  const createPayload = stripUndefinedDeep({
+    uid: cleanUid,
     email: record.email.trim().toLowerCase(),
     role: 'admin' as const,
     displayName: record.displayName?.trim() || undefined,
     addedAt: record.addedAt || new Date().toISOString(),
     addedByEmail: record.addedByEmail?.trim().toLowerCase() || undefined,
   });
-  await setDoc(doc(db, ADMINS_COLLECTION, payload.uid), payload);
+  await setDoc(adminRef, createPayload);
 }
 
 export async function revokeAdminInFirestore(

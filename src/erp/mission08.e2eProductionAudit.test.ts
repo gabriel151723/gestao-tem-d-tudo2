@@ -625,4 +625,117 @@ describe('Missão 08/08 — Teste Integrado Essencial de 12 Etapas + Regressões
     assert.equal(legacyNormalized.customer.name, 'Cliente Site Legado');
     assert.equal(legacyNormalized.items.length, 1);
   });
+
+  it('regressão crítica: transição v1 -> v2 de cotação UUID dual-write e paridade completa de chaves com firestore.rules', async () => {
+    const quoteId = 'COT-91F4E63E-1CF8-454D-B83B-22504EF9A4E6';
+    const store = createInMemoryCanonicalAdapter({
+      solicitacoes_orcamento: {
+        [quoteId]: {
+          status: 'pendente',
+          nome_cliente: 'Andressa dos Santos',
+          whatsapp: '(71) 98290-1653',
+          dados_veiculo: 'chevrolet camaro 3.0 6v biturbo · Ano 2023',
+          peca_solicitada: '[Linha Leve] correia dentada (Qtd: 1)',
+          timestamp_ms: Date.parse('2026-12-05T13:52:43.000Z'),
+        },
+      },
+      orders: {
+        [quoteId]: {
+          name: 'Andressa dos Santos',
+          whatsapp: '(71) 98290-1653',
+          vehicle: 'chevrolet camaro 3.0 6v biturbo · Ano 2023',
+          itemsSummary: '[Linha Leve] correia dentada (Qtd: 1)',
+          itemsCount: 1,
+          status: 'Pendente de Análise',
+          origin: 'site_landing',
+        },
+      },
+    });
+
+    const transition = await executeCanonicalStatusTransition(store, {
+      canonicalId: quoteId,
+      targetStatus: 'em_analise',
+      expectedVersion: 1,
+      actor: ADMIN_ACTOR,
+    });
+    assert.equal(transition.ok, true);
+    assert.equal(transition.record?.canonicalStatus, 'em_analise');
+    assert.equal(transition.record?.schemaVersion, 2);
+
+    const updatedOrderMirror = store.collections.orders.get(quoteId)!;
+    const updatedSol = store.collections.solicitacoes_orcamento.get(quoteId)!;
+    assert.equal(updatedOrderMirror.canonicalStatus, 'em_analise');
+    assert.equal(updatedSol.canonicalStatus, 'em_analise');
+
+    // Garante em CI que todas as chaves serializadas no espelho e na solicitação
+    // constam nas allowlists hasOnly(...) de firestore.rules e que a avaliação
+    // fica bem abaixo do limite rígido de 1.000 expressões por requisição do Firestore.
+    const rulesContent = fs.readFileSync(
+      path.resolve(process.cwd(), 'firestore.rules'),
+      'utf8'
+    );
+    const extractList = (regex: RegExp): Set<string> => {
+      const m = rulesContent.match(regex);
+      assert.ok(m, `Bloco não encontrado em firestore.rules: ${regex}`);
+      return new Set(
+        Array.from(m[1].matchAll(/'([^']+)'/g)).map((entry) => entry[1])
+      );
+    };
+
+    const orderCreateKeys = extractList(
+      /function isValidOrderCreate\(data\)[\s\S]*?data\.keys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+    );
+    for (const key of Object.keys(updatedOrderMirror)) {
+      assert.equal(
+        orderCreateKeys.has(key),
+        true,
+        `Chave '${key}' de serializeCanonicalToOrderMirrorDoc precisa existir em isValidOrderCreate`
+      );
+    }
+
+    const solCreateKeys = extractList(
+      /function isValidSolicitacaoOrcamentoCreate\(data\)[\s\S]*?data\.keys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
+    );
+    for (const key of Object.keys(updatedSol)) {
+      assert.equal(
+        solCreateKeys.has(key),
+        true,
+        `Chave '${key}' de serializeCanonicalToSolicitacaoDoc precisa existir em isValidSolicitacaoOrcamentoCreate`
+      );
+    }
+
+    // Garante que allow update usa a validação canônica única (sem duplicar listas gigantes em diff)
+    assert.match(
+      rulesContent,
+      /match \/orders\/\{orderId\}[\s\S]*?allow update:[\s\S]*?isValidOrderCreate\(incoming\(\)\)/
+    );
+    assert.match(
+      rulesContent,
+      /match \/solicitacoes_orcamento\/\{solicitacaoId\}[\s\S]*?allow update:[\s\S]*?isValidSolicitacaoOrcamentoCreate\(incoming\(\)\)/
+    );
+
+    // Orçamento de expressões: mantém isValidSolicitacaoCoreFields + Create + update muito abaixo do teto de 1000
+    const countApproxExprs = (chunk: string) => {
+      const strings = (chunk.match(/'[^']*'/g) || []).length;
+      const ops = (chunk.match(/&&|\|\||==|!=|<=|>=|<|>|\bin\b|\bis\b|!/g) || []).length;
+      const calls = (chunk.match(/\.\w+\s*\(/g) || []).length;
+      const props = (chunk.match(/\.\w+(?!\s*\()/g) || []).length;
+      const nums = (chunk.match(/\b\d+\b/g) || []).length;
+      return strings + ops + calls + props + nums;
+    };
+    const solCoreBlock =
+      rulesContent.match(/function isValidSolicitacaoCoreFields\(data\) \{[\s\S]*?\n    \}/)?.[0] || '';
+    const solCreateBlock =
+      rulesContent.match(/function isValidSolicitacaoOrcamentoCreate\(data\) \{[\s\S]*?\n    \}/)?.[0] || '';
+    const solMatchBlock =
+      rulesContent.match(/match \/solicitacoes_orcamento\/\{solicitacaoId\} \{[\s\S]*?\n    \}/)?.[0] || '';
+    const approxSolUpdateExprs =
+      countApproxExprs(solCoreBlock) +
+      countApproxExprs(solCreateBlock) +
+      countApproxExprs(solMatchBlock);
+    assert.ok(
+      approxSolUpdateExprs < 650,
+      `Orçamento de expressões em solicitacoes_orcamento (${approxSolUpdateExprs}) está alto demais frente ao teto de 1000 do Firestore`
+    );
+  });
 });
