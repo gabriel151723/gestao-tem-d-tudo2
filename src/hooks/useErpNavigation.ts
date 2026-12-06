@@ -12,6 +12,8 @@ export type ActiveTab =
   | 'orders'
   | 'history'
   | 'catalog'
+  | 'services'
+  | 'cadastros'
   | 'form'
   | 'events'
   | 'contract'
@@ -22,6 +24,8 @@ export const VALID_ACTIVE_TABS: readonly ActiveTab[] = [
   'orders',
   'history',
   'catalog',
+  'services',
+  'cadastros',
   'form',
   'events',
   'contract',

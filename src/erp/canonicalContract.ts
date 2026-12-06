@@ -638,11 +638,17 @@ export interface CanonicalCustomer {
   phoneNormalized55: string;
   email?: string;
   cityState: string;
+  document?: string;
+  contactName?: string;
+  address?: string;
+  neighborhood?: string;
+  zipCode?: string;
 }
 
 export interface CanonicalVehicle {
   summary: string;
   model?: string;
+  engine?: string;
   year?: string;
   licensePlate?: string;
   chassis?: string;
@@ -652,10 +658,14 @@ export interface CanonicalItem {
   lineId?: string;
   sku: string;
   name: string;
+  description?: string;
   quantity: number;
   unitPrice: number;
   unitCost?: number;
   madeToOrder?: boolean;
+  itemType?: 'part' | 'service';
+  brand?: string;
+  serviceId?: string;
   catalogProductId?: string;
   catalogSku?: string;
 }
@@ -669,6 +679,8 @@ export interface CanonicalCatalogLink {
 
 export interface CanonicalProposal {
   itemsSubtotal: number;
+  partsSubtotal?: number;
+  servicesSubtotal?: number;
   discountPercent: number;
   discountAmount: number;
   freightCost: number;
@@ -683,6 +695,18 @@ export interface CanonicalProposal {
   paymentTerms?: string;
   deliveryLeadTime?: string;
   notes?: string;
+  sellerName?: string;
+  validityDate?: string;
+  invoicePaymentType?: string;
+  paymentInstallments?: number;
+  paymentCardBrand?: string;
+  invoiceDescription?: string;
+  nfeNumber?: string;
+  nfeStatus?: 'nao_emitida' | 'solicitada' | 'emitida';
+  operationNatureId?: string;
+  operationNatureDescription?: string;
+  operationCfop?: string;
+  operationNatureType?: 'peca' | 'servico' | 'ambos';
   preparedAt?: string;
   availableAt?: string;
   sentConfirmedAt?: string;
@@ -815,12 +839,87 @@ export function normalizeCanonicalDocId(raw: string): string {
   return cleaned || `COT-${Date.now()}`;
 }
 
-export function generateCanonicalQuoteId(now: Date = new Date()): string {
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
-  return `COT-${yyyy}${mm}${dd}-${rand}`;
+export function parseSequentialQuoteNumber(codeOrId?: string | null): number | null {
+  const cleaned = String(codeOrId || '').trim().toUpperCase();
+  const match = cleaned.match(/^#?COT-(\d{1,7})$/);
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return null;
+  return parsed;
+}
+
+export function formatSequentialQuoteId(sequenceNumber: number): string {
+  const safeNum = Math.max(1, Math.floor(Number(sequenceNumber) || 1));
+  return `COT-${String(safeNum).padStart(4, '0')}`;
+}
+
+export function formatSequentialQuoteProtocol(sequenceNumber: number): string {
+  return `#${formatSequentialQuoteId(sequenceNumber)}`;
+}
+
+export function getHighestSequentialQuoteNumber(
+  records: ReadonlyArray<{
+    id?: string;
+    canonicalId?: string;
+    protocol?: string;
+    protocolo?: string;
+  }>,
+  persistedLastCode = 0
+): number {
+  let highest = Math.max(0, Math.floor(Number(persistedLastCode) || 0));
+  for (const rec of records) {
+    for (const candidate of [rec.id, rec.canonicalId, rec.protocol, rec.protocolo]) {
+      const parsed = parseSequentialQuoteNumber(candidate);
+      if (parsed !== null && parsed > highest) {
+        highest = parsed;
+      }
+    }
+  }
+  return highest;
+}
+
+/**
+ * Gera próximo código sequencial para itens avulsos:
+ * - Peça avulsa: PC-AV-01, PC-AV-02, PC-AV-03...
+ * - Serviço avulso: SVR-AV-01, SVR-AV-02, SVR-AV-03...
+ */
+export function getNextAdhocItemCode(
+  existingItems: ReadonlyArray<{ sku?: string }>,
+  itemType: 'part' | 'service'
+): string {
+  const prefix = itemType === 'service' ? 'SVR-AV' : 'PC-AV';
+  const pattern =
+    itemType === 'service'
+      ? /^(?:SVR|SRV)-AV-(\d+)$/i
+      : /^(?:PC|PECA)-AV-(\d+)$/i;
+
+  let highest = 0;
+  for (const item of existingItems) {
+    const rawSku = String(item?.sku || '').trim();
+    const match = rawSku.match(pattern);
+    if (match) {
+      const num = Number.parseInt(match[1], 10);
+      if (Number.isFinite(num) && num > highest) {
+        highest = num;
+      }
+    }
+  }
+  return `${prefix}-${String(highest + 1).padStart(2, '0')}`;
+}
+
+export function generateCanonicalQuoteId(
+  _now: Date = new Date(),
+  sequenceNumber?: number
+): string {
+  if (
+    typeof sequenceNumber === 'number' &&
+    Number.isFinite(sequenceNumber) &&
+    sequenceNumber >= 1
+  ) {
+    return formatSequentialQuoteId(sequenceNumber);
+  }
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, 'X');
+  return `COT-${rand}`;
 }
 
 export function generateCanonicalProtocol(canonicalId: string): string {
@@ -902,6 +1001,7 @@ export function deriveCatalogLinks(
 ): CanonicalCatalogLink[] {
   const links: CanonicalCatalogLink[] = [];
   for (const item of items) {
+    if (item.itemType === 'service') continue;
     if (item.catalogProductId || item.catalogSku) {
       links.push({
         productId: String(item.catalogProductId || item.catalogSku).slice(0, 128),
@@ -922,6 +1022,8 @@ export function computeCanonicalProposalTotals(
   profitMarginPercent = 35
 ): {
   itemsSubtotal: number;
+  partsSubtotal: number;
+  servicesSubtotal: number;
   discountPercent: number;
   discountAmount: number;
   freightCost: number;
@@ -959,7 +1061,10 @@ export function computeCanonicalProposalTotals(
       Number.isFinite(Number(it.unitCost)) && Number(it.unitCost) >= 0
         ? Number(it.unitCost)
         : 0,
-    madeToOrder: Boolean(it.madeToOrder),
+    madeToOrder: it.itemType === 'service' ? true : Boolean(it.madeToOrder),
+    itemType: it.itemType === 'service' ? ('service' as const) : ('part' as const),
+    brand: it.brand,
+    serviceId: it.serviceId,
   }));
 
   const summary = calculateProposalFinancials(
@@ -985,6 +1090,8 @@ export function computeCanonicalProposalTotals(
 
   return {
     itemsSubtotal: items.length > 0 ? summary.itemsSubtotal : 0,
+    partsSubtotal: items.length > 0 ? summary.partsSubtotal : 0,
+    servicesSubtotal: items.length > 0 ? summary.servicesSubtotal : 0,
     discountPercent: summary.discountPercent,
     discountAmount: items.length > 0 ? summary.discountAmount : 0,
     freightCost: summary.freightCost,
@@ -1067,6 +1174,7 @@ function extractCanonicalVehicle(raw: Record<string, unknown>): CanonicalVehicle
   if (raw.vehicle && typeof raw.vehicle === 'object' && !Array.isArray(raw.vehicle)) {
     const v = raw.vehicle as Record<string, unknown>;
     const model = typeof v.model === 'string' && v.model.trim() ? v.model.trim().slice(0, 160) : undefined;
+    const engine = typeof v.engine === 'string' && v.engine.trim() ? v.engine.trim().slice(0, 80) : undefined;
     const year =
       typeof v.year === 'string' || typeof v.year === 'number'
         ? String(v.year).trim().slice(0, 40)
@@ -1082,13 +1190,20 @@ function extractCanonicalVehicle(raw: Record<string, unknown>): CanonicalVehicle
     const summaryCandidate =
       typeof v.summary === 'string' && v.summary.trim()
         ? v.summary.trim()
-        : [model, year ? `Ano ${year}` : null, licensePlate ? `Placa ${licensePlate}` : null, chassis ? `Chassi ${chassis}` : null]
+        : [
+            model,
+            engine ? `Motor ${engine}` : null,
+            year ? `Ano ${year}` : null,
+            licensePlate ? `Placa ${licensePlate}` : null,
+            chassis ? `Chassi ${chassis}` : null,
+          ]
             .filter(Boolean)
             .join(' · ');
 
     return {
       summary: (summaryCandidate || 'Veículo/Máquina sob consulta').slice(0, 500),
       ...(model ? { model } : {}),
+      ...(engine ? { engine } : {}),
       ...(year ? { year } : {}),
       ...(licensePlate ? { licensePlate } : {}),
       ...(chassis ? { chassis } : {}),
@@ -1109,6 +1224,11 @@ function extractCanonicalVehicle(raw: Record<string, unknown>): CanonicalVehicle
   )
     .trim()
     .slice(0, 160);
+  const engine = String(
+    raw.motor || nested?.motor || nested?.engine || ''
+  )
+    .trim()
+    .slice(0, 80);
   const year = String(raw.ano || nested?.ano || nested?.year || '')
     .trim()
     .slice(0, 40);
@@ -1141,6 +1261,7 @@ function extractCanonicalVehicle(raw: Record<string, unknown>): CanonicalVehicle
     summary = [
       nested.marca || nested.brand,
       nested.modelo || nested.model || nested.nome,
+      engine ? `Motor ${engine}` : null,
       year ? `Ano ${year}` : null,
       licensePlate ? `Placa ${licensePlate}` : null,
       chassis ? `Chassi ${chassis}` : null,
@@ -1150,9 +1271,10 @@ function extractCanonicalVehicle(raw: Record<string, unknown>): CanonicalVehicle
       .join(' · ');
   }
 
-  if (!summary && (model || year || licensePlate || chassis)) {
+  if (!summary && (model || engine || year || licensePlate || chassis)) {
     summary = [
       model || null,
+      engine ? `Motor ${engine}` : null,
       year ? `Ano ${year}` : null,
       licensePlate ? `Placa ${licensePlate}` : null,
       chassis ? `Chassi ${chassis}` : null,
@@ -1164,6 +1286,7 @@ function extractCanonicalVehicle(raw: Record<string, unknown>): CanonicalVehicle
   return {
     summary: (summary || 'Veículo/Máquina sob consulta').slice(0, 500),
     ...(model ? { model } : {}),
+    ...(engine ? { engine } : {}),
     ...(year ? { year } : {}),
     ...(licensePlate ? { licensePlate } : {}),
     ...(chassis ? { chassis } : {}),
@@ -1379,6 +1502,12 @@ export function normalizeRawToCanonicalQuote(
           Number.isFinite(rawUnitCost) && rawUnitCost >= 0
             ? Number(rawUnitCost.toFixed(2))
             : undefined;
+        const itemType: 'part' | 'service' | undefined =
+          obj.itemType === 'service'
+            ? 'service'
+            : obj.itemType === 'part'
+              ? 'part'
+              : undefined;
         return {
           lineId,
           sku,
@@ -1387,14 +1516,34 @@ export function normalizeRawToCanonicalQuote(
           )
             .trim()
             .slice(0, 200),
+          ...(typeof obj.description === 'string' && obj.description.trim()
+            ? { description: obj.description.trim().slice(0, 500) }
+            : typeof obj.descricao === 'string' && obj.descricao.trim()
+              ? { description: obj.descricao.trim().slice(0, 500) }
+              : {}),
           quantity: Math.max(1, Math.floor(Number(obj.quantity ?? obj.qty ?? 1) || 1)),
           unitPrice: Number(unitPrice.toFixed(2)),
           ...(typeof unitCost === 'number' && unitCost > 0 ? { unitCost } : {}),
-          ...(typeof obj.madeToOrder === 'boolean' ? { madeToOrder: obj.madeToOrder } : {}),
-          ...(typeof obj.catalogProductId === 'string' && obj.catalogProductId.trim()
+          ...(itemType === 'service'
+            ? { madeToOrder: true, itemType: 'service' as const }
+            : typeof obj.madeToOrder === 'boolean'
+              ? { madeToOrder: obj.madeToOrder }
+              : {}),
+          ...(itemType === 'part' ? { itemType: 'part' as const } : {}),
+          ...(typeof obj.brand === 'string' && obj.brand.trim()
+            ? { brand: obj.brand.trim().slice(0, 60) }
+            : {}),
+          ...(typeof obj.serviceId === 'string' && obj.serviceId.trim()
+            ? { serviceId: obj.serviceId.trim().slice(0, 128) }
+            : {}),
+          ...(itemType !== 'service' &&
+          typeof obj.catalogProductId === 'string' &&
+          obj.catalogProductId.trim()
             ? { catalogProductId: obj.catalogProductId.trim().slice(0, 128) }
             : {}),
-          ...(typeof obj.catalogSku === 'string' && obj.catalogSku.trim()
+          ...(itemType !== 'service' &&
+          typeof obj.catalogSku === 'string' &&
+          obj.catalogSku.trim()
             ? { catalogSku: obj.catalogSku.trim().slice(0, 64) }
             : {}),
         };
@@ -1591,6 +1740,9 @@ export function normalizeRawToCanonicalQuote(
                   lineId: ensureQuoteLineId(it?.lineId, iIdx),
                   sku: String(it?.sku || `PECA-${iIdx + 1}`).slice(0, 64),
                   name: String(it?.name || `Peça #${iIdx + 1}`).slice(0, 200),
+                  ...(typeof it?.description === 'string' && it.description.trim()
+                    ? { description: it.description.trim().slice(0, 500) }
+                    : {}),
                   quantity: Math.max(1, Math.floor(Number(it?.quantity ?? 1) || 1)),
                   unitPrice: Math.max(0, Number(it?.unitPrice ?? 0) || 0),
                   ...(Number(it?.unitCost) > 0
@@ -1643,6 +1795,21 @@ export function normalizeRawToCanonicalQuote(
       phoneNormalized55: normalizePhone55(rawPhone),
       ...(customerEmail ? { email: customerEmail } : {}),
       cityState,
+      ...(typeof customerObj?.document === 'string' && customerObj.document.trim()
+        ? { document: customerObj.document.trim().slice(0, 40) }
+        : {}),
+      ...(typeof customerObj?.contactName === 'string' && customerObj.contactName.trim()
+        ? { contactName: customerObj.contactName.trim().slice(0, 120) }
+        : {}),
+      ...(typeof customerObj?.address === 'string' && customerObj.address.trim()
+        ? { address: customerObj.address.trim().slice(0, 200) }
+        : {}),
+      ...(typeof customerObj?.neighborhood === 'string' && customerObj.neighborhood.trim()
+        ? { neighborhood: customerObj.neighborhood.trim().slice(0, 100) }
+        : {}),
+      ...(typeof customerObj?.zipCode === 'string' && customerObj.zipCode.trim()
+        ? { zipCode: customerObj.zipCode.trim().slice(0, 20) }
+        : {}),
     },
     vehicle,
     items,
@@ -1652,6 +1819,8 @@ export function normalizeRawToCanonicalQuote(
     legacyStatus: legacyStatusPreserved,
     proposal: {
       itemsSubtotal: totals.itemsSubtotal,
+      partsSubtotal: totals.partsSubtotal,
+      servicesSubtotal: totals.servicesSubtotal,
       discountPercent: totals.discountPercent,
       discountAmount: totals.discountAmount,
       freightCost: totals.freightCost,
@@ -1671,6 +1840,59 @@ export function normalizeRawToCanonicalQuote(
       ...(paymentTerms ? { paymentTerms } : {}),
       ...(deliveryLeadTime ? { deliveryLeadTime } : {}),
       ...(notes ? { notes } : {}),
+      ...(typeof proposalObj?.sellerName === 'string' && proposalObj.sellerName.trim()
+        ? { sellerName: proposalObj.sellerName.trim().slice(0, 80) }
+        : {}),
+      ...(typeof proposalObj?.validityDate === 'string' && proposalObj.validityDate.trim()
+        ? { validityDate: proposalObj.validityDate.trim().slice(0, 40) }
+        : {}),
+      ...(typeof proposalObj?.invoicePaymentType === 'string' &&
+      proposalObj.invoicePaymentType.trim()
+        ? { invoicePaymentType: proposalObj.invoicePaymentType.trim().slice(0, 120) }
+        : {}),
+      ...(typeof proposalObj?.paymentInstallments === 'number' &&
+      Number.isFinite(proposalObj.paymentInstallments) &&
+      proposalObj.paymentInstallments >= 1 &&
+      proposalObj.paymentInstallments <= 12
+        ? { paymentInstallments: Math.floor(proposalObj.paymentInstallments) }
+        : {}),
+      ...(typeof proposalObj?.paymentCardBrand === 'string' &&
+      proposalObj.paymentCardBrand.trim()
+        ? { paymentCardBrand: proposalObj.paymentCardBrand.trim().slice(0, 60) }
+        : {}),
+      ...(typeof proposalObj?.invoiceDescription === 'string' &&
+      proposalObj.invoiceDescription.trim()
+        ? { invoiceDescription: proposalObj.invoiceDescription.trim().slice(0, 160) }
+        : {}),
+      ...(typeof proposalObj?.nfeNumber === 'string' && proposalObj.nfeNumber.trim()
+        ? { nfeNumber: proposalObj.nfeNumber.trim().slice(0, 60) }
+        : {}),
+      ...(proposalObj?.nfeStatus === 'nao_emitida' ||
+      proposalObj?.nfeStatus === 'solicitada' ||
+      proposalObj?.nfeStatus === 'emitida'
+        ? { nfeStatus: proposalObj.nfeStatus }
+        : {}),
+      ...(typeof proposalObj?.operationNatureId === 'string' &&
+      proposalObj.operationNatureId.trim()
+        ? { operationNatureId: proposalObj.operationNatureId.trim().slice(0, 128) }
+        : {}),
+      ...(typeof proposalObj?.operationNatureDescription === 'string' &&
+      proposalObj.operationNatureDescription.trim()
+        ? {
+            operationNatureDescription: proposalObj.operationNatureDescription
+              .trim()
+              .slice(0, 200),
+          }
+        : {}),
+      ...(typeof proposalObj?.operationCfop === 'string' &&
+      proposalObj.operationCfop.trim()
+        ? { operationCfop: proposalObj.operationCfop.trim().slice(0, 10) }
+        : {}),
+      ...(proposalObj?.operationNatureType === 'peca' ||
+      proposalObj?.operationNatureType === 'servico' ||
+      proposalObj?.operationNatureType === 'ambos'
+        ? { operationNatureType: proposalObj.operationNatureType }
+        : {}),
       ...(typeof proposalObj?.preparedAt === 'string'
         ? { preparedAt: proposalObj.preparedAt.slice(0, 80) }
         : {}),
@@ -1733,16 +1955,26 @@ export function serializeCanonicalToSolicitacaoDoc(
     lineId: ensureQuoteLineId(it.lineId, idx),
     sku: String(it.sku || `PECA-${idx + 1}`).trim().slice(0, 64),
     name: String(it.name || 'Peça solicitada').trim().slice(0, 200),
+    ...(it.description && String(it.description).trim()
+      ? { description: String(it.description).trim().slice(0, 500) }
+      : {}),
     quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
     unitPrice: Math.max(0, Number(Number(it.unitPrice ?? 0).toFixed(2)) || 0),
     ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost) && it.unitCost > 0
       ? { unitCost: Number(it.unitCost.toFixed(2)) }
       : {}),
-    ...(typeof it.madeToOrder === 'boolean' ? { madeToOrder: it.madeToOrder } : {}),
-    ...(it.catalogProductId
+    ...(it.itemType === 'service'
+      ? { madeToOrder: true, itemType: 'service' as const }
+      : typeof it.madeToOrder === 'boolean'
+        ? { madeToOrder: it.madeToOrder }
+        : {}),
+    ...(it.itemType === 'part' ? { itemType: 'part' as const } : {}),
+    ...(it.brand ? { brand: String(it.brand).trim().slice(0, 60) } : {}),
+    ...(it.serviceId ? { serviceId: String(it.serviceId).trim().slice(0, 128) } : {}),
+    ...(it.itemType !== 'service' && it.catalogProductId
       ? { catalogProductId: String(it.catalogProductId).slice(0, 128) }
       : {}),
-    ...(it.catalogSku
+    ...(it.itemType !== 'service' && it.catalogSku
       ? { catalogSku: String(it.catalogSku).slice(0, 64) }
       : {}),
   }));
@@ -1798,11 +2030,29 @@ export function serializeCanonicalToSolicitacaoDoc(
         ? { email: record.customer.email.slice(0, 200) }
         : {}),
       cityState: record.customer.cityState.slice(0, 120),
+      ...(record.customer.document
+        ? { document: record.customer.document.slice(0, 40) }
+        : {}),
+      ...(record.customer.contactName
+        ? { contactName: record.customer.contactName.slice(0, 120) }
+        : {}),
+      ...(record.customer.address
+        ? { address: record.customer.address.slice(0, 200) }
+        : {}),
+      ...(record.customer.neighborhood
+        ? { neighborhood: record.customer.neighborhood.slice(0, 100) }
+        : {}),
+      ...(record.customer.zipCode
+        ? { zipCode: record.customer.zipCode.slice(0, 20) }
+        : {}),
     },
     vehicle: {
       summary: record.vehicle.summary.slice(0, 500),
       ...(record.vehicle.model
         ? { model: record.vehicle.model.slice(0, 160) }
+        : {}),
+      ...(record.vehicle.engine
+        ? { engine: record.vehicle.engine.slice(0, 80) }
         : {}),
       ...(record.vehicle.year ? { year: record.vehicle.year.slice(0, 40) } : {}),
       ...(record.vehicle.licensePlate
@@ -1817,6 +2067,12 @@ export function serializeCanonicalToSolicitacaoDoc(
     catalogLinks: safeCatalogLinks,
     proposal: {
       itemsSubtotal: Math.min(100000000, Math.max(0, record.proposal.itemsSubtotal)),
+      ...(typeof record.proposal.partsSubtotal === 'number'
+        ? { partsSubtotal: Math.min(100000000, Math.max(0, record.proposal.partsSubtotal)) }
+        : {}),
+      ...(typeof record.proposal.servicesSubtotal === 'number'
+        ? { servicesSubtotal: Math.min(100000000, Math.max(0, record.proposal.servicesSubtotal)) }
+        : {}),
       discountPercent: Math.min(100, Math.max(0, record.proposal.discountPercent)),
       discountAmount: Math.min(100000000, Math.max(0, record.proposal.discountAmount)),
       freightCost: Math.min(10000000, Math.max(0, record.proposal.freightCost)),
@@ -1852,6 +2108,48 @@ export function serializeCanonicalToSolicitacaoDoc(
         : {}),
       ...(record.proposal.notes
         ? { notes: record.proposal.notes.slice(0, 1000) }
+        : {}),
+      ...(record.proposal.sellerName
+        ? { sellerName: record.proposal.sellerName.slice(0, 80) }
+        : {}),
+      ...(record.proposal.validityDate
+        ? { validityDate: record.proposal.validityDate.slice(0, 40) }
+        : {}),
+      ...(record.proposal.invoicePaymentType
+        ? { invoicePaymentType: record.proposal.invoicePaymentType.slice(0, 120) }
+        : {}),
+      ...(typeof record.proposal.paymentInstallments === 'number' &&
+      Number.isFinite(record.proposal.paymentInstallments) &&
+      record.proposal.paymentInstallments >= 1 &&
+      record.proposal.paymentInstallments <= 12
+        ? { paymentInstallments: Math.floor(record.proposal.paymentInstallments) }
+        : {}),
+      ...(record.proposal.paymentCardBrand
+        ? { paymentCardBrand: record.proposal.paymentCardBrand.slice(0, 60) }
+        : {}),
+      ...(record.proposal.invoiceDescription
+        ? { invoiceDescription: record.proposal.invoiceDescription.slice(0, 160) }
+        : {}),
+      ...(record.proposal.nfeNumber
+        ? { nfeNumber: record.proposal.nfeNumber.slice(0, 60) }
+        : {}),
+      ...(record.proposal.nfeStatus
+        ? { nfeStatus: record.proposal.nfeStatus }
+        : {}),
+      ...(record.proposal.operationNatureId
+        ? { operationNatureId: record.proposal.operationNatureId.slice(0, 128) }
+        : {}),
+      ...(record.proposal.operationNatureDescription
+        ? {
+            operationNatureDescription:
+              record.proposal.operationNatureDescription.slice(0, 200),
+          }
+        : {}),
+      ...(record.proposal.operationCfop
+        ? { operationCfop: record.proposal.operationCfop.slice(0, 10) }
+        : {}),
+      ...(record.proposal.operationNatureType
+        ? { operationNatureType: record.proposal.operationNatureType }
         : {}),
       ...(record.proposal.preparedAt
         ? { preparedAt: record.proposal.preparedAt.slice(0, 80) }
@@ -1965,16 +2263,26 @@ export function serializeCanonicalToOrderMirrorDoc(
     lineId: ensureQuoteLineId(it.lineId, idx),
     sku: String(it.sku || `PECA-${idx + 1}`).trim().slice(0, 64),
     name: String(it.name || 'Peça solicitada').trim().slice(0, 200),
+    ...(it.description && String(it.description).trim()
+      ? { description: String(it.description).trim().slice(0, 500) }
+      : {}),
     quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
     unitPrice: Math.max(0, Number(Number(it.unitPrice ?? 0).toFixed(2)) || 0),
     ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost) && it.unitCost > 0
       ? { unitCost: Number(it.unitCost.toFixed(2)) }
       : {}),
-    ...(typeof it.madeToOrder === 'boolean' ? { madeToOrder: it.madeToOrder } : {}),
-    ...(it.catalogProductId
+    ...(it.itemType === 'service'
+      ? { madeToOrder: true, itemType: 'service' as const }
+      : typeof it.madeToOrder === 'boolean'
+        ? { madeToOrder: it.madeToOrder }
+        : {}),
+    ...(it.itemType === 'part' ? { itemType: 'part' as const } : {}),
+    ...(it.brand ? { brand: String(it.brand).trim().slice(0, 60) } : {}),
+    ...(it.serviceId ? { serviceId: String(it.serviceId).trim().slice(0, 128) } : {}),
+    ...(it.itemType !== 'service' && it.catalogProductId
       ? { catalogProductId: String(it.catalogProductId).slice(0, 128) }
       : {}),
-    ...(it.catalogSku
+    ...(it.itemType !== 'service' && it.catalogSku
       ? { catalogSku: String(it.catalogSku).slice(0, 64) }
       : {}),
   }));

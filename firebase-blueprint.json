@@ -67,6 +67,11 @@
         "referencePrice": {
           "type": "number",
           "description": "Preço de venda de referência unitário da peça (>= 0)."
+        },
+        "brand": {
+          "type": "string",
+          "description": "Marca ou fabricante opcional da peça (preenche automaticamente o orçamento e PDF).",
+          "maxLength": 80
         }
       },
       "required": [
@@ -333,7 +338,7 @@
         },
         "proposal": {
           "type": "object",
-          "description": "Bloco canônico da proposta comercial (subtotal, desconto, frete, total final, prazos e confirmações)."
+          "description": "Bloco canônico da proposta comercial (subtotal, desconto, frete, total final, forma/tipo de pagamento, parcelas até 12x crédito / 6x boleto, bandeira de cartão, prazos e confirmações)."
         },
         "changeHistory": {
           "type": "array",
@@ -750,6 +755,321 @@
         "updatedAt",
         "updatedByUid"
       ]
+    },
+    "Service": {
+      "title": "Service",
+      "description": "Serviço de oficina/mão de obra cadastrado para inclusão opcional em orçamentos, propostas PDF e emissão de NF-e.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificador único do serviço (igual ao ID do documento no Firestore).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "description": "Código comercial do serviço (ex.: SRV-01).",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "description": "Descrição comercial do serviço (ex.: ALINHAMENTO DE DIREÇÃO).",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "description": "Categoria técnica do serviço (Freios, Suspensão, Motor, etc.).",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "defaultPrice": {
+          "type": "number",
+          "description": "Valor padrão de referência da mão de obra (>= 0)."
+        },
+        "estimatedDuration": {
+          "type": "string",
+          "description": "Tempo estimado de execução (ex.: 1h30).",
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "description": "Detalhes técnicos ou escopo incluído no serviço.",
+          "maxLength": 500
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Indica se o serviço está ativo para seleção em novos orçamentos."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Data/hora ISO de criação.",
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Data/hora ISO da última atualização.",
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "category",
+        "defaultPrice",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyProfile": {
+      "title": "CompanyProfile",
+      "description": "Dados institucionais e fiscais da empresa utilizados no cabeçalho e rodapé dos PDFs de orçamento (/erp_metadata/company_profile).",
+      "type": "object",
+      "properties": {
+        "companyName": {
+          "type": "string",
+          "description": "Razão social exibida no topo do PDF.",
+          "maxLength": 160
+        },
+        "cnpj": {
+          "type": "string",
+          "description": "CNPJ da empresa.",
+          "maxLength": 40
+        },
+        "stateRegistration": {
+          "type": "string",
+          "description": "Inscrição Estadual.",
+          "maxLength": 60
+        },
+        "municipalRegistration": {
+          "type": "string",
+          "description": "Inscrição Municipal.",
+          "maxLength": 60
+        },
+        "addressLine1": {
+          "type": "string",
+          "description": "Logradouro, número e bairro.",
+          "maxLength": 200
+        },
+        "addressLine2": {
+          "type": "string",
+          "description": "Cidade, UF e CEP.",
+          "maxLength": 200
+        },
+        "phones": {
+          "type": "string",
+          "description": "Telefones de contato exibidos no orçamento.",
+          "maxLength": 200
+        },
+        "defaultSeller": {
+          "type": "string",
+          "description": "Nome do vendedor padrão.",
+          "maxLength": 80
+        },
+        "defaultInvoicePaymentType": {
+          "type": "string",
+          "description": "Tipo de pagamento/NF-e padrão (ex.: FATURA NFE ELETRONICA).",
+          "maxLength": 120
+        },
+        "defaultInvoiceDescription": {
+          "type": "string",
+          "description": "Descrição/gerenciadora padrão de pagamento.",
+          "maxLength": 160
+        },
+        "footerMessage": {
+          "type": "string",
+          "description": "Mensagem institucional exibida no rodapé do PDF.",
+          "maxLength": 400
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Data/hora ISO da última alteração.",
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "companyName",
+        "cnpj",
+        "updatedAt"
+      ]
+    },
+    "Seller": {
+      "title": "Seller",
+      "description": "Vendedor cadastrado para seleção rápida em orçamentos manuais, propostas de clientes e PDF.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificador único do vendedor (igual ao ID do documento no Firestore).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Nome do vendedor exibido no orçamento e PDF.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "description": "Telefone ou WhatsApp opcional do vendedor.",
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "description": "E-mail opcional do vendedor.",
+          "maxLength": 200
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Indica se o vendedor está ativo para seleção em novos orçamentos."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Data/hora ISO de criação.",
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Data/hora ISO da última atualização.",
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OperationNature": {
+      "title": "OperationNature",
+      "description": "Natureza de Operação fiscal com CFOP padrão usada exclusivamente na emissão e conferência de NF-e (nunca exibida no PDF do cliente).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identificador único da natureza de operação.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "description": {
+          "type": "string",
+          "description": "Descrição fiscal da natureza de operação (ex.: VENDA DE MERCADORIA).",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "cfop": {
+          "type": "string",
+          "description": "Código CFOP padrão de 4 dígitos (ex.: 5102, 5405, 5933).",
+          "minLength": 4,
+          "maxLength": 4,
+          "pattern": "^[0-9]{4}$"
+        },
+        "type": {
+          "type": "string",
+          "description": "Aplicabilidade fiscal da natureza (Peça, Serviço ou Ambos).",
+          "enum": [
+            "peca",
+            "servico",
+            "ambos"
+          ]
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Indica se a natureza está ativa para seleção na seção NF-e."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Data/hora ISO de criação.",
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Data/hora ISO da última atualização.",
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "cfop",
+        "type",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ErpQuoteCounter": {
+      "title": "ErpQuoteCounter",
+      "description": "Contador sequencial atômico monotônico para geração de códigos curtos de cotação (#COT-0001, #COT-0002...).",
+      "type": "object",
+      "properties": {
+        "lastCode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "updatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "lastCode",
+        "updatedAt"
+      ]
+    },
+    "ErpSecuritySettings": {
+      "title": "ErpSecuritySettings",
+      "description": "Configuração criptográfica da senha de exclusão de orçamentos (hash SHA-256 com salt aleatório, editável exclusivamente pelo Administrador Principal).",
+      "type": "object",
+      "properties": {
+        "deletePasswordHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "deletePasswordSalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "hashAlgorithm": {
+          "type": "string",
+          "enum": [
+            "sha256-v1"
+          ]
+        },
+        "updatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "deletePasswordHash",
+        "deletePasswordSalt",
+        "hashAlgorithm",
+        "updatedAt",
+        "updatedByEmail"
+      ]
     }
   },
   "firestore": {
@@ -758,6 +1078,24 @@
         "$ref": "#/entities/Product"
       },
       "description": "Coleção principal de produtos e controle de estoque interno do ERP."
+    },
+    "/services/{serviceId}": {
+      "schema": {
+        "$ref": "#/entities/Service"
+      },
+      "description": "Catálogo de serviços automotivos e mão de obra para composição de orçamentos e emissão de PDF/NF-e."
+    },
+    "/sellers/{sellerId}": {
+      "schema": {
+        "$ref": "#/entities/Seller"
+      },
+      "description": "Cadastro administrativo de vendedores para seleção em orçamentos e PDF."
+    },
+    "/operation_natures/{natureId}": {
+      "schema": {
+        "$ref": "#/entities/OperationNature"
+      },
+      "description": "Cadastro administrativo de naturezas de operação e CFOP padrão para uso exclusivo em NF-e."
     },
     "/product_internal_costs/{productId}": {
       "schema": {
@@ -787,7 +1125,7 @@
       "schema": {
         "$ref": "#/entities/ErpProductCounter"
       },
-      "description": "Metadados internos do ERP, incluindo o contador sequencial de códigos de peças (product_counter)."
+      "description": "Metadados internos do ERP: product_counter, quote_counter, company_profile e security_settings."
     },
     "/stock_operations/{operationId}": {
       "schema": {

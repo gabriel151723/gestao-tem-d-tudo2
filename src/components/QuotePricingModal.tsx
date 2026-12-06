@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   X,
   Copy,
@@ -8,11 +8,14 @@ import {
   Phone,
   ExternalLink,
   PackageCheck,
+  Package,
   Plus,
+  Minus,
   Trash2,
   Link2,
   AlertTriangle,
   RefreshCw,
+  RotateCcw,
   FileCheck2,
   Loader2,
   CheckCircle2,
@@ -21,7 +24,11 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Wrench,
+  FileDown,
+  Receipt,
 } from 'lucide-react';
+import { getNextAdhocItemCode } from '../erp/canonicalContract';
 import {
   Order,
   OrderItem,
@@ -47,11 +54,52 @@ import type {
   ActiveDraftState,
   ConcurrencyConflictInfo,
 } from '../erp/canonicalSyncEngine';
+import {
+  CARD_BRANDS,
+  CUSTOM_PAYMENT_OPTION,
+  DEFAULT_COMPANY_PROFILE,
+  INVOICE_PAYMENT_TYPES,
+  NFE_STATUS_LABELS,
+  formatInstallmentOptionLabel,
+  formatPaymentDetailsSummary,
+  getMaxInstallmentsForPaymentType,
+  matchStandardPaymentOption,
+  sanitizeCardBrand,
+  sanitizePaymentInstallments,
+  supportsCardBrandForPaymentType,
+  type CompanyProfile,
+  type NfeStatus,
+  type ServiceItem,
+} from '../erp/serviceCatalog';
+import {
+  buildNfeSummaryText,
+  generateQuoteClientPdf,
+  resolveStructuredVehicleFields,
+} from '../erp/quotePdfGenerator';
+import {
+  OPERATION_NATURE_TYPE_LABELS,
+  formatCfopInput,
+  type OperationNatureItem,
+  type OperationNatureType,
+  type SellerItem,
+} from '../erp/auxiliaryRegistrations';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
+import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
+import {
+  clearQuotePricingDraft,
+  formatDraftSavedTimePtBr,
+  loadQuotePricingDraft,
+  saveQuotePricingDraft,
+  type QuotePricingDraftPayload,
+} from '../erp/quoteDraftStorage';
 
 interface QuotePricingModalProps {
   order: Order | null;
   catalogProducts?: Product[];
+  catalogServices?: ServiceItem[];
+  sellers?: SellerItem[];
+  operationNatures?: OperationNatureItem[];
+  companyProfile?: CompanyProfile;
   remoteConflict?: ConcurrencyConflictInfo | null;
   isSaving?: boolean;
   saveError?: string | null;
@@ -73,6 +121,35 @@ interface QuotePricingModalProps {
     paymentTerms: string;
     deliveryLeadTime: string;
     notes?: string;
+    customerDetails?: {
+      document?: string;
+      contactName?: string;
+      address?: string;
+      neighborhood?: string;
+      zipCode?: string;
+      cityState?: string;
+    };
+    vehicleDetails?: {
+      model?: string;
+      engine?: string;
+      year?: string;
+      licensePlate?: string;
+      chassis?: string;
+    };
+    invoiceDetails?: {
+      sellerName?: string;
+      validityDate?: string;
+      invoicePaymentType?: string;
+      paymentInstallments?: number;
+      paymentCardBrand?: string;
+      invoiceDescription?: string;
+      nfeNumber?: string;
+      nfeStatus?: NfeStatus;
+      operationNatureId?: string;
+      operationNatureDescription?: string;
+      operationCfop?: string;
+      operationNatureType?: OperationNatureType;
+    };
   }) => Promise<{ ok: boolean; errorMessage?: string; savedRecord?: CanonicalQuoteRecord }>;
   onSaveQuoteAndReply: (
     orderId: string,
@@ -88,6 +165,10 @@ interface QuotePricingModalProps {
 export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   order,
   catalogProducts = [],
+  catalogServices = [],
+  sellers = [],
+  operationNatures = [],
+  companyProfile = DEFAULT_COMPANY_PROFILE,
   remoteConflict = null,
   isSaving = false,
   saveError = null,
@@ -107,15 +188,50 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
   const [discountInput, setDiscountInput] = useState<string>('');
   const [freightInput, setFreightInput] = useState<string>('');
-  const [paymentTerms, setPaymentTerms] = useState<string>(
-    'PIX à vista ou Faturamento mediante cadastro'
-  );
+  const [paymentTerms, setPaymentTerms] = useState<string>('PIX À VISTA');
+  const [isCustomPaymentTerms, setIsCustomPaymentTerms] = useState<boolean>(false);
   const [deliveryLeadTime, setDeliveryLeadTime] = useState<string>(
     'Pronta entrega — Envio imediato após confirmação'
   );
   const [sellerNote, setSellerNote] = useState<string>('');
-  const [selectedExtraProductId, setSelectedExtraProductId] = useState<string>('');
-  const [extraProductQty, setExtraProductQty] = useState<number>(1);
+
+  // Peça ou serviço avulso rápido (fora do cadastro — gera PC-AV-XX / SVR-AV-XX)
+  const [adhocItemType, setAdhocItemType] = useState<'part' | 'service'>('part');
+  const [adhocItemName, setAdhocItemName] = useState<string>('');
+  const [adhocItemDescription, setAdhocItemDescription] = useState<string>('');
+  const [adhocItemBrand, setAdhocItemBrand] = useState<string>('');
+  const [adhocItemQty, setAdhocItemQty] = useState<string>('1');
+  const [adhocItemPrice, setAdhocItemPrice] = useState<string>('');
+
+  // Metadados do Cliente, Veículo e NF-e (Cliente/Veículo/Vendedor vão no PDF; Natureza de Operação é exclusiva da NF-e)
+  const [showPdfNfeFields, setShowPdfNfeFields] = useState<boolean>(true);
+  const [vehicleModel, setVehicleModel] = useState<string>('');
+  const [vehicleEngine, setVehicleEngine] = useState<string>('');
+  const [vehicleYear, setVehicleYear] = useState<string>('');
+  const [licensePlate, setLicensePlate] = useState<string>('');
+  const [chassis, setChassis] = useState<string>('');
+  const [customerDocument, setCustomerDocument] = useState<string>('');
+  const [customerContact, setCustomerContact] = useState<string>('');
+  const [customerAddress, setCustomerAddress] = useState<string>('');
+  const [customerNeighborhood, setCustomerNeighborhood] = useState<string>('');
+  const [customerZipCode, setCustomerZipCode] = useState<string>('');
+  const [customerCityState, setCustomerCityState] = useState<string>('');
+  const [sellerName, setSellerName] = useState<string>('');
+  const [isCustomSellerInput, setIsCustomSellerInput] = useState<boolean>(false);
+  const [validityDate, setValidityDate] = useState<string>('');
+  const [invoicePaymentType, setInvoicePaymentType] = useState<string>('');
+  const [paymentInstallments, setPaymentInstallments] = useState<number>(1);
+  const [paymentCardBrand, setPaymentCardBrand] = useState<string>('');
+  const [isCustomCardBrand, setIsCustomCardBrand] = useState<boolean>(false);
+  const [invoiceDescription, setInvoiceDescription] = useState<string>('');
+  const [nfeNumber, setNfeNumber] = useState<string>('');
+  const [nfeStatus, setNfeStatus] = useState<NfeStatus>('nao_emitida');
+  const [operationNatureId, setOperationNatureId] = useState<string>('');
+  const [operationNatureDescription, setOperationNatureDescription] =
+    useState<string>('');
+  const [operationCfop, setOperationCfop] = useState<string>('');
+  const [operationNatureType, setOperationNatureType] =
+    useState<OperationNatureType | undefined>(undefined);
 
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [whatsappOpenedLocally, setWhatsappOpenedLocally] = useState<boolean>(false);
@@ -125,7 +241,36 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
   const [baseVersion, setBaseVersion] = useState<number>(1);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
+  const [restoredDraftSavedAt, setRestoredDraftSavedAt] = useState<string | null>(
+    null
+  );
   const [localError, setLocalError] = useState<string | null>(null);
+
+  const prevReloadNonceRef = useRef<number>(reloadNonce);
+  const skipFlushRef = useRef<boolean>(false);
+  const latestDraftRef = useRef<{
+    canonicalId: string;
+    hasUnsavedChanges: boolean;
+    payload: Omit<
+      QuotePricingDraftPayload,
+      'schemaVersion' | 'canonicalId' | 'savedAtIso'
+    >;
+  } | null>(null);
+
+  const activeCatalogServices = useMemo(
+    () => catalogServices.filter((s) => s.active),
+    [catalogServices]
+  );
+
+  const activeSellers = useMemo(
+    () => sellers.filter((s) => s.active),
+    [sellers]
+  );
+
+  const activeOperationNatures = useMemo(
+    () => operationNatures.filter((n) => n.active),
+    [operationNatures]
+  );
 
   const modalDialogRef = useAccessibleDialog<HTMLDivElement>({
     isOpen: Boolean(order),
@@ -139,17 +284,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       order.id.replace(/^ord-from-/, '')
     : '';
 
-  // Inicializa o formulário SOMENTE quando o ID do pedido muda ou o operador solicita recarga explícita
-  useEffect(() => {
-    if (!order) {
-      onDraftStateChange?.(null);
-      return;
-    }
-
+  const hydrateFormFromDbOrder = (targetOrder: Order) => {
     const rawItems: OrderItem[] =
-      order.items.length === 1 && order.items[0].name.includes('|')
-        ? parseSolicitacaoItems(order.items[0].name, undefined, 0)
-        : order.items;
+      targetOrder.items.length === 1 && targetOrder.items[0].name.includes('|')
+        ? parseSolicitacaoItems(targetOrder.items[0].name, undefined, 0)
+        : targetOrder.items;
 
     // Preserva o SKU real de cada linha (mesmo se repetido) e garante `lineId` único e estável
     const seenLineIds = new Set<string>();
@@ -159,9 +298,17 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         lineId = generateQuoteLineId(idx);
       }
       seenLineIds.add(lineId);
+      const linkedProd = catalogProducts.find(
+        (p) =>
+          p.id === item.catalogProductId ||
+          (item.catalogSku && p.sku === item.catalogSku)
+      );
       return {
         ...item,
         lineId,
+        ...(!item.brand && item.itemType !== 'service' && linkedProd?.brand
+          ? { brand: linkedProd.brand }
+          : {}),
       };
     });
 
@@ -186,37 +333,235 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       initCostInputs[lid] =
         Number.isFinite(costVal) && costVal > 0 ? String(costVal) : '';
 
-      initQtyInputs[lid] = String(Math.max(1, Math.floor(Number(item.quantity) || 1)));
+      initQtyInputs[lid] = String(
+        Math.max(1, Math.floor(Number(item.quantity) || 1))
+      );
     }
 
     setPriceInputsByLine(initPriceInputs);
     setCostInputsByLine(initCostInputs);
     setQtyInputsByLine(initQtyInputs);
 
-    const initDiscount = Number(order.discountPercent ?? 0) || 0;
+    const initDiscount = Number(targetOrder.discountPercent ?? 0) || 0;
     setDiscountInput(initDiscount > 0 ? String(initDiscount) : '');
 
-    const initFreight = Number(order.freightCost ?? 0) || 0;
+    const initFreight = Number(targetOrder.freightCost ?? 0) || 0;
     setFreightInput(initFreight > 0 ? String(initFreight) : '');
 
-    setPaymentTerms(
-      order.paymentTerms || 'PIX à vista ou Faturamento mediante cadastro'
+    const rawInitialPaymentTerms = (targetOrder.paymentTerms || '').trim();
+    const matchedStandardTerms = matchStandardPaymentOption(
+      rawInitialPaymentTerms
     );
+    const matchedInvoiceType = matchStandardPaymentOption(
+      targetOrder.invoicePaymentType
+    );
+    const matchedProfileDefault = matchStandardPaymentOption(
+      companyProfile.defaultInvoicePaymentType
+    );
+
+    const hasDetailedInvoicePayment = Boolean(
+      matchedInvoiceType &&
+        ((targetOrder.paymentInstallments &&
+          targetOrder.paymentInstallments > 1) ||
+          targetOrder.paymentCardBrand)
+    );
+
+    const resolvedUnifiedStandard = hasDetailedInvoicePayment
+      ? matchedInvoiceType
+      : matchedStandardTerms ||
+        (!rawInitialPaymentTerms
+          ? matchedInvoiceType || matchedProfileDefault
+          : undefined);
+
+    const resolvedPaymentTerms =
+      resolvedUnifiedStandard || rawInitialPaymentTerms || 'PIX À VISTA';
+    const isCustomInitial = Boolean(
+      !resolvedUnifiedStandard && rawInitialPaymentTerms
+    );
+
+    setPaymentTerms(resolvedPaymentTerms);
+    setIsCustomPaymentTerms(isCustomInitial);
     setDeliveryLeadTime(
-      order.deliveryLeadTime ||
+      targetOrder.deliveryLeadTime ||
         'Pronta entrega — Envio imediato após confirmação'
     );
-    setSellerNote(order.notes || '');
-    setSelectedExtraProductId('');
-    setExtraProductQty(1);
+    setSellerNote(targetOrder.notes || '');
+    setAdhocItemType('part');
+    setAdhocItemName('');
+    setAdhocItemDescription('');
+    setAdhocItemBrand('');
+    setAdhocItemQty('1');
+    setAdhocItemPrice('');
+
+    const resolvedVehicle = resolveStructuredVehicleFields({
+      vehicleInfo: targetOrder.vehicleInfo,
+      vehicleModel: targetOrder.vehicleModel,
+      vehicleEngine: targetOrder.vehicleEngine,
+      vehicleYear: targetOrder.vehicleYear,
+      licensePlate: targetOrder.licensePlate,
+      chassis: targetOrder.chassis,
+    });
+    setVehicleModel(resolvedVehicle.model);
+    setVehicleEngine(resolvedVehicle.engine);
+    setVehicleYear(resolvedVehicle.year);
+    setLicensePlate(resolvedVehicle.licensePlate);
+    setChassis(resolvedVehicle.chassis);
+    setCustomerDocument(targetOrder.customerDocument || '');
+    setCustomerContact(targetOrder.customerContact || '');
+    setCustomerAddress(targetOrder.customerAddress || '');
+    setCustomerNeighborhood(targetOrder.customerNeighborhood || '');
+    setCustomerZipCode(targetOrder.customerZipCode || '');
+    setCustomerCityState(targetOrder.cityState || '');
+    const resolvedSeller =
+      targetOrder.sellerName || companyProfile.defaultSeller || '';
+    setSellerName(resolvedSeller);
+    setIsCustomSellerInput(
+      Boolean(
+        resolvedSeller &&
+          activeSellers.length > 0 &&
+          !activeSellers.some(
+            (s) =>
+              s.name.trim().toLowerCase() === resolvedSeller.trim().toLowerCase()
+          )
+      )
+    );
+    const defaultValidity = new Date(
+      Date.now() + 7 * 24 * 60 * 60 * 1000
+    ).toLocaleDateString('pt-BR');
+    setValidityDate(targetOrder.validityDate || defaultValidity);
+    const resolvedInvoiceType = isCustomInitial
+      ? ''
+      : resolvedUnifiedStandard || 'PIX À VISTA';
+    setInvoicePaymentType(resolvedInvoiceType);
+    const resolvedInstallments =
+      sanitizePaymentInstallments(
+        targetOrder.paymentInstallments,
+        resolvedInvoiceType || resolvedPaymentTerms
+      ) ?? 1;
+    setPaymentInstallments(resolvedInstallments);
+    const resolvedBrand =
+      sanitizeCardBrand(
+        targetOrder.paymentCardBrand,
+        resolvedInvoiceType || resolvedPaymentTerms
+      ) || '';
+    setPaymentCardBrand(resolvedBrand);
+    setIsCustomCardBrand(
+      Boolean(
+        resolvedBrand &&
+          !CARD_BRANDS.some(
+            (b) =>
+              b !== 'Outra' && b.toLowerCase() === resolvedBrand.toLowerCase()
+          )
+      )
+    );
+    setInvoiceDescription(
+      targetOrder.invoiceDescription ||
+        companyProfile.defaultInvoiceDescription ||
+        ''
+    );
+    setNfeNumber(targetOrder.nfeNumber || '');
+    setNfeStatus(targetOrder.nfeStatus || 'nao_emitida');
+    setOperationNatureId(targetOrder.operationNatureId || '');
+    setOperationNatureDescription(targetOrder.operationNatureDescription || '');
+    setOperationCfop(targetOrder.operationCfop || '');
+    setOperationNatureType(targetOrder.operationNatureType);
+
     setActionFeedback(null);
     setWhatsappOpenedLocally(false);
     setPostSaveSummary(null);
     setLocalError(null);
 
-    const nextBaseVersion = Math.max(1, Number(order.version ?? 1) || 1);
+    const nextBaseVersion = Math.max(1, Number(targetOrder.version ?? 1) || 1);
     setBaseVersion(nextBaseVersion);
     setHasUnsavedChanges(false);
+    setRestoredDraftSavedAt(null);
+  };
+
+  // Inicializa o formulário SOMENTE quando o ID do pedido muda ou o operador solicita recarga explícita
+  useEffect(() => {
+    const isExplicitReload = reloadNonce !== prevReloadNonceRef.current;
+    prevReloadNonceRef.current = reloadNonce;
+
+    if (!order) {
+      onDraftStateChange?.(null);
+      return;
+    }
+
+    skipFlushRef.current = false;
+
+    if (isExplicitReload) {
+      clearQuotePricingDraft(canonicalId);
+      hydrateFormFromDbOrder(order);
+      return;
+    }
+
+    const savedDraft = loadQuotePricingDraft(canonicalId);
+    if (savedDraft) {
+      setEditableItems(savedDraft.editableItems);
+      setPriceInputsByLine(savedDraft.priceInputsByLine || {});
+      setCostInputsByLine(savedDraft.costInputsByLine || {});
+      setQtyInputsByLine(savedDraft.qtyInputsByLine || {});
+      setDiscountInput(savedDraft.discountInput ?? '');
+      setFreightInput(savedDraft.freightInput ?? '');
+      setPaymentTerms(savedDraft.paymentTerms || 'PIX À VISTA');
+      setIsCustomPaymentTerms(Boolean(savedDraft.isCustomPaymentTerms));
+      setDeliveryLeadTime(
+        savedDraft.deliveryLeadTime ||
+          'Pronta entrega — Envio imediato após confirmação'
+      );
+      setSellerNote(savedDraft.sellerNote ?? '');
+      setAdhocItemType('part');
+      setAdhocItemName('');
+      setAdhocItemDescription('');
+      setAdhocItemBrand('');
+      setAdhocItemQty('1');
+      setAdhocItemPrice('');
+      setVehicleModel(savedDraft.vehicleModel ?? '');
+      setVehicleEngine(savedDraft.vehicleEngine ?? '');
+      setVehicleYear(savedDraft.vehicleYear ?? '');
+      setLicensePlate(savedDraft.licensePlate ?? '');
+      setChassis(savedDraft.chassis ?? '');
+      setCustomerDocument(savedDraft.customerDocument ?? '');
+      setCustomerContact(savedDraft.customerContact ?? '');
+      setCustomerAddress(savedDraft.customerAddress ?? '');
+      setCustomerNeighborhood(savedDraft.customerNeighborhood ?? '');
+      setCustomerZipCode(savedDraft.customerZipCode ?? '');
+      setCustomerCityState(savedDraft.customerCityState ?? '');
+      setSellerName(savedDraft.sellerName ?? '');
+      setIsCustomSellerInput(Boolean(savedDraft.isCustomSellerInput));
+      setValidityDate(savedDraft.validityDate ?? '');
+      setInvoicePaymentType(savedDraft.invoicePaymentType ?? '');
+      setPaymentInstallments(
+        Math.max(1, Math.floor(Number(savedDraft.paymentInstallments) || 1))
+      );
+      setPaymentCardBrand(savedDraft.paymentCardBrand ?? '');
+      setIsCustomCardBrand(Boolean(savedDraft.isCustomCardBrand));
+      setInvoiceDescription(savedDraft.invoiceDescription ?? '');
+      setNfeNumber(savedDraft.nfeNumber ?? '');
+      setNfeStatus(savedDraft.nfeStatus || 'nao_emitida');
+      setOperationNatureId(savedDraft.operationNatureId ?? '');
+      setOperationNatureDescription(
+        savedDraft.operationNatureDescription ?? ''
+      );
+      setOperationCfop(savedDraft.operationCfop ?? '');
+      setOperationNatureType(savedDraft.operationNatureType);
+
+      setActionFeedback(null);
+      setWhatsappOpenedLocally(false);
+      setPostSaveSummary(null);
+      setLocalError(null);
+      setBaseVersion(
+        Math.max(
+          1,
+          Number(order.version ?? savedDraft.baseVersion ?? 1) || 1
+        )
+      );
+      setHasUnsavedChanges(true);
+      setRestoredDraftSavedAt(savedDraft.savedAtIso);
+      return;
+    }
+
+    hydrateFormFromDbOrder(order);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order?.id, reloadNonce]);
 
@@ -231,6 +576,138 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       hasUnsavedChanges,
     });
   }, [order, canonicalId, baseVersion, hasUnsavedChanges, onDraftStateChange]);
+
+  // Mantém snapshot atualizado para gravação automática local e flush ao fechar o modal/aba
+  useEffect(() => {
+    if (!order || !canonicalId) {
+      latestDraftRef.current = null;
+      return;
+    }
+
+    const payload: Omit<
+      QuotePricingDraftPayload,
+      'schemaVersion' | 'canonicalId' | 'savedAtIso'
+    > = {
+      baseVersion,
+      editableItems,
+      priceInputsByLine,
+      costInputsByLine,
+      qtyInputsByLine,
+      discountInput,
+      freightInput,
+      paymentTerms,
+      isCustomPaymentTerms,
+      deliveryLeadTime,
+      sellerNote,
+      vehicleModel,
+      vehicleEngine,
+      vehicleYear,
+      licensePlate,
+      chassis,
+      customerDocument,
+      customerContact,
+      customerAddress,
+      customerNeighborhood,
+      customerZipCode,
+      customerCityState,
+      sellerName,
+      isCustomSellerInput,
+      validityDate,
+      invoicePaymentType,
+      paymentInstallments,
+      paymentCardBrand,
+      isCustomCardBrand,
+      invoiceDescription,
+      nfeNumber,
+      nfeStatus,
+      operationNatureId,
+      operationNatureDescription,
+      operationCfop,
+      ...(operationNatureType ? { operationNatureType } : {}),
+    };
+
+    latestDraftRef.current = {
+      canonicalId,
+      hasUnsavedChanges,
+      payload,
+    };
+
+    if (!hasUnsavedChanges) return;
+    skipFlushRef.current = false;
+
+    const timerId = window.setTimeout(() => {
+      if (!skipFlushRef.current) {
+        saveQuotePricingDraft(canonicalId, payload);
+      }
+    }, 120);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [
+    order,
+    canonicalId,
+    hasUnsavedChanges,
+    baseVersion,
+    editableItems,
+    priceInputsByLine,
+    costInputsByLine,
+    qtyInputsByLine,
+    discountInput,
+    freightInput,
+    paymentTerms,
+    isCustomPaymentTerms,
+    deliveryLeadTime,
+    sellerNote,
+    vehicleModel,
+    vehicleEngine,
+    vehicleYear,
+    licensePlate,
+    chassis,
+    customerDocument,
+    customerContact,
+    customerAddress,
+    customerNeighborhood,
+    customerZipCode,
+    customerCityState,
+    sellerName,
+    isCustomSellerInput,
+    validityDate,
+    invoicePaymentType,
+    paymentInstallments,
+    paymentCardBrand,
+    isCustomCardBrand,
+    invoiceDescription,
+    nfeNumber,
+    nfeStatus,
+    operationNatureId,
+    operationNatureDescription,
+    operationCfop,
+    operationNatureType,
+  ]);
+
+  // Garante flush síncrono ao fechar o modal ou recarregar/fechar a aba do navegador
+  useEffect(() => {
+    if (!order || !canonicalId) return;
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const snap = latestDraftRef.current;
+      if (snap && snap.hasUnsavedChanges && !skipFlushRef.current) {
+        saveQuotePricingDraft(snap.canonicalId, snap.payload);
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      const snap = latestDraftRef.current;
+      if (snap && snap.hasUnsavedChanges && !skipFlushRef.current) {
+        saveQuotePricingDraft(snap.canonicalId, snap.payload);
+      }
+    };
+  }, [order, canonicalId]);
 
   // Calcula o resumo financeiro completo em centavos inteiros (com validação estrita)
   const pricedInputs = useMemo(() => {
@@ -250,9 +727,12 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         quantity: parsedQty === null ? Number.NaN : parsedQty,
         unitPrice: parsedPrice === null ? Number.NaN : parsedPrice,
         unitCost: parsedCost === null ? Number.NaN : parsedCost,
-        madeToOrder: Boolean(it.madeToOrder),
-        catalogProductId: it.catalogProductId,
-        catalogSku: it.catalogSku,
+        madeToOrder: Boolean(it.madeToOrder) || it.itemType === 'service',
+        itemType: it.itemType === 'service' ? ('service' as const) : ('part' as const),
+        brand: it.brand,
+        serviceId: it.serviceId,
+        catalogProductId: it.itemType === 'service' ? undefined : it.catalogProductId,
+        catalogSku: it.itemType === 'service' ? undefined : it.catalogSku,
       };
     });
   }, [editableItems, priceInputsByLine, costInputsByLine, qtyInputsByLine]);
@@ -282,6 +762,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   const itemsWithUpdatedValues: OrderItem[] = editableItems.map((it, idx) => {
     const lineId = ensureQuoteLineId(it.lineId, idx);
     const computedLine = financials.lines.find((l) => l.lineId === lineId);
+    const isService = it.itemType === 'service';
     return {
       ...it,
       lineId,
@@ -290,7 +771,15 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       ...(computedLine && computedLine.unitCost > 0
         ? { unitCost: computedLine.unitCost }
         : { unitCost: undefined }),
-      madeToOrder: Boolean(it.madeToOrder),
+      madeToOrder: isService ? true : Boolean(it.madeToOrder),
+      ...(isService
+        ? {
+            itemType: 'service' as const,
+            brand: 'SERVIÇO',
+            catalogProductId: undefined,
+            catalogSku: undefined,
+          }
+        : {}),
     };
   });
 
@@ -298,6 +787,62 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   for (const line of financials.lines) {
     unitPriceMapByLineId[line.lineId] = line.unitPrice;
   }
+
+  const effectivePaymentTypeForDetails =
+    invoicePaymentType || matchStandardPaymentOption(paymentTerms) || '';
+  const maxInstallmentsForCurrentType = getMaxInstallmentsForPaymentType(
+    effectivePaymentTypeForDetails
+  );
+  const showCardBrandSelector = supportsCardBrandForPaymentType(
+    effectivePaymentTypeForDetails
+  );
+  const effectiveInstallmentsToPersist =
+    maxInstallmentsForCurrentType > 1
+      ? sanitizePaymentInstallments(
+          paymentInstallments,
+          effectivePaymentTypeForDetails
+        )
+      : undefined;
+  const effectiveCardBrandToPersist = showCardBrandSelector
+    ? sanitizeCardBrand(paymentCardBrand, effectivePaymentTypeForDetails)
+    : undefined;
+
+  const formattedPaymentSummary = formatPaymentDetailsSummary({
+    paymentTerms,
+    invoicePaymentType: effectivePaymentTypeForDetails || undefined,
+    paymentInstallments: effectiveInstallmentsToPersist,
+    paymentCardBrand: effectiveCardBrandToPersist,
+    finalTotal: financials.finalTotal,
+  });
+
+  const applyPaymentTypeSelection = (nextType: string) => {
+    setInvoicePaymentType(nextType);
+    const nextMax = getMaxInstallmentsForPaymentType(nextType);
+    if (nextMax <= 1) {
+      setPaymentInstallments(1);
+    } else {
+      setPaymentInstallments((prev) => Math.min(nextMax, Math.max(1, prev || 1)));
+    }
+    if (!supportsCardBrandForPaymentType(nextType)) {
+      setPaymentCardBrand('');
+      setIsCustomCardBrand(false);
+    }
+  };
+
+  const handlePaymentTermsSelectChange = (selectedVal: string) => {
+    setHasUnsavedChanges(true);
+    if (selectedVal === CUSTOM_PAYMENT_OPTION) {
+      setIsCustomPaymentTerms(true);
+      if (matchStandardPaymentOption(paymentTerms)) {
+        setPaymentTerms('');
+      }
+      applyPaymentTypeSelection('');
+      return;
+    }
+    setIsCustomPaymentTerms(false);
+    setPaymentTerms(selectedVal);
+    applyPaymentTypeSelection(selectedVal);
+  };
 
   const normalizedOrder: Order = {
     ...order,
@@ -315,6 +860,9 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       discountPercent: financials.discountPercent,
       freightCost: financials.freightCost,
       paymentTerms,
+      invoicePaymentType: effectivePaymentTypeForDetails || undefined,
+      paymentInstallments: effectiveInstallmentsToPersist,
+      paymentCardBrand: effectiveCardBrandToPersist,
       deliveryLeadTime,
       sellerNote,
     }
@@ -363,6 +911,44 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     );
   };
 
+  const handleItemNameChange = (lineId: string, nextName: string) => {
+    setHasUnsavedChanges(true);
+    setEditableItems((prev) =>
+      prev.map((item) =>
+        item.lineId === lineId ? { ...item, name: nextName } : item
+      )
+    );
+  };
+
+  const handleItemDescriptionChange = (
+    lineId: string,
+    nextDescription: string
+  ) => {
+    setHasUnsavedChanges(true);
+    setEditableItems((prev) =>
+      prev.map((item) =>
+        item.lineId === lineId
+          ? {
+              ...item,
+              description: nextDescription.length > 0 ? nextDescription : undefined,
+            }
+          : item
+      )
+    );
+  };
+
+  const handleItemBrandChange = (lineId: string, nextBrand: string) => {
+    setHasUnsavedChanges(true);
+    const cleaned = nextBrand.trim();
+    setEditableItems((prev) =>
+      prev.map((item) =>
+        item.lineId === lineId
+          ? { ...item, brand: cleaned.length > 0 ? nextBrand : undefined }
+          : item
+      )
+    );
+  };
+
   const handleLinkCatalogProductToRow = (lineId: string, productId: string) => {
     setHasUnsavedChanges(true);
     if (!productId) {
@@ -373,6 +959,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 ...item,
                 catalogProductId: undefined,
                 catalogSku: undefined,
+                brand: undefined,
               }
             : item
         )
@@ -391,6 +978,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               catalogProductId: found.id,
               catalogSku: found.sku,
               madeToOrder: found.madeToOrder ? true : item.madeToOrder,
+              ...(found.brand ? { brand: found.brand } : {}),
             }
           : item
       )
@@ -419,13 +1007,12 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     }
   };
 
-  const handleAddCatalogProductAsExtraItem = () => {
-    if (!selectedExtraProductId) return;
-    const found = catalogProducts.find((p) => p.id === selectedExtraProductId);
-    if (!found) return;
-
+  const handleAddCatalogProductFromSearch = (
+    found: Product,
+    quantity: number
+  ) => {
     setHasUnsavedChanges(true);
-    const safeQty = Math.max(1, Math.floor(Number(extraProductQty) || 1));
+    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
     const newLineId = generateQuoteLineId(editableItems.length);
     const defaultPrice =
       typeof found.referencePrice === 'number' && found.referencePrice > 0
@@ -445,6 +1032,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       unitPrice: defaultPrice,
       ...(defaultCost > 0 ? { unitCost: defaultCost } : {}),
       ...(found.madeToOrder ? { madeToOrder: true } : {}),
+      ...(found.brand ? { brand: found.brand } : {}),
       catalogProductId: found.id,
       catalogSku: found.sku,
     };
@@ -462,8 +1050,187 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       ...prev,
       [newLineId]: String(safeQty),
     }));
-    setSelectedExtraProductId('');
-    setExtraProductQty(1);
+  };
+
+  const handleAddCatalogServiceFromSearch = (
+    found: ServiceItem,
+    quantity: number
+  ) => {
+    setHasUnsavedChanges(true);
+    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    const newLineId = generateQuoteLineId(editableItems.length);
+    const defaultPrice =
+      typeof found.defaultPrice === 'number' && found.defaultPrice >= 0
+        ? found.defaultPrice
+        : 0;
+
+    const newItem: OrderItem = {
+      lineId: newLineId,
+      sku: found.code,
+      name: found.name,
+      quantity: safeQty,
+      unitPrice: defaultPrice,
+      madeToOrder: true,
+      itemType: 'service',
+      brand: 'SERVIÇO',
+      serviceId: found.id,
+    };
+
+    setEditableItems((prev) => [...prev, newItem]);
+    setPriceInputsByLine((prev) => ({
+      ...prev,
+      [newLineId]: defaultPrice > 0 ? String(defaultPrice) : '',
+    }));
+    setCostInputsByLine((prev) => ({
+      ...prev,
+      [newLineId]: '',
+    }));
+    setQtyInputsByLine((prev) => ({
+      ...prev,
+      [newLineId]: String(safeQty),
+    }));
+  };
+
+  const handleAddAdhocItem = () => {
+    const cleanName = adhocItemName.trim();
+    if (!cleanName) return;
+    const cleanDescription = adhocItemDescription.trim();
+    const cleanBrand = adhocItemType === 'part' ? adhocItemBrand.trim() : '';
+    const parsedQty = Math.floor(Number(adhocItemQty));
+    const safeQty = Number.isFinite(parsedQty) && parsedQty >= 1 ? parsedQty : 1;
+    const parsedPrice = parseStrictFiniteNumber(adhocItemPrice);
+    const safePrice = parsedPrice !== null && parsedPrice >= 0 ? parsedPrice : 0;
+
+    setHasUnsavedChanges(true);
+    const newLineId = generateQuoteLineId(editableItems.length);
+    const nextCode = getNextAdhocItemCode(editableItems, adhocItemType);
+
+    const newItem: OrderItem = {
+      lineId: newLineId,
+      sku: nextCode,
+      name: cleanName,
+      ...(cleanDescription ? { description: cleanDescription } : {}),
+      quantity: safeQty,
+      unitPrice: safePrice,
+      itemType: adhocItemType,
+      ...(adhocItemType === 'service'
+        ? { madeToOrder: true, brand: 'SERVIÇO' }
+        : cleanBrand
+          ? { brand: cleanBrand }
+          : {}),
+    };
+
+    setEditableItems((prev) => [...prev, newItem]);
+    setPriceInputsByLine((prev) => ({
+      ...prev,
+      [newLineId]: safePrice > 0 ? String(safePrice) : '',
+    }));
+    setCostInputsByLine((prev) => ({
+      ...prev,
+      [newLineId]: '',
+    }));
+    setQtyInputsByLine((prev) => ({
+      ...prev,
+      [newLineId]: String(safeQty),
+    }));
+    setAdhocItemName('');
+    setAdhocItemDescription('');
+    setAdhocItemBrand('');
+    setAdhocItemQty('1');
+    setAdhocItemPrice('');
+  };
+
+  const handleDiscardLocalDraft = () => {
+    skipFlushRef.current = true;
+    clearQuotePricingDraft(canonicalId);
+    hydrateFormFromDbOrder(order);
+    setActionFeedback(
+      'Rascunho local descartado. Os valores salvos no banco foram restaurados.'
+    );
+  };
+
+  const buildCurrentPdfInput = () => ({
+    protocol: order.protocol,
+    createdAt: order.createdAt,
+    validityDate,
+    vehicleInfo: order.vehicleInfo,
+    vehicleModel,
+    vehicleEngine,
+    vehicleYear,
+    licensePlate,
+    chassis,
+    customerName: order.customerName,
+    customerDocument,
+    customerContact,
+    customerPhone: order.customerPhone,
+    customerAddress,
+    customerNeighborhood,
+    customerZipCode,
+    cityState: customerCityState || order.cityState,
+    sellerName,
+    invoicePaymentType: effectivePaymentTypeForDetails || undefined,
+    paymentInstallments: effectiveInstallmentsToPersist,
+    paymentCardBrand: effectiveCardBrandToPersist,
+    invoiceDescription,
+    paymentTerms,
+    deliveryLeadTime,
+    nfeNumber,
+    nfeStatus,
+    notes: sellerNote,
+    discountPercent: financials.discountPercent,
+    freightCost: financials.freightCost,
+    items: itemsWithUpdatedValues.map((it) => ({
+      sku: it.sku,
+      catalogSku: it.catalogSku,
+      name: it.name,
+      description: it.description,
+      brand: it.brand,
+      quantity: it.quantity,
+      unitPrice: it.unitPrice ?? 0,
+      itemType: it.itemType,
+      madeToOrder: it.madeToOrder,
+    })),
+    companyProfile,
+  });
+
+  const handleGeneratePdf = () => {
+    setLocalError(null);
+    if (!financials.valid) {
+      setLocalError(financials.errors.join(' '));
+      return;
+    }
+    try {
+      const result = generateQuoteClientPdf(buildCurrentPdfInput());
+      setActionFeedback(
+        `PDF "${result.filename}" gerado e baixado com sucesso (Peças: ${formatCurrencyBRL(result.partsSubtotal)} | Serviços: ${formatCurrencyBRL(result.servicesSubtotal)} | Total: ${formatCurrencyBRL(result.finalTotal)}).`
+      );
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? `Falha ao gerar PDF: ${err.message}`
+          : 'Não foi possível gerar o PDF do orçamento.'
+      );
+    }
+  };
+
+  const handleCopyNfeSummary = async () => {
+    setLocalError(null);
+    const summaryText = buildNfeSummaryText({
+      ...buildCurrentPdfInput(),
+      operationNatureDescription,
+      operationCfop,
+      operationNatureType,
+    });
+    try {
+      await navigator.clipboard.writeText(summaryText);
+      setActionFeedback(
+        'Resumo fiscal para emissão de NF-e/NFS-e copiado para a área de transferência.'
+      );
+    } catch {
+      setLocalError(
+        'Não foi possível copiar automaticamente. Verifique as permissões do navegador.'
+      );
+    }
   };
 
   const handleRemoveItemRow = (lineId: string) => {
@@ -505,7 +1272,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           canonicalStatus: currentStatus,
           statusLabel: postSaveSummary.statusLabel,
           financials,
-          paymentTerms,
+          paymentTerms: formattedPaymentSummary,
           deliveryLeadTime,
           customerPhone: order.customerPhone,
           whatsappOpenedLocally: true,
@@ -535,6 +1302,35 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         paymentTerms,
         deliveryLeadTime,
         notes: sellerNote,
+        customerDetails: {
+          document: customerDocument,
+          contactName: customerContact,
+          address: customerAddress,
+          neighborhood: customerNeighborhood,
+          zipCode: customerZipCode,
+          cityState: customerCityState,
+        },
+        vehicleDetails: {
+          model: vehicleModel,
+          engine: vehicleEngine,
+          year: vehicleYear,
+          licensePlate,
+          chassis,
+        },
+        invoiceDetails: {
+          sellerName,
+          validityDate,
+          invoicePaymentType,
+          paymentInstallments: effectiveInstallmentsToPersist,
+          paymentCardBrand: effectiveCardBrandToPersist,
+          invoiceDescription,
+          nfeNumber,
+          nfeStatus,
+          operationNatureId,
+          operationNatureDescription,
+          operationCfop,
+          ...(operationNatureType ? { operationNatureType } : {}),
+        },
       });
 
       if (!res.ok) {
@@ -549,8 +1345,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         (proposalVersions.length + 1);
       const savedAt = res.savedRecord?.updatedAt ?? new Date().toISOString();
 
+      skipFlushRef.current = true;
+      clearQuotePricingDraft(canonicalId);
       setBaseVersion(res.savedRecord?.version ?? baseVersion + 1);
       setHasUnsavedChanges(false);
+      setRestoredDraftSavedAt(null);
 
       const summary = buildCommercialProposalSummary({
         proposalVersionNumber: nextProposalVersion,
@@ -558,7 +1357,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         canonicalStatus: targetStatus,
         statusLabel: CANONICAL_STATUS_METADATA[targetStatus].label,
         financials,
-        paymentTerms,
+        paymentTerms: formattedPaymentSummary,
         deliveryLeadTime,
         customerPhone: order.customerPhone,
         whatsappOpenedLocally,
@@ -582,7 +1381,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       deliveryLeadTime,
       itemsWithUpdatedValues
     );
+    skipFlushRef.current = true;
+    clearQuotePricingDraft(canonicalId);
     setHasUnsavedChanges(false);
+    setRestoredDraftSavedAt(null);
     setActionFeedback(
       targetStatus === 'proposta_enviada_confirmada'
         ? 'Envio confirmado pelo operador e salvo.'
@@ -592,7 +1394,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/80 flex items-start justify-center p-3 sm:p-5 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-quote-title"
@@ -601,7 +1403,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       <div
         ref={modalDialogRef}
         tabIndex={-1}
-        className="bg-[#111827] border border-slate-700 rounded-xl max-w-5xl w-full p-4 sm:p-6 space-y-5 my-6 shadow-2xl outline-none"
+        className="bg-[#111827] border border-slate-700 rounded-xl max-w-6xl w-full p-4 sm:p-6 space-y-5 my-4 sm:my-6 shadow-2xl outline-none"
       >
         {/* Cabeçalho */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-4">
@@ -629,7 +1431,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 <>
                   <span className="text-slate-600">&middot;</span>
                   <span className="text-amber-400 font-semibold">
-                    Rascunho em edição
+                    Rascunho salvo localmente
                   </span>
                 </>
               )}
@@ -667,6 +1469,39 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           </button>
         </div>
 
+        {/* Faixa de Rascunho Local Restaurado */}
+        {restoredDraftSavedAt && (
+          <div
+            role="status"
+            data-testid="restored-local-draft-banner"
+            className="bg-amber-950/50 border border-amber-500/40 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+          >
+            <div className="flex items-start gap-2.5 text-amber-100">
+              <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                <strong className="text-amber-200">
+                  Rascunho local restaurado
+                  {formatDraftSavedTimePtBr(restoredDraftSavedAt)
+                    ? ` (salvo às ${formatDraftSavedTimePtBr(restoredDraftSavedAt)})`
+                    : ''}
+                  :
+                </strong>{' '}
+                suas edições anteriores foram mantidas automaticamente. Clique em{' '}
+                <strong>Salvar Proposta</strong> para gravar no banco ou descarte para voltar à versão salva.
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="discard-local-draft-btn"
+              onClick={handleDiscardLocalDraft}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+              <span>Descartar rascunho</span>
+            </button>
+          </div>
+        )}
+
         {/* Banner de Conflito de Concorrência */}
         {remoteConflict && (
           <div
@@ -699,9 +1534,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 <button
                   type="button"
                   data-testid="reload-latest-version-btn"
-                  onClick={() =>
-                    onReloadLatestVersion(remoteConflict.remoteRecord)
-                  }
+                  onClick={() => {
+                    skipFlushRef.current = true;
+                    clearQuotePricingDraft(canonicalId);
+                    onReloadLatestVersion(remoteConflict.remoteRecord);
+                  }}
                   className="px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -837,7 +1674,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             </span>
           </div>
 
-          <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+          <div className="space-y-3">
             {editableItems.map((item, idx) => {
               const lineId = ensureQuoteLineId(item.lineId, idx);
               const computedLine = financials.lines.find((l) => l.lineId === lineId);
@@ -862,7 +1699,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 <div
                   key={lineId}
                   data-testid={`quote-item-row-${idx + 1}`}
-                  className={`bg-[#0B0F17] border rounded-lg p-3.5 space-y-2.5 ${
+                  className={`bg-[#0B0F17] border rounded-lg p-3.5 space-y-3 ${
                     rowErrors.length > 0
                       ? 'border-rose-500/60'
                       : computedLine?.isLineBelowCost
@@ -870,44 +1707,129 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         : 'border-slate-800'
                   }`}
                 >
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-                        <span className="text-slate-500">#{idx + 1}</span>
-                        <span className="font-bold text-orange-400">
-                          {item.catalogSku || item.sku}
-                        </span>
-                        {linkedProduct && (
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                          <span className="text-slate-500">#{idx + 1}</span>
                           <span
-                            className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
-                              effectiveMadeToOrder
+                            className={`text-[11px] font-bold uppercase ${
+                              item.itemType === 'service'
                                 ? 'text-cyan-400'
-                                : insufficientPreview
-                                  ? 'text-rose-400'
-                                  : 'text-emerald-400'
+                                : 'text-slate-400'
                             }`}
                           >
-                            <PackageCheck className="w-3.5 h-3.5" />
-                            <span>
-                              {effectiveMadeToOrder
-                                ? 'Sob Encomenda (sem baixa física)'
-                                : `Estoque: ${linkedProduct.stock} un. disp.`}
+                            {item.itemType === 'service' ? 'SERVIÇO' : 'PEÇA'}
+                          </span>
+                          <span className="font-bold text-orange-400">
+                            {item.catalogSku || item.sku}
+                          </span>
+                          {item.itemType !== 'service' &&
+                            (item.brand || linkedProduct?.brand) &&
+                            (item.brand || linkedProduct?.brand || '')
+                              .trim()
+                              .toUpperCase() !== 'NOVO' && (
+                              <>
+                                <span className="text-slate-600">&middot;</span>
+                                <span className="text-[11px] text-slate-300">
+                                  Marca:{' '}
+                                  <strong className="text-white uppercase">
+                                    {(item.brand || linkedProduct?.brand || '').trim()}
+                                  </strong>
+                                </span>
+                              </>
+                            )}
+                          {item.itemType === 'service' ? (
+                            <span className="text-[11px] font-semibold text-cyan-400 inline-flex items-center gap-1">
+                              <Wrench className="w-3.5 h-3.5" />
+                              <span>Mão de obra (sem baixa física)</span>
                             </span>
-                          </span>
-                        )}
-                        {insufficientPreview && (
-                          <span className="text-[11px] text-rose-400 font-semibold">
-                            Saldo insuficiente para venda imediata
-                          </span>
-                        )}
+                          ) : (
+                            linkedProduct && (
+                              <span
+                                className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
+                                  effectiveMadeToOrder
+                                    ? 'text-cyan-400'
+                                    : insufficientPreview
+                                      ? 'text-rose-400'
+                                      : 'text-emerald-400'
+                                }`}
+                              >
+                                <PackageCheck className="w-3.5 h-3.5" />
+                                <span>
+                                  {effectiveMadeToOrder
+                                    ? 'Sob Encomenda (sem baixa física)'
+                                    : `Estoque: ${linkedProduct.stock} un. disp.`}
+                                </span>
+                              </span>
+                            )
+                          )}
+                          {insufficientPreview && (
+                            <span className="text-[11px] text-rose-400 font-semibold">
+                              Saldo insuficiente para venda imediata
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2">
+                          <div>
+                            <label
+                              htmlFor={`item-name-${lineId}`}
+                              className="block text-[10px] font-medium text-slate-400 mb-0.5"
+                            >
+                              {item.itemType === 'service'
+                                ? 'Nome do Serviço'
+                                : 'Nome da Peça'}{' '}
+                              (Destaque no PDF)
+                            </label>
+                            <input
+                              id={`item-name-${lineId}`}
+                              data-testid={`modal-item-name-${lineId}`}
+                              type="text"
+                              value={item.name}
+                              onChange={(e) =>
+                                handleItemNameChange(lineId, e.target.value)
+                              }
+                              placeholder="Nome da peça ou serviço"
+                              className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2.5 py-1.5 text-xs font-semibold text-white outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`item-desc-${lineId}`}
+                              className="block text-[10px] font-medium text-slate-400 mb-0.5"
+                            >
+                              Descrição Complementar (opcional — abaixo do nome no PDF)
+                            </label>
+                            <input
+                              id={`item-desc-${lineId}`}
+                              data-testid={`modal-item-description-${lineId}`}
+                              type="text"
+                              value={item.description ?? ''}
+                              onChange={(e) =>
+                                handleItemDescriptionChange(lineId, e.target.value)
+                              }
+                              placeholder="Ex.: Medida, aplicação, lado, observação técnica..."
+                              className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 outline-none"
+                            />
+                          </div>
+                        </div>
                       </div>
-                      <p className="text-sm font-medium text-white mt-0.5">
-                        {item.name}
-                      </p>
+
+                      {editableItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveItemRow(lineId)}
+                          title="Remover linha da proposta"
+                          aria-label={`Remover linha ${item.name}`}
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
 
-                    <div className="flex flex-wrap items-end gap-2.5 shrink-0">
-                      <div className="w-20">
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
+                      <div className="min-w-0">
                         <label
                           htmlFor={`qty-${lineId}`}
                           className="block text-[11px] text-slate-400 mb-1"
@@ -924,11 +1846,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                           onChange={(e) =>
                             handleQuantityInputChange(lineId, e.target.value)
                           }
-                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1.5 text-sm font-mono text-white outline-none tabular-nums"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2.5 py-1.5 text-sm font-mono text-white outline-none tabular-nums"
                         />
                       </div>
 
-                      <div className="w-32">
+                      <div className="min-w-0">
                         <label
                           htmlFor={`unit-cost-${lineId}`}
                           className="block text-[11px] text-slate-400 mb-1"
@@ -950,7 +1872,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         />
                       </div>
 
-                      <div className="w-32">
+                      <div className="min-w-0">
                         <label
                           htmlFor={`unit-price-${lineId}`}
                           className="block text-[11px] text-slate-400 mb-1"
@@ -972,16 +1894,16 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         />
                       </div>
 
-                      <div className="text-right min-w-[105px]">
+                      <div className="min-w-0 bg-[#111827]/90 border border-slate-800 rounded-md px-3 py-1.5 text-right">
                         <span className="block text-[11px] text-slate-400">
                           Subtotal Linha
                         </span>
-                        <span className="text-sm font-mono font-bold text-emerald-400 tabular-nums">
+                        <span className="block text-sm font-mono font-bold text-emerald-400 tabular-nums whitespace-nowrap">
                           {formatCurrencyBRL(computedLine?.lineSubtotal ?? 0)}
                         </span>
                         {computedLine && computedLine.lineCost > 0 && (
                           <span
-                            className={`block text-[10px] font-mono tabular-nums ${
+                            className={`block text-[10px] font-mono tabular-nums whitespace-nowrap ${
                               computedLine.isLineBelowCost
                                 ? 'text-rose-400 font-semibold'
                                 : 'text-slate-400'
@@ -994,65 +1916,93 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                           </span>
                         )}
                       </div>
-
-                      {editableItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveItemRow(lineId)}
-                          title="Remover linha da proposta"
-                          aria-label={`Remover linha ${item.name}`}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
                     </div>
                   </div>
 
-                  {/* Vínculo ao Catálogo + Checkbox Sob Encomenda */}
-                  <div className="pt-2 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          data-testid={`modal-mto-${lineId}`}
-                          checked={Boolean(item.madeToOrder)}
-                          onChange={(e) =>
-                            handleToggleMadeToOrder(lineId, e.target.checked)
-                          }
-                          className="rounded border-slate-600 bg-[#111827] text-orange-500 focus:ring-orange-500"
-                        />
-                        <span>Sob Encomenda (não baixa estoque)</span>
-                      </label>
+                  {/* Vínculo ao Catálogo + Marca opcional + Sob Encomenda */}
+                  {item.itemType === 'service' ? (
+                    <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-cyan-300/90">
+                      <span>
+                        Coluna Tipo / Marca no PDF:{' '}
+                        <strong className="font-mono text-white">SERVIÇO</strong>
+                      </span>
+                      <span className="text-slate-400">
+                        Somado separadamente em &ldquo;Valor Serviços&rdquo; no PDF e na NFS-e
+                      </span>
                     </div>
+                  ) : (
+                    <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                        <div className="md:col-span-5">
+                          <label
+                            htmlFor={`item-brand-${lineId}`}
+                            className="block text-[10px] font-medium text-slate-400 mb-0.5"
+                          >
+                            Marca (opcional &middot; vazio exibe{' '}
+                            <strong className="text-slate-200">PEÇA</strong> no PDF)
+                          </label>
+                          <input
+                            id={`item-brand-${lineId}`}
+                            data-testid={`modal-item-brand-${lineId}`}
+                            type="text"
+                            value={
+                              item.brand &&
+                              item.brand.trim().toUpperCase() !== 'NOVO'
+                                ? item.brand
+                                : ''
+                            }
+                            onChange={(e) =>
+                              handleItemBrandChange(lineId, e.target.value)
+                            }
+                            placeholder="Deixe vazio para exibir PEÇA no PDF"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 outline-none"
+                          />
+                        </div>
 
-                    <div className="flex items-center gap-2">
-                      <Link2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                      <select
-                        id={`link-catalog-${lineId}`}
-                        data-testid={`link-catalog-select-${idx + 1}`}
-                        value={item.catalogProductId || ''}
-                        onChange={(e) =>
-                          handleLinkCatalogProductToRow(lineId, e.target.value)
-                        }
-                        className="bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2.5 py-1 text-xs text-slate-200 outline-none max-w-sm w-full sm:w-auto"
-                      >
-                        <option value="">
-                          {catalogProducts.length === 0
-                            ? 'Nenhuma peça no catálogo'
-                            : '— Não vinculado ao estoque (avulso) —'}
-                        </option>
-                        {catalogProducts.map((prod) => (
-                          <option key={prod.id} value={prod.id}>
-                            [{prod.sku}] {prod.name} —{' '}
-                            {prod.madeToOrder
-                              ? 'Sob Encomenda'
-                              : `Saldo: ${prod.stock} un.`}
-                          </option>
-                        ))}
-                      </select>
+                        <div className="md:col-span-7 flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2.5">
+                          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none whitespace-nowrap">
+                            <input
+                              type="checkbox"
+                              data-testid={`modal-mto-${lineId}`}
+                              checked={Boolean(item.madeToOrder)}
+                              onChange={(e) =>
+                                handleToggleMadeToOrder(lineId, e.target.checked)
+                              }
+                              className="rounded border-slate-600 bg-[#111827] text-orange-500 focus:ring-orange-500"
+                            />
+                            <span>Sob Encomenda</span>
+                          </label>
+
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Link2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                            <select
+                              id={`link-catalog-${lineId}`}
+                              data-testid={`link-catalog-select-${idx + 1}`}
+                              value={item.catalogProductId || ''}
+                              onChange={(e) =>
+                                handleLinkCatalogProductToRow(lineId, e.target.value)
+                              }
+                              className="bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2.5 py-1.5 text-xs text-slate-200 outline-none max-w-xs w-full sm:w-auto"
+                            >
+                              <option value="">
+                                {catalogProducts.length === 0
+                                  ? 'Nenhuma peça no catálogo'
+                                  : '— Não vinculado ao estoque (avulso) —'}
+                              </option>
+                              {catalogProducts.map((prod) => (
+                                <option key={prod.id} value={prod.id}>
+                                  [{prod.sku}] {prod.name} —{' '}
+                                  {prod.madeToOrder
+                                    ? 'Sob Encomenda'
+                                    : `Saldo: ${prod.stock} un.`}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {rowErrors.length > 0 && (
                     <p className="text-[11px] text-rose-400 font-medium">
@@ -1064,67 +2014,180 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             })}
           </div>
 
-          {/* Adicionar Peça Extra do Catálogo */}
+          {/* Busca Inteligente Unificada de Peças e Serviços Cadastrados */}
+          <UnifiedCatalogSmartSearch
+            products={catalogProducts}
+            services={activeCatalogServices}
+            onAddProduct={handleAddCatalogProductFromSearch}
+            onAddService={handleAddCatalogServiceFromSearch}
+          />
+
+          {/* Incluir Peça ou Serviço Avulso (fora do cadastro — PC-AV-XX / SVR-AV-XX) */}
           <div
-            className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3.5 space-y-2"
-            data-testid="add-catalog-item-bar"
+            className="bg-[#0B0F17] border border-slate-800 rounded-xl p-3.5 space-y-3"
+            data-testid="add-service-item-bar"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-orange-400 inline-flex items-center gap-1.5">
-                <Plus className="w-3.5 h-3.5" />
-                <span>Incluir Peça do Catálogo (suporta linhas independentes)</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-orange-300 inline-flex items-center gap-1.5">
+                {adhocItemType === 'service' ? (
+                  <Wrench className="w-3.5 h-3.5 text-cyan-400" />
+                ) : (
+                  <Package className="w-3.5 h-3.5 text-orange-400" />
+                )}
+                <span>Incluir Peça ou Serviço Avulso (fora do cadastro)</span>
               </span>
-              <span className="text-[11px] text-slate-400">
-                {catalogProducts.length} peça(s) no catálogo
-              </span>
+
+              <div className="flex items-center gap-1 p-0.5 bg-[#111827] border border-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  data-testid="modal-adhoc-type-part-btn"
+                  onClick={() => setAdhocItemType('part')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    adhocItemType === 'part'
+                      ? 'bg-orange-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Peça Avulsa ({getNextAdhocItemCode(editableItems, 'part')})
+                </button>
+                <button
+                  type="button"
+                  data-testid="modal-adhoc-type-service-btn"
+                  onClick={() => setAdhocItemType('service')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    adhocItemType === 'service'
+                      ? 'bg-cyan-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Serviço Avulso ({getNextAdhocItemCode(editableItems, 'service')})
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-              <select
-                data-testid="add-extra-catalog-select"
-                value={selectedExtraProductId}
-                onChange={(e) => setSelectedExtraProductId(e.target.value)}
-                disabled={catalogProducts.length === 0}
-                className="flex-1 bg-[#111827] border border-slate-700 focus:border-orange-500 disabled:opacity-50 rounded-lg px-3 py-2 text-xs text-white outline-none"
-              >
-                <option value="">
-                  {catalogProducts.length === 0
-                    ? 'Catálogo vazio — cadastre peças na aba Catálogo & Estoque'
-                    : 'Selecione uma peça do catálogo para adicionar linha...'}
-                </option>
-                {catalogProducts.map((prod) => (
-                  <option key={prod.id} value={prod.id}>
-                    [{prod.sku}] {prod.name} —{' '}
-                    {prod.madeToOrder ? 'Sob Encomenda' : `Saldo: ${prod.stock} un.`}
-                  </option>
-                ))}
-              </select>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
+              <div className="lg:col-span-4">
+                <input
+                  type="text"
+                  data-testid="modal-adhoc-name-input"
+                  value={adhocItemName}
+                  onChange={(e) => setAdhocItemName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddAdhocItem();
+                    }
+                  }}
+                  placeholder={
+                    adhocItemType === 'service'
+                      ? 'Nome do serviço (ex.: TROCA DE CORREIA)...'
+                      : 'Nome da peça (ex.: MANGUEIRA HIDRÁULICA)...'
+                  }
+                  aria-label="Nome do item avulso"
+                  className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none"
+                />
+              </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className={adhocItemType === 'part' ? 'lg:col-span-3' : 'lg:col-span-5'}>
+                <input
+                  type="text"
+                  data-testid="modal-adhoc-description-input"
+                  value={adhocItemDescription}
+                  onChange={(e) => setAdhocItemDescription(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddAdhocItem();
+                    }
+                  }}
+                  placeholder="Descrição complementar (opcional — sai abaixo no PDF)"
+                  aria-label="Descrição do item avulso"
+                  className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none"
+                />
+              </div>
+
+              {adhocItemType === 'part' && (
+                <div className="lg:col-span-2">
+                  <input
+                    type="text"
+                    data-testid="modal-adhoc-brand-input"
+                    value={adhocItemBrand}
+                    onChange={(e) => setAdhocItemBrand(e.target.value)}
+                    placeholder="Marca (opc. / PEÇA)"
+                    aria-label="Marca opcional da peça avulsa"
+                    className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white placeholder:text-slate-500 outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="sm:col-span-2 lg:col-span-3 flex items-center gap-1.5">
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    aria-label="Diminuir quantidade"
+                    disabled={(Math.floor(Number(adhocItemQty)) || 1) <= 1}
+                    onClick={() => {
+                      const curr = Math.max(1, Math.floor(Number(adhocItemQty)) || 1);
+                      setAdhocItemQty(String(Math.max(1, curr - 1)));
+                    }}
+                    className="w-7 h-8 rounded-md bg-[#111827] hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    data-testid="modal-adhoc-qty-input"
+                    value={adhocItemQty}
+                    onChange={(e) =>
+                      setAdhocItemQty(e.target.value.replace(/\D/g, ''))
+                    }
+                    onBlur={() => {
+                      const parsed = Math.floor(Number(adhocItemQty));
+                      setAdhocItemQty(
+                        String(Number.isFinite(parsed) && parsed >= 1 ? parsed : 1)
+                      );
+                    }}
+                    aria-label="Quantidade do item avulso"
+                    className="w-10 h-8 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1 text-xs font-mono text-center text-white outline-none tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Aumentar quantidade"
+                    onClick={() => {
+                      const curr = Math.max(1, Math.floor(Number(adhocItemQty)) || 1);
+                      setAdhocItemQty(String(curr + 1));
+                    }}
+                    className="w-7 h-8 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
+
                 <input
                   type="number"
-                  min="1"
-                  step="1"
-                  value={extraProductQty}
-                  onChange={(e) =>
-                    setExtraProductQty(
-                      Math.max(1, Math.floor(Number(e.target.value) || 1))
-                    )
-                  }
-                  disabled={!selectedExtraProductId}
-                  aria-label="Quantidade da peça do catálogo"
-                  className="w-20 bg-[#111827] border border-slate-700 focus:border-orange-500 disabled:opacity-50 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none tabular-nums"
+                  min="0"
+                  step="0.01"
+                  value={adhocItemPrice}
+                  onChange={(e) => setAdhocItemPrice(e.target.value)}
+                  placeholder="R$ (opc.)"
+                  aria-label="Valor unitário do item avulso"
+                  className="flex-1 min-w-[78px] bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-2 text-xs font-mono text-white outline-none tabular-nums"
                 />
 
                 <button
                   type="button"
-                  data-testid="add-extra-catalog-btn"
-                  onClick={handleAddCatalogProductAsExtraItem}
-                  disabled={!selectedExtraProductId}
-                  className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-40 text-slate-950 font-bold text-xs transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  data-testid="add-custom-service-btn"
+                  onClick={handleAddAdhocItem}
+                  disabled={!adhocItemName.trim()}
+                  className={`px-3 py-2 rounded-lg disabled:opacity-40 font-semibold text-xs inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer border ${
+                    adhocItemType === 'service'
+                      ? 'bg-slate-800 hover:bg-slate-700 border-cyan-500/40 text-cyan-300'
+                      : 'bg-slate-800 hover:bg-slate-700 border-orange-500/40 text-orange-300'
+                  }`}
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Incluir Linha</span>
+                  <span>Incluir</span>
                 </button>
               </div>
             </div>
@@ -1132,7 +2195,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         </div>
 
         {/* Desconto, Frete e Condições Comerciais */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-800">
           <div>
             <label
               htmlFor="quote-discount-input"
@@ -1182,25 +2245,6 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
           <div>
             <label
-              htmlFor="quote-payment-input"
-              className="block text-xs font-medium text-slate-400 mb-1"
-            >
-              Forma de Pagamento
-            </label>
-            <input
-              id="quote-payment-input"
-              type="text"
-              value={paymentTerms}
-              onChange={(e) => {
-                setHasUnsavedChanges(true);
-                setPaymentTerms(e.target.value);
-              }}
-              className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
-            />
-          </div>
-
-          <div>
-            <label
               htmlFor="quote-leadtime-input"
               className="block text-xs font-medium text-slate-400 mb-1"
             >
@@ -1217,61 +2261,748 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
             />
           </div>
+
+          <div>
+            <label
+              htmlFor="quote-payment-select"
+              className="block text-xs font-medium text-slate-400 mb-1"
+            >
+              Forma de Pagamento
+            </label>
+            <select
+              id="quote-payment-select"
+              data-testid="quote-payment-select"
+              value={
+                isCustomPaymentTerms
+                  ? CUSTOM_PAYMENT_OPTION
+                  : matchStandardPaymentOption(paymentTerms) ||
+                    CUSTOM_PAYMENT_OPTION
+              }
+              onChange={(e) => handlePaymentTermsSelectChange(e.target.value)}
+              className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
+            >
+              {INVOICE_PAYMENT_TYPES.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+              <option value={CUSTOM_PAYMENT_OPTION}>
+                Outra (personalizada)
+              </option>
+            </select>
+          </div>
+
+          {/* Detalhes unificados do pagamento: Personalizado, Parcelas (12x Crédito / 6x Boleto) e Bandeiras */}
+          {(isCustomPaymentTerms ||
+            maxInstallmentsForCurrentType > 1 ||
+            showCardBrandSelector) && (
+            <div
+              data-testid="unified-payment-details-panel"
+              className="sm:col-span-2 lg:col-span-4 rounded-xl border border-slate-800 bg-[#0B0F17] p-3.5 space-y-3"
+            >
+              {isCustomPaymentTerms && (
+                <div>
+                  <label
+                    htmlFor="quote-payment-input"
+                    className="block text-[11px] text-slate-400 mb-1"
+                  >
+                    Condição de Pagamento Personalizada
+                  </label>
+                  <input
+                    id="quote-payment-input"
+                    data-testid="quote-payment-custom-input"
+                    type="text"
+                    value={paymentTerms}
+                    onChange={(e) => {
+                      setHasUnsavedChanges(true);
+                      setPaymentTerms(e.target.value);
+                    }}
+                    placeholder="Digite a condição personalizada (ex.: 50% entrada + 50% na retirada)..."
+                    className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                  />
+                </div>
+              )}
+
+              {maxInstallmentsForCurrentType > 1 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label
+                      htmlFor="quote-payment-installments"
+                      className="block text-[11px] font-medium text-slate-300 mb-1"
+                    >
+                      Parcelamento sem juros (
+                      {maxInstallmentsForCurrentType === 12
+                        ? 'Cartão de Crédito até 12x'
+                        : 'Boleto Bancário até 6x'}
+                      )
+                    </label>
+                    <select
+                      id="quote-payment-installments"
+                      data-testid="quote-payment-installments"
+                      value={Math.min(
+                        maxInstallmentsForCurrentType,
+                        Math.max(1, paymentInstallments)
+                      )}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setPaymentInstallments(
+                          Math.min(
+                            maxInstallmentsForCurrentType,
+                            Math.max(1, Number(e.target.value) || 1)
+                          )
+                        );
+                      }}
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono tabular-nums text-white outline-none"
+                    >
+                      {Array.from(
+                        { length: maxInstallmentsForCurrentType },
+                        (_, i) => i + 1
+                      ).map((qty) => (
+                        <option key={qty} value={qty}>
+                          {formatInstallmentOptionLabel(
+                            qty,
+                            financials.finalTotal
+                          )}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-1 lg:col-span-2 text-xs text-slate-400 pb-1">
+                    Parcelas iguais calculadas automaticamente sobre o Total Geral ({formatCurrencyBRL(financials.finalTotal)}).
+                  </div>
+                </div>
+              )}
+
+              {showCardBrandSelector && (
+                <div
+                  data-testid="card-brand-section"
+                  className={`space-y-2 ${
+                    maxInstallmentsForCurrentType > 1
+                      ? 'pt-2.5 border-t border-slate-800'
+                      : ''
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-300">
+                      Bandeira do Cartão (
+                      {effectivePaymentTypeForDetails === 'CARTÃO DE DÉBITO'
+                        ? 'Débito'
+                        : 'Crédito'}
+                      )
+                    </span>
+                    {paymentCardBrand && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHasUnsavedChanges(true);
+                          setPaymentCardBrand('');
+                          setIsCustomCardBrand(false);
+                        }}
+                        className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        Limpar bandeira
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {CARD_BRANDS.map((brand) => {
+                      const isOther = brand === 'Outra';
+                      const isSelected = isOther
+                        ? isCustomCardBrand
+                        : !isCustomCardBrand &&
+                          paymentCardBrand.toLowerCase() ===
+                            brand.toLowerCase();
+                      return (
+                        <button
+                          key={brand}
+                          type="button"
+                          data-testid={`card-brand-btn-${brand.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                          onClick={() => {
+                            setHasUnsavedChanges(true);
+                            if (isOther) {
+                              if (isCustomCardBrand) {
+                                setIsCustomCardBrand(false);
+                                setPaymentCardBrand('');
+                              } else {
+                                setIsCustomCardBrand(true);
+                                setPaymentCardBrand('');
+                              }
+                            } else {
+                              setIsCustomCardBrand(false);
+                              setPaymentCardBrand(isSelected ? '' : brand);
+                            }
+                          }}
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            isSelected
+                              ? 'bg-orange-500 text-slate-950 border-orange-400 font-bold'
+                              : 'bg-[#111827] text-slate-200 border-slate-700 hover:border-slate-500 hover:text-white'
+                          }`}
+                        >
+                          {brand}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {isCustomCardBrand && (
+                    <input
+                      type="text"
+                      data-testid="card-brand-custom-input"
+                      value={paymentCardBrand}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setPaymentCardBrand(e.target.value);
+                      }}
+                      placeholder="Digite a bandeira do cartão (ex.: Good Card, Banese, Ticket Log)..."
+                      className="w-full sm:max-w-sm bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  )}
+                </div>
+              )}
+
+              {(maxInstallmentsForCurrentType > 1 || showCardBrandSelector) && (
+                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-800/80">
+                  Exibição no PDF, WhatsApp e NF-e:{' '}
+                  <span
+                    data-testid="payment-summary-preview"
+                    className="text-slate-100 font-mono tabular-nums font-semibold"
+                  >
+                    {formattedPaymentSummary}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="sm:col-span-2 lg:col-span-4">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label
+                htmlFor="quote-complementary-info-input"
+                className="block text-xs font-medium text-slate-300"
+              >
+                Informações Complementares / Observações{' '}
+                <span className="text-orange-400 font-semibold">(Exibidas no PDF)</span>
+              </label>
+              <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                {sellerNote.length}/1000
+              </span>
+            </div>
+            <textarea
+              id="quote-complementary-info-input"
+              data-testid="quote-complementary-info-input"
+              rows={3}
+              maxLength={1000}
+              value={sellerNote}
+              onChange={(e) => {
+                setHasUnsavedChanges(true);
+                setSellerNote(e.target.value);
+              }}
+              placeholder="Ex.: Garantia de 90 dias para peças e serviços, condições de pagamento, retirada no balcão, informações técnicas ou observações importantes para o cliente..."
+              className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none resize-y"
+            />
+          </div>
         </div>
 
-        {/* Painel Financeiro Transparente: Custo Interno vs Preço de Venda vs Lucro vs Margem */}
+        {/* Dados do Cliente, Veículo & Emissão de NF-e (Impressos no PDF) */}
+        <div className="border border-slate-800 rounded-xl bg-[#0B0F17] overflow-hidden">
+          <button
+            type="button"
+            data-testid="toggle-pdf-nfe-section-btn"
+            onClick={() => setShowPdfNfeFields((prev) => !prev)}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-900/70 transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-orange-400 shrink-0" />
+              <span>
+                Dados do Cliente, Veículo &amp; Emissão de NF-e (Cabeçalho do PDF)
+              </span>
+              {(licensePlate || customerDocument || nfeNumber) && (
+                <span className="text-[11px] font-mono text-emerald-400 font-normal">
+                  &middot;{' '}
+                  {[
+                    licensePlate ? `Placa ${licensePlate}` : '',
+                    nfeNumber ? `NF-e ${nfeNumber}` : NFE_STATUS_LABELS[nfeStatus],
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+            </span>
+            {showPdfNfeFields ? (
+              <ChevronUp className="w-4 h-4 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 shrink-0" />
+            )}
+          </button>
+
+          {showPdfNfeFields && (
+            <div className="p-4 border-t border-slate-800 space-y-4">
+              {/* Sub-bloco 1: Cliente, Endereço, Contato, Vendedor e Veículo (vão no PDF) */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-orange-300">
+                    Dados do Cliente, Vendedor &amp; Veículo (Exibidos no PDF)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Endereço e Bairro são opcionais
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      CPF / CNPJ do Cliente
+                    </label>
+                    <input
+                      type="text"
+                      value={customerDocument}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerDocument(e.target.value);
+                      }}
+                      placeholder="00.000.000/0001-00"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Contato (Nome / Responsável)
+                    </label>
+                    <input
+                      type="text"
+                      value={customerContact}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerContact(e.target.value);
+                      }}
+                      placeholder="Nome do contato"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Vendedor (PDF)
+                    </label>
+                    {activeSellers.length > 0 && !isCustomSellerInput ? (
+                      <select
+                        value={sellerName}
+                        onChange={(e) => {
+                          setHasUnsavedChanges(true);
+                          if (e.target.value === '__custom__') {
+                            setIsCustomSellerInput(true);
+                            setSellerName('');
+                          } else {
+                            setSellerName(e.target.value);
+                          }
+                        }}
+                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      >
+                        <option value="">— Selecionar vendedor —</option>
+                        {activeSellers.map((s) => (
+                          <option key={s.id} value={s.name}>
+                            {s.name}
+                          </option>
+                        ))}
+                        <option value="__custom__">
+                          + Digitar manualmente...
+                        </option>
+                      </select>
+                    ) : (
+                      <div className="flex gap-1">
+                        <input
+                          type="text"
+                          value={sellerName}
+                          onChange={(e) => {
+                            setHasUnsavedChanges(true);
+                            setSellerName(e.target.value);
+                          }}
+                          placeholder="Nome do vendedor"
+                          className="flex-1 min-w-0 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                        />
+                        {activeSellers.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsCustomSellerInput(false);
+                              setSellerName('');
+                            }}
+                            className="px-2 py-1 rounded-lg border border-slate-700 text-[11px] text-slate-300 hover:text-white cursor-pointer"
+                            title="Selecionar da lista de vendedores"
+                          >
+                            Lista
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Validade do Orçamento
+                    </label>
+                    <input
+                      type="text"
+                      value={validityDate}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setValidityDate(e.target.value);
+                      }}
+                      placeholder="dd/mm/aaaa"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Endereço do Cliente (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={customerAddress}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerAddress(e.target.value);
+                      }}
+                      placeholder="Av./Rua, Nº"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Bairro (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={customerNeighborhood}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerNeighborhood(e.target.value);
+                      }}
+                      placeholder="Bairro"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      CEP / Cidade / UF
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={customerZipCode}
+                        onChange={(e) => {
+                          setHasUnsavedChanges(true);
+                          setCustomerZipCode(e.target.value);
+                        }}
+                        placeholder="CEP"
+                        className="w-24 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs font-mono text-white outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={customerCityState}
+                        onChange={(e) => {
+                          setHasUnsavedChanges(true);
+                          setCustomerCityState(e.target.value);
+                        }}
+                        placeholder="Cidade/UF"
+                        className="flex-1 min-w-0 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Modelo do Veículo / Máquina
+                    </label>
+                    <input
+                      type="text"
+                      value={vehicleModel}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setVehicleModel(e.target.value);
+                      }}
+                      placeholder="Ex.: Fiat Doblo Atractive"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Motor
+                    </label>
+                    <input
+                      type="text"
+                      value={vehicleEngine}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setVehicleEngine(e.target.value);
+                      }}
+                      placeholder="Ex.: 1.4 Fire Flex"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Ano
+                    </label>
+                    <input
+                      type="text"
+                      value={vehicleYear}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setVehicleYear(e.target.value);
+                      }}
+                      placeholder="Ex.: 2013/2013"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Placa do Veículo
+                    </label>
+                    <input
+                      type="text"
+                      value={licensePlate}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setLicensePlate(e.target.value.toUpperCase());
+                      }}
+                      placeholder="Ex.: OUF3136"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none uppercase"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Chassis
+                    </label>
+                    <input
+                      type="text"
+                      value={chassis}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setChassis(e.target.value.toUpperCase());
+                      }}
+                      placeholder="9BD119..."
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none uppercase"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Sub-bloco 2: Emissão de Nota Fiscal (NF-e / NFS-e — NÃO aparece no PDF) */}
+              <div className="pt-3 border-t border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-sky-300">
+                    Emissão de Nota Fiscal (NF-e / NFS-e)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Natureza de Operação e CFOP são exclusivos da nota fiscal (não aparecem no PDF)
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Natureza de Operação (Somente NF-e)
+                    </label>
+                    <select
+                      data-testid="quote-operation-nature-select"
+                      value={operationNatureId}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        const nextId = e.target.value;
+                        setOperationNatureId(nextId);
+                        const found = activeOperationNatures.find(
+                          (n) => n.id === nextId
+                        );
+                        if (found) {
+                          setOperationNatureDescription(found.description);
+                          setOperationCfop(found.cfop);
+                          setOperationNatureType(found.type);
+                        } else if (!nextId) {
+                          setOperationNatureDescription('');
+                          setOperationCfop('');
+                          setOperationNatureType(undefined);
+                        }
+                      }}
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    >
+                      <option value="">
+                        {activeOperationNatures.length > 0
+                          ? '— Selecionar natureza de operação —'
+                          : '— Cadastre naturezas na aba Cadastros —'}
+                      </option>
+                      {activeOperationNatures.map((nature) => (
+                        <option key={nature.id} value={nature.id}>
+                          {nature.cfop} — {nature.description} (
+                          {OPERATION_NATURE_TYPE_LABELS[nature.type]})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      CFOP (Somente NF-e)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={operationCfop}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setOperationCfop(formatCfopInput(e.target.value));
+                      }}
+                      placeholder="Ex.: 5102"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-orange-400 outline-none tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Status da NF-e / NFS-e
+                    </label>
+                    <select
+                      value={nfeStatus}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setNfeStatus(e.target.value as NfeStatus);
+                      }}
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    >
+                      <option value="nao_emitida">Não Emitida</option>
+                      <option value="solicitada">Em Emissão / Solicitada</option>
+                      <option value="emitida">NF-e Emitida</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Descrição / Gerenciadora
+                    </label>
+                    <input
+                      type="text"
+                      value={invoiceDescription}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setInvoiceDescription(e.target.value);
+                      }}
+                      placeholder="Ex.: PRIME GERENCIADORA"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Número da NF-e / NFS-e
+                    </label>
+                    <input
+                      type="text"
+                      value={nfeNumber}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setNfeNumber(e.target.value);
+                      }}
+                      placeholder="Ex.: 000458"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                    />
+                  </div>
+
+                  <div className="flex items-end justify-end">
+                    <button
+                      type="button"
+                      data-testid="copy-nfe-summary-btn"
+                      onClick={handleCopyNfeSummary}
+                      className="w-full px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Copiar Resumo NF-e</span>
+                    </button>
+                  </div>
+
+                  <div className="sm:col-span-2 lg:col-span-4 text-[11px] text-slate-400 pt-1">
+                    Pagamento herdado da precificação comercial:{' '}
+                    <span className="text-slate-200 font-mono tabular-nums font-semibold">
+                      {formattedPaymentSummary}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Painel Financeiro Transparente: Peças vs Serviços vs Desconto vs Frete vs Lucro vs Total */}
         <div
-          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 bg-[#0B0F17] border border-slate-800 rounded-xl p-3.5"
+          className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-3"
           data-testid="quote-financial-breakdown"
         >
-          <div>
-            <span className="block text-[11px] text-slate-400">Custo Interno</span>
-            <span className="text-sm font-mono font-semibold text-slate-200 tabular-nums">
-              {formatCurrencyBRL(financials.internalCostTotal)}
-            </span>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="min-w-0">
+              <span className="block text-[11px] text-slate-400">
+                Total de Peças
+              </span>
+              <span className="block text-sm font-mono font-semibold text-white tabular-nums whitespace-nowrap">
+                {formatCurrencyBRL(financials.partsSubtotal)}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[11px] text-cyan-400">
+                Valor Serviços
+              </span>
+              <span className="block text-sm font-mono font-semibold text-cyan-300 tabular-nums whitespace-nowrap">
+                {formatCurrencyBRL(financials.servicesSubtotal)}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[11px] text-slate-400">
+                Custo Interno
+              </span>
+              <span className="block text-sm font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                {formatCurrencyBRL(financials.internalCostTotal)}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[11px] text-slate-400">
+                Desconto ({financials.discountPercent}%)
+              </span>
+              <span className="block text-sm font-mono font-semibold text-amber-300 tabular-nums whitespace-nowrap">
+                - {formatCurrencyBRL(financials.discountAmount)}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[11px] text-slate-400">Frete</span>
+              <span className="block text-sm font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                {formatCurrencyBRL(financials.freightCost)}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[11px] text-slate-400">
+                Lucro / Margem
+              </span>
+              <span
+                className={`block text-sm font-mono font-bold tabular-nums break-words ${
+                  financials.isBelowCost
+                    ? 'text-rose-400'
+                    : financials.hasAnyCostInformed
+                      ? 'text-emerald-400'
+                      : 'text-slate-400'
+                }`}
+              >
+                {financials.hasAnyCostInformed
+                  ? `${formatCurrencyBRL(financials.grossProfit)} (${financials.effectiveMarginPercent.toFixed(1)}%)`
+                  : 'Informe custo'}
+              </span>
+            </div>
           </div>
-          <div>
-            <span className="block text-[11px] text-slate-400">Subtotal Peças</span>
-            <span className="text-sm font-mono font-semibold text-white tabular-nums">
-              {formatCurrencyBRL(financials.itemsSubtotal)}
+
+          <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase tracking-wide text-orange-400">
+              Total Geral do Orçamento
             </span>
-          </div>
-          <div>
-            <span className="block text-[11px] text-slate-400">
-              Desconto ({financials.discountPercent}%)
-            </span>
-            <span className="text-sm font-mono font-semibold text-amber-300 tabular-nums">
-              - {formatCurrencyBRL(financials.discountAmount)}
-            </span>
-          </div>
-          <div>
-            <span className="block text-[11px] text-slate-400">Frete</span>
-            <span className="text-sm font-mono font-semibold text-slate-200 tabular-nums">
-              {formatCurrencyBRL(financials.freightCost)}
-            </span>
-          </div>
-          <div>
-            <span className="block text-[11px] text-slate-400">Lucro / Margem</span>
             <span
-              className={`text-sm font-mono font-bold tabular-nums ${
-                financials.isBelowCost
-                  ? 'text-rose-400'
-                  : financials.hasAnyCostInformed
-                    ? 'text-emerald-400'
-                    : 'text-slate-400'
-              }`}
-            >
-              {financials.hasAnyCostInformed
-                ? `${formatCurrencyBRL(financials.grossProfit)} (${financials.effectiveMarginPercent.toFixed(1)}%)`
-                : 'Informe custo'}
-            </span>
-          </div>
-          <div>
-            <span className="block text-[11px] text-orange-400 font-semibold">
-              Total Final Cliente
-            </span>
-            <span
-              className="text-base font-mono font-bold text-white tabular-nums"
+              className="text-lg sm:text-xl font-mono font-bold text-white tabular-nums whitespace-nowrap"
               data-testid="quote-final-total-display"
             >
               {formatCurrencyBRL(financials.finalTotal)}
@@ -1474,6 +3205,18 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 <FileCheck2 className="w-3.5 h-3.5 text-orange-400" />
               )}
               <span>Salvar proposta</span>
+            </button>
+
+            {/* Gerar PDF Oficial do Orçamento (Download Direto A4) */}
+            <button
+              type="button"
+              disabled={!financials.valid}
+              data-testid="generate-quote-pdf-btn"
+              onClick={handleGeneratePdf}
+              className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileDown className="w-3.5 h-3.5 shrink-0" />
+              <span>Gerar PDF</span>
             </button>
 
             {/* 2. Copiar Proposta (ação puramente local — não marca enviada) */}

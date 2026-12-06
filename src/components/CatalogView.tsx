@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search,
   Plus,
@@ -25,6 +25,8 @@ import {
   getStockStatusFromQuantity,
   formatCurrencyBRL,
 } from '../erp/erpLogic';
+import { smartSearchProducts } from '../erp/smartSearch';
+import { HighlightText } from './UnifiedCatalogSmartSearch';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 
 type AsyncOpResult = Promise<{ ok: boolean; errorMessage?: string } | void> | void;
@@ -115,6 +117,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const selectedProducts = products.filter((p) =>
     selectedProductIds.includes(p.id)
   );
+
+  const activeSmartQuery = filters.search.trim();
+
+  const matchedFieldsByProductId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!activeSmartQuery) return map;
+    for (const match of smartSearchProducts(filteredProducts, activeSmartQuery)) {
+      map.set(match.product.id, match.matchedFields);
+    }
+    return map;
+  }, [filteredProducts, activeSmartQuery]);
 
   const allVisibleSelected =
     filteredProducts.length > 0 &&
@@ -501,24 +514,30 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               htmlFor="catalog-search-input"
               className="block text-xs font-medium text-slate-400 mb-1.5"
             >
-              Busca Geral (Código, Nome, Ref./OEM, Sistema ou Aplicação)
+              Busca Inteligente (Código, Nome, Marca, OEM, Sistema, Veículo ou Aplicação)
             </label>
             <div className="relative">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-orange-400/80 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 id="catalog-search-input"
                 data-testid="catalog-search-input"
                 type="text"
                 value={filters.search}
                 onChange={(e) => onFilterChange({ search: e.target.value })}
-                placeholder="Ex: 01, A3660300417, Arrefecimento, Scania R440..."
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && filters.search) {
+                    e.preventDefault();
+                    onFilterChange({ search: '' });
+                  }
+                }}
+                placeholder="Digite palavras soltas: ex. mangueira gates doblo, oleo 5w30, OUF3136..."
                 className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg pl-10 pr-8 py-2 text-sm text-white placeholder-slate-500 outline-none transition-colors"
               />
               {filters.search.trim() !== '' && (
                 <button
                   type="button"
                   onClick={() => onFilterChange({ search: '' })}
-                  aria-label="Limpar busca geral"
+                  aria-label="Limpar busca inteligente"
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -834,6 +853,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               <tbody className="divide-y divide-slate-800/80 text-sm">
                 {filteredProducts.map((product) => {
                   const isSelected = selectedProductIds.includes(product.id);
+                  const matchedFields = matchedFieldsByProductId.get(product.id);
                   return (
                     <tr
                       key={product.id}
@@ -857,11 +877,24 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
                       <td className="py-3.5 px-4 align-top whitespace-nowrap">
                         <span className="font-mono text-xs font-bold text-orange-400 tabular-nums">
-                          {product.sku}
+                          <HighlightText
+                            text={product.sku}
+                            query={activeSmartQuery}
+                          />
                         </span>
                         <div className="text-[11px] font-mono text-slate-400 mt-1 tabular-nums">
-                          Ref.: {product.oem}
+                          Ref.:{' '}
+                          <HighlightText
+                            text={product.oem}
+                            query={activeSmartQuery}
+                          />
                         </div>
+                        {typeof product.referencePrice === 'number' &&
+                          product.referencePrice > 0 && (
+                            <div className="text-[11px] font-mono text-emerald-400 mt-0.5 tabular-nums">
+                              Venda: {formatCurrencyBRL(product.referencePrice)}
+                            </div>
+                          )}
                         {typeof product.costPrice === 'number' &&
                           product.costPrice > 0 && (
                             <div className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">
@@ -872,25 +905,58 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
                       <td className="py-3.5 px-4 align-top max-w-xs">
                         <div className="font-semibold text-white leading-snug">
-                          {product.name}
+                          <HighlightText
+                            text={product.name}
+                            query={activeSmartQuery}
+                          />
                         </div>
+                        {product.brand && (
+                          <div className="text-[11px] font-medium text-sky-300 mt-0.5">
+                            Marca:{' '}
+                            <span className="font-semibold">
+                              <HighlightText
+                                text={product.brand}
+                                query={activeSmartQuery}
+                              />
+                            </span>
+                          </div>
+                        )}
                         <div className="text-xs text-slate-400 mt-1">
-                          {product.system} &middot;{' '}
+                          <HighlightText
+                            text={product.system}
+                            query={activeSmartQuery}
+                          />{' '}
+                          &middot;{' '}
                           <span
                             data-testid={`product-category-${product.sku}`}
                             className="text-slate-300"
                           >
-                            {product.category}
+                            <HighlightText
+                              text={product.category}
+                              query={activeSmartQuery}
+                            />
                           </span>
                         </div>
+                        {matchedFields && matchedFields.length > 0 && (
+                          <div className="text-[11px] text-orange-300/90 mt-1">
+                            Correspondência: {matchedFields.join(' · ')}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 align-top max-w-[260px]">
                         <div className="text-xs font-semibold text-white leading-snug">
-                          {product.vehicleModel}
+                          <HighlightText
+                            text={product.vehicleModel}
+                            query={activeSmartQuery}
+                          />
                         </div>
                         <div className="text-xs font-mono text-emerald-400 mt-0.5 tabular-nums">
-                          Ano: {product.vehicleYear}
+                          Ano:{' '}
+                          <HighlightText
+                            text={product.vehicleYear}
+                            query={activeSmartQuery}
+                          />
                         </div>
                         {(product.licensePlate || product.chassis) && (
                           <div className="text-[11px] font-mono text-slate-400 mt-1.5 space-y-1 tabular-nums">
@@ -909,7 +975,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                 >
                                   Placa:{' '}
                                   <span className="text-slate-200 font-semibold">
-                                    {product.licensePlate}
+                                    <HighlightText
+                                      text={product.licensePlate}
+                                      query={activeSmartQuery}
+                                    />
                                   </span>
                                 </button>
                               </div>
@@ -929,7 +998,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                 >
                                   Chassi:{' '}
                                   <span className="text-slate-200 font-semibold">
-                                    {product.chassis}
+                                    <HighlightText
+                                      text={product.chassis}
+                                      query={activeSmartQuery}
+                                    />
                                   </span>
                                 </button>
                               </div>
@@ -940,7 +1012,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
                       <td className="py-3.5 px-4 align-top max-w-sm">
                         <p className="text-xs text-slate-300 leading-relaxed">
-                          {product.application}
+                          <HighlightText
+                            text={product.application}
+                            query={activeSmartQuery}
+                          />
                         </p>
                       </td>
 

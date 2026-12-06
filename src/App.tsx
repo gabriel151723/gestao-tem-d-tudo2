@@ -16,16 +16,19 @@ import { Loader2 } from 'lucide-react';
 import {
   collection,
   doc,
+  getDoc,
   limit,
   setDoc,
   deleteDoc,
   onSnapshot,
   query,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
   db,
+  PRIMARY_ADMIN_EMAIL,
   onIdTokenChanged,
   signInWithGoogle,
   signInWithEmailPassword,
@@ -109,6 +112,7 @@ import {
   type MigrationInventoryItem,
 } from './erp/canonicalContract';
 import {
+  allocateNextSequentialQuoteCode,
   createFirestoreCanonicalAdapter,
   executeCanonicalCreateQuote,
   executeCanonicalProposalSave,
@@ -120,6 +124,13 @@ import {
   type ActiveDraftState,
   type ConcurrencyConflictInfo,
 } from './erp/canonicalSyncEngine';
+import {
+  createSecuritySettingsPayload,
+  normalizeSecuritySettingsDoc,
+  validateNewDeletePassword,
+  verifyQuoteDeletePassword,
+  type SecuritySettingsDoc,
+} from './erp/securitySettings';
 import {
   analyzeBackupRestorePlan,
   buildErpBackupDocument,
@@ -177,6 +188,44 @@ const ContractMigrationView = lazy(() =>
     default: m.ContractMigrationView,
   }))
 );
+import {
+  COMPANY_PROFILE_STORAGE_KEY,
+  DEFAULT_COMPANY_PROFILE,
+  SERVICES_STORAGE_KEY,
+  SUGGESTED_WORKSHOP_SERVICES,
+  normalizeCompanyProfile,
+  normalizeFirestoreService,
+  normalizeServiceId,
+  toFirestoreCompanyProfilePayload,
+  toFirestoreServicePayload,
+  type CompanyProfile,
+  type NfeStatus,
+  type ServiceItem,
+} from './erp/serviceCatalog';
+const ServicesView = lazy(() =>
+  import('./components/ServicesView').then((m) => ({
+    default: m.ServicesView,
+  }))
+);
+const CadastrosView = lazy(() =>
+  import('./components/CadastrosView').then((m) => ({
+    default: m.CadastrosView,
+  }))
+);
+import {
+  OPERATION_NATURES_STORAGE_KEY,
+  SELLERS_STORAGE_KEY,
+  SUGGESTED_OPERATION_NATURES,
+  formatCfopInput,
+  normalizeFirestoreOperationNature,
+  normalizeFirestoreSeller,
+  normalizeRegistrationDocId,
+  toFirestoreOperationNaturePayload,
+  toFirestoreSellerPayload,
+  type OperationNatureItem,
+  type OperationNatureType,
+  type SellerItem,
+} from './erp/auxiliaryRegistrations';
 const SettingsBackupsView = lazy(() =>
   import('./components/SettingsBackupsView').then((m) => ({
     default: m.SettingsBackupsView,
@@ -232,6 +281,8 @@ export default function App() {
   const [adminsList, setAdminsList] = useState<AdminUserRecord[]>([]);
   const [isLoadingAdmins, setIsLoadingAdmins] = useState<boolean>(false);
   const [adminsError, setAdminsError] = useState<string | null>(null);
+  const [securitySettingsDoc, setSecuritySettingsDoc] =
+    useState<SecuritySettingsDoc | null>(null);
   const [isUpdatingAuthCredential, setIsUpdatingAuthCredential] =
     useState<boolean>(false);
   const lastAuthIdentityKeyRef = useRef<string>('');
@@ -323,6 +374,7 @@ export default function App() {
         setAuthAccessState('signed_out');
         setIsPrimaryAdmin(false);
         setAdminsList([]);
+        setSecuritySettingsDoc(null);
         setFirestoreConnected(false);
         setFirestoreErrorBanner(null);
       } else {
@@ -569,6 +621,59 @@ export default function App() {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isSavingProduct, setIsSavingProduct] = useState<boolean>(false);
   const [productSaveError, setProductSaveError] = useState<string | null>(null);
+
+  const [services, setServices] = useState<ServiceItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(SERVICES_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [sellers, setSellers] = useState<SellerItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(SELLERS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [operationNatures, setOperationNatures] = useState<
+    OperationNatureItem[]
+  >(() => {
+    try {
+      const saved = localStorage.getItem(OPERATION_NATURES_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [companyProfile, setCompanyProfile] = useState<CompanyProfile>(() => {
+    try {
+      const saved = localStorage.getItem(COMPANY_PROFILE_STORAGE_KEY);
+      if (saved) {
+        return normalizeCompanyProfile(JSON.parse(saved));
+      }
+      return DEFAULT_COMPANY_PROFILE;
+    } catch {
+      return DEFAULT_COMPANY_PROFILE;
+    }
+  });
 
   const [activeQuoteOrder, setActiveQuoteOrder] = useState<Order | null>(null);
   const [incomingOrderAlert, setIncomingOrderAlert] = useState<{
@@ -1096,6 +1201,52 @@ export default function App() {
     }
   };
 
+  const handleSaveDeletePassword = async (
+    newPassword: string,
+    confirmPassword: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!currentUser || !isPrimaryAdmin) {
+      return {
+        ok: false,
+        message:
+          'Apenas o Administrador Principal pode alterar a senha de exclusão de orçamentos.',
+      };
+    }
+    const validation = validateNewDeletePassword(newPassword, confirmPassword);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        message: validation.error || 'Senha de exclusão inválida.',
+      };
+    }
+    try {
+      const payload = await createSecuritySettingsPayload(
+        newPassword,
+        currentUser.email || PRIMARY_ADMIN_EMAIL
+      );
+      await setDoc(doc(db, 'erp_metadata', 'security_settings'), payload);
+      setSecuritySettingsDoc(payload);
+      appendEvent({
+        category: 'Sistema',
+        action: 'Senha de Exclusão de Orçamentos Atualizada',
+        description: `O administrador principal (${payload.updatedByEmail}) atualizou a senha necessária para apagar orçamentos.`,
+        reference: 'erp_metadata/security_settings',
+      });
+      return {
+        ok: true,
+        message:
+          'Senha de exclusão de orçamentos atualizada com sucesso! A nova senha já está em vigor.',
+      };
+    } catch (error) {
+      const msg = reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        'erp_metadata/security_settings'
+      );
+      return { ok: false, message: msg };
+    }
+  };
+
   const refreshCloudSnapshots = useCallback(async () => {
     if (
       !currentUser ||
@@ -1449,6 +1600,151 @@ export default function App() {
       }
     );
 
+    const unsubscribeCompanyProfile = onSnapshot(
+      doc(db, 'erp_metadata', 'company_profile'),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const normalized = normalizeCompanyProfile(
+            docSnap.data() as Record<string, unknown>
+          );
+          setCompanyProfile(normalized);
+          try {
+            localStorage.setItem(
+              COMPANY_PROFILE_STORAGE_KEY,
+              JSON.stringify(normalized)
+            );
+          } catch {
+            // Ignore storage quota
+          }
+        }
+      },
+      (error) => {
+        reportFirestoreError(
+          error,
+          OperationType.GET,
+          'erp_metadata/company_profile'
+        );
+      }
+    );
+
+    const unsubscribeSecuritySettings = onSnapshot(
+      doc(db, 'erp_metadata', 'security_settings'),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          setSecuritySettingsDoc(
+            normalizeSecuritySettingsDoc(
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        } else {
+          setSecuritySettingsDoc(null);
+        }
+      },
+      (error) => {
+        reportFirestoreError(
+          error,
+          OperationType.GET,
+          'erp_metadata/security_settings'
+        );
+      }
+    );
+
+    const servicesQuery = query(
+      collection(db, 'services'),
+      where('defaultPrice', '>=', 0),
+      limit(500)
+    );
+
+    const unsubscribeServices = onSnapshot(
+      servicesQuery,
+      (snapshot) => {
+        const loaded: ServiceItem[] = [];
+        snapshot.forEach((docSnap) => {
+          loaded.push(
+            normalizeFirestoreService(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        });
+        loaded.sort((a, b) => a.code.localeCompare(b.code, 'pt-BR'));
+        setServices(loaded);
+        try {
+          localStorage.setItem(SERVICES_STORAGE_KEY, JSON.stringify(loaded));
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'services');
+      }
+    );
+
+    const sellersQuery = query(
+      collection(db, 'sellers'),
+      where('active', 'in', [true, false]),
+      limit(200)
+    );
+
+    const unsubscribeSellers = onSnapshot(
+      sellersQuery,
+      (snapshot) => {
+        const loaded: SellerItem[] = [];
+        snapshot.forEach((docSnap) => {
+          loaded.push(
+            normalizeFirestoreSeller(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        });
+        loaded.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+        setSellers(loaded);
+        try {
+          localStorage.setItem(SELLERS_STORAGE_KEY, JSON.stringify(loaded));
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'sellers');
+      }
+    );
+
+    const operationNaturesQuery = query(
+      collection(db, 'operation_natures'),
+      where('type', 'in', ['peca', 'servico', 'ambos']),
+      limit(200)
+    );
+
+    const unsubscribeOperationNatures = onSnapshot(
+      operationNaturesQuery,
+      (snapshot) => {
+        const loaded: OperationNatureItem[] = [];
+        snapshot.forEach((docSnap) => {
+          loaded.push(
+            normalizeFirestoreOperationNature(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        });
+        loaded.sort((a, b) => a.cfop.localeCompare(b.cfop, 'pt-BR'));
+        setOperationNatures(loaded);
+        try {
+          localStorage.setItem(
+            OPERATION_NATURES_STORAGE_KEY,
+            JSON.stringify(loaded)
+          );
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'operation_natures');
+      }
+    );
+
     const productsQuery = query(
       collection(db, 'products'),
       where('stock', '>=', 0),
@@ -1794,6 +2090,11 @@ export default function App() {
 
     return () => {
       unsubscribeProductCounter();
+      unsubscribeCompanyProfile();
+      unsubscribeSecuritySettings();
+      unsubscribeServices();
+      unsubscribeSellers();
+      unsubscribeOperationNatures();
       unsubscribeProducts();
       unsubscribeOrders();
       unsubscribeSolicitacoes();
@@ -1851,6 +2152,7 @@ export default function App() {
     id: string;
     sku: string;
     name: string;
+    brand?: string;
     oem: string;
     category: string;
     system: string;
@@ -2376,6 +2678,410 @@ export default function App() {
     }
   };
 
+  const handleSaveService = async (
+    draft: Omit<ServiceItem, 'id' | 'createdAt' | 'updatedAt'>,
+    editingId?: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const nowIso = new Date().toISOString();
+      const targetId = editingId || normalizeServiceId(draft.code);
+      const existing = services.find((s) => s.id === targetId);
+      const serviceRecord: ServiceItem = {
+        id: targetId,
+        code: draft.code.trim().toUpperCase(),
+        name: draft.name.trim(),
+        category: draft.category.trim(),
+        defaultPrice: Math.max(0, Number(draft.defaultPrice) || 0),
+        ...(draft.estimatedDuration?.trim()
+          ? { estimatedDuration: draft.estimatedDuration.trim() }
+          : {}),
+        ...(draft.description?.trim()
+          ? { description: draft.description.trim() }
+          : {}),
+        active: draft.active,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      const payload = toFirestoreServicePayload(serviceRecord);
+      await setDoc(doc(db, 'services', targetId), payload);
+      appendEvent({
+        category: 'Sistema',
+        action: editingId ? 'Serviço Atualizado' : 'Serviço Cadastrado',
+        description: `${serviceRecord.code} — ${serviceRecord.name} (${formatCurrencyBRL(serviceRecord.defaultPrice)}).`,
+        reference: targetId,
+      });
+      return {
+        ok: true,
+        message: editingId
+          ? `Serviço "${serviceRecord.name}" atualizado no banco de dados.`
+          : `Serviço "${serviceRecord.name}" cadastrado com sucesso.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'services');
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao salvar serviço: ${err.message}`
+            : 'Não foi possível salvar o serviço no Firestore.',
+      };
+    }
+  };
+
+  const handleToggleServiceActive = async (
+    svc: ServiceItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    return handleSaveService(
+      {
+        code: svc.code,
+        name: svc.name,
+        category: svc.category,
+        defaultPrice: svc.defaultPrice,
+        estimatedDuration: svc.estimatedDuration,
+        description: svc.description,
+        active: !svc.active,
+      },
+      svc.id
+    );
+  };
+
+  const handleDeleteService = async (
+    svc: ServiceItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      await deleteDoc(doc(db, 'services', svc.id));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Serviço Removido',
+        description: `Serviço ${svc.code} — ${svc.name} removido do catálogo de serviços.`,
+        reference: svc.id,
+      });
+      return {
+        ok: true,
+        message: `Serviço "${svc.name}" excluído do cadastro.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.DELETE, `services/${svc.id}`);
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao excluir serviço: ${err.message}`
+            : 'Não foi possível excluir o serviço.',
+      };
+    }
+  };
+
+  const handleSeedSuggestedServices = async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    try {
+      const nowIso = new Date().toISOString();
+      const batch = writeBatch(db);
+      SUGGESTED_WORKSHOP_SERVICES.forEach((tpl, idx) => {
+        const code = `SRV-${String(idx + 1).padStart(2, '0')}`;
+        const id = normalizeServiceId(code);
+        const record: ServiceItem = {
+          id,
+          code,
+          ...tpl,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        batch.set(doc(db, 'services', id), toFirestoreServicePayload(record));
+      });
+      await batch.commit();
+      appendEvent({
+        category: 'Sistema',
+        action: 'Modelos de Serviços Carregados',
+        description: `${SUGGESTED_WORKSHOP_SERVICES.length} serviços padrão de oficina adicionados pelo operador.`,
+      });
+      return {
+        ok: true,
+        message: `${SUGGESTED_WORKSHOP_SERVICES.length} modelos de serviços de oficina carregados com sucesso!`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'services');
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao carregar modelos: ${err.message}`
+            : 'Não foi possível carregar os modelos de serviços.',
+      };
+    }
+  };
+
+  const handleSaveSeller = async (
+    draft: Omit<SellerItem, 'id' | 'createdAt' | 'updatedAt'>,
+    editingId?: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const nowIso = new Date().toISOString();
+      const targetId =
+        editingId ||
+        normalizeRegistrationDocId(`VEND-${draft.name}`, 'VEND');
+      const existing = sellers.find((s) => s.id === targetId);
+      const sellerRecord: SellerItem = {
+        id: targetId,
+        name: draft.name.trim(),
+        ...(draft.phone?.trim() ? { phone: draft.phone.trim() } : {}),
+        ...(draft.email?.trim() ? { email: draft.email.trim() } : {}),
+        active: draft.active,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      const payload = toFirestoreSellerPayload(sellerRecord);
+      await setDoc(doc(db, 'sellers', targetId), payload);
+      appendEvent({
+        category: 'Sistema',
+        action: editingId ? 'Vendedor Atualizado' : 'Vendedor Cadastrado',
+        description: `Vendedor "${sellerRecord.name}" ${editingId ? 'atualizado' : 'cadastrado'} no ERP.`,
+        reference: targetId,
+      });
+      return {
+        ok: true,
+        message: editingId
+          ? `Vendedor "${sellerRecord.name}" atualizado com sucesso.`
+          : `Vendedor "${sellerRecord.name}" cadastrado com sucesso.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'sellers');
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao salvar vendedor: ${err.message}`
+            : 'Não foi possível salvar o vendedor no Firestore.',
+      };
+    }
+  };
+
+  const handleToggleSellerActive = async (
+    seller: SellerItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    return handleSaveSeller(
+      {
+        name: seller.name,
+        phone: seller.phone,
+        email: seller.email,
+        active: !seller.active,
+      },
+      seller.id
+    );
+  };
+
+  const handleDeleteSeller = async (
+    seller: SellerItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      await deleteDoc(doc(db, 'sellers', seller.id));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Vendedor Removido',
+        description: `Vendedor "${seller.name}" removido do cadastro.`,
+        reference: seller.id,
+      });
+      return {
+        ok: true,
+        message: `Vendedor "${seller.name}" excluído do cadastro.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.DELETE, `sellers/${seller.id}`);
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao excluir vendedor: ${err.message}`
+            : 'Não foi possível excluir o vendedor.',
+      };
+    }
+  };
+
+  const handleSaveOperationNature = async (
+    draft: Omit<OperationNatureItem, 'id' | 'createdAt' | 'updatedAt'>,
+    editingId?: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const nowIso = new Date().toISOString();
+      const cfopClean = formatCfopInput(draft.cfop);
+      const targetId =
+        editingId ||
+        normalizeRegistrationDocId(`NAT-${cfopClean}-${draft.description}`, 'NAT');
+      const existing = operationNatures.find((n) => n.id === targetId);
+      const natureRecord: OperationNatureItem = {
+        id: targetId,
+        description: draft.description.trim(),
+        cfop: cfopClean,
+        type: draft.type,
+        active: draft.active,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      const payload = toFirestoreOperationNaturePayload(natureRecord);
+      await setDoc(doc(db, 'operation_natures', targetId), payload);
+      appendEvent({
+        category: 'Sistema',
+        action: editingId
+          ? 'Natureza de Operação Atualizada'
+          : 'Natureza de Operação Cadastrada',
+        description: `${natureRecord.description} (CFOP ${natureRecord.cfop}) salva para NF-e.`,
+        reference: targetId,
+      });
+      return {
+        ok: true,
+        message: editingId
+          ? `Natureza "${natureRecord.description}" atualizada com sucesso.`
+          : `Natureza "${natureRecord.description}" (CFOP ${natureRecord.cfop}) cadastrada com sucesso.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'operation_natures');
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao salvar natureza de operação: ${err.message}`
+            : 'Não foi possível salvar a natureza de operação no Firestore.',
+      };
+    }
+  };
+
+  const handleToggleOperationNatureActive = async (
+    nature: OperationNatureItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    return handleSaveOperationNature(
+      {
+        description: nature.description,
+        cfop: nature.cfop,
+        type: nature.type,
+        active: !nature.active,
+      },
+      nature.id
+    );
+  };
+
+  const handleDeleteOperationNature = async (
+    nature: OperationNatureItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      await deleteDoc(doc(db, 'operation_natures', nature.id));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Natureza de Operação Removida',
+        description: `Natureza "${nature.description}" (CFOP ${nature.cfop}) removida do cadastro fiscal.`,
+        reference: nature.id,
+      });
+      return {
+        ok: true,
+        message: `Natureza "${nature.description}" excluída do cadastro.`,
+      };
+    } catch (err) {
+      reportFirestoreError(
+        err,
+        OperationType.DELETE,
+        `operation_natures/${nature.id}`
+      );
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao excluir natureza de operação: ${err.message}`
+            : 'Não foi possível excluir a natureza de operação.',
+      };
+    }
+  };
+
+  const handleSeedSuggestedOperationNatures = async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    try {
+      const nowIso = new Date().toISOString();
+      const batch = writeBatch(db);
+      SUGGESTED_OPERATION_NATURES.forEach((tpl, idx) => {
+        const id = normalizeRegistrationDocId(
+          `NAT-${tpl.cfop}-${idx + 1}-${tpl.description}`,
+          'NAT'
+        );
+        const record: OperationNatureItem = {
+          id,
+          description: tpl.description,
+          cfop: tpl.cfop,
+          type: tpl.type,
+          active: tpl.active,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        batch.set(
+          doc(db, 'operation_natures', id),
+          toFirestoreOperationNaturePayload(record)
+        );
+      });
+      await batch.commit();
+      appendEvent({
+        category: 'Sistema',
+        action: 'Naturezas Padrão Carregadas',
+        description: `${SUGGESTED_OPERATION_NATURES.length} naturezas de operação padrão de oficina adicionadas para NF-e.`,
+      });
+      return {
+        ok: true,
+        message: `${SUGGESTED_OPERATION_NATURES.length} naturezas de operação padrão carregadas com sucesso!`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'operation_natures');
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao carregar naturezas padrão: ${err.message}`
+            : 'Não foi possível carregar as naturezas padrão.',
+      };
+    }
+  };
+
+  const handleSaveCompanyProfile = async (
+    profile: CompanyProfile
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const payload = toFirestoreCompanyProfilePayload(profile);
+      await setDoc(doc(db, 'erp_metadata', 'company_profile'), payload);
+      const normalized = normalizeCompanyProfile(payload);
+      setCompanyProfile(normalized);
+      try {
+        localStorage.setItem(
+          COMPANY_PROFILE_STORAGE_KEY,
+          JSON.stringify(normalized)
+        );
+      } catch {
+        // Ignore storage quota
+      }
+      appendEvent({
+        category: 'Sistema',
+        action: 'Dados da Empresa Atualizados',
+        description: `Cabeçalho do PDF e padrões de NF-e atualizados para "${normalized.companyName}".`,
+      });
+      return {
+        ok: true,
+        message: 'Dados da empresa salvos e prontos para os próximos PDFs de orçamento.',
+      };
+    } catch (err) {
+      reportFirestoreError(
+        err,
+        OperationType.WRITE,
+        'erp_metadata/company_profile'
+      );
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao salvar dados da empresa: ${err.message}`
+            : 'Não foi possível salvar os dados da empresa.',
+      };
+    }
+  };
+
   const handleSaveCanonicalProposal = async (params: {
     canonicalId: string;
     expectedVersion: number;
@@ -2389,6 +3095,35 @@ export default function App() {
     paymentTerms: string;
     deliveryLeadTime: string;
     notes?: string;
+    customerDetails?: {
+      document?: string;
+      contactName?: string;
+      address?: string;
+      neighborhood?: string;
+      zipCode?: string;
+      cityState?: string;
+    };
+    vehicleDetails?: {
+      model?: string;
+      engine?: string;
+      year?: string;
+      licensePlate?: string;
+      chassis?: string;
+    };
+    invoiceDetails?: {
+      sellerName?: string;
+      validityDate?: string;
+      invoicePaymentType?: string;
+      paymentInstallments?: number;
+      paymentCardBrand?: string;
+      invoiceDescription?: string;
+      nfeNumber?: string;
+      nfeStatus?: NfeStatus;
+      operationNatureId?: string;
+      operationNatureDescription?: string;
+      operationCfop?: string;
+      operationNatureType?: OperationNatureType;
+    };
   }): Promise<{
     ok: boolean;
     errorMessage?: string;
@@ -2397,21 +3132,30 @@ export default function App() {
     setIsSavingProposal(true);
     setProposalSaveError(null);
     try {
-      const canonicalItems: CanonicalItem[] = params.items.map((it) => ({
-        ...(it.lineId ? { lineId: it.lineId } : {}),
-        sku: it.sku,
-        name: it.name,
-        quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
-        unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
-        ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost)
-          ? { unitCost: Math.max(0, it.unitCost) }
-          : {}),
-        ...(it.madeToOrder ? { madeToOrder: true } : {}),
-        ...(it.catalogProductId
-          ? { catalogProductId: it.catalogProductId }
-          : {}),
-        ...(it.catalogSku ? { catalogSku: it.catalogSku } : {}),
-      }));
+      const canonicalItems: CanonicalItem[] = params.items.map((it) => {
+        const isService = it.itemType === 'service';
+        return {
+          ...(it.lineId ? { lineId: it.lineId } : {}),
+          sku: it.sku,
+          name: it.name,
+          ...(it.description?.trim()
+            ? { description: it.description.trim() }
+            : {}),
+          quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+          unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
+          ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost)
+            ? { unitCost: Math.max(0, it.unitCost) }
+            : {}),
+          ...(isService || it.madeToOrder ? { madeToOrder: true } : {}),
+          ...(isService ? { itemType: 'service' as const } : {}),
+          ...(it.brand ? { brand: it.brand } : isService ? { brand: 'SERVIÇO' } : {}),
+          ...(it.serviceId ? { serviceId: it.serviceId } : {}),
+          ...(!isService && it.catalogProductId
+            ? { catalogProductId: it.catalogProductId }
+            : {}),
+          ...(!isService && it.catalogSku ? { catalogSku: it.catalogSku } : {}),
+        };
+      });
 
       const result = await executeCanonicalProposalSave(canonicalAdapter, {
         canonicalId: params.canonicalId,
@@ -2423,6 +3167,9 @@ export default function App() {
         paymentTerms: params.paymentTerms,
         deliveryLeadTime: params.deliveryLeadTime,
         notes: params.notes,
+        customerDetails: params.customerDetails,
+        vehicleDetails: params.vehicleDetails,
+        invoiceDetails: params.invoiceDetails,
         actor: getCurrentActorContext(),
       });
 
@@ -2638,24 +3385,104 @@ export default function App() {
   const handleCreateCustomSolicitacao = async (data: {
     nome_cliente: string;
     whatsapp: string;
+    cpf_cnpj?: string;
+    contato?: string;
+    endereco?: string;
+    bairro?: string;
+    cep?: string;
+    cidade_uf?: string;
+    vendedor?: string;
     dados_veiculo: string;
+    modelo_veiculo?: string;
+    motor_veiculo?: string;
+    ano_veiculo?: string;
+    placa_veiculo?: string;
+    chassi_veiculo?: string;
     peca_solicitada: string;
+    items?: OrderItem[];
     observacoes?: string;
-  }): Promise<{ ok: boolean; errorMessage?: string }> => {
-    const canonicalId = generateCanonicalQuoteId();
+  }): Promise<{ ok: boolean; createdOrder?: Order; errorMessage?: string }> => {
+    let canonicalId: string;
+    let allocatedProtocol: string;
+    try {
+      const allocated = await allocateNextSequentialQuoteCode(db, [
+        ...orders.map((o) => ({
+          canonicalId: o.canonicalId || o.id,
+          protocol: o.protocol,
+        })),
+        ...solicitacoes.map((s) => ({
+          canonicalId: s.id,
+          protocol: s.protocolo,
+        })),
+      ]);
+      canonicalId = allocated.canonicalId;
+      allocatedProtocol = allocated.protocol;
+    } catch {
+      canonicalId = generateCanonicalQuoteId();
+      allocatedProtocol = `#${canonicalId}`;
+    }
     knownSolicitacaoIdsRef.current.add(canonicalId);
     knownFirestoreOrderIdsRef.current.add(canonicalId);
+
+    const structuredItems: CanonicalItem[] | undefined =
+      data.items && data.items.length > 0
+        ? data.items.map((it, idx) => ({
+            lineId: it.lineId || `line-${idx + 1}`,
+            sku: it.sku,
+            name: it.name,
+            ...(it.description?.trim()
+              ? { description: it.description.trim() }
+              : {}),
+            quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+            unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
+            ...(typeof it.unitCost === 'number' &&
+            Number.isFinite(it.unitCost) &&
+            it.unitCost > 0
+              ? { unitCost: Number(it.unitCost.toFixed(2)) }
+              : {}),
+            ...(it.itemType ? { itemType: it.itemType } : {}),
+            ...(typeof it.madeToOrder === 'boolean'
+              ? { madeToOrder: it.madeToOrder }
+              : {}),
+            ...(it.brand ? { brand: it.brand } : {}),
+            ...(it.serviceId ? { serviceId: it.serviceId } : {}),
+            ...(it.catalogProductId
+              ? { catalogProductId: it.catalogProductId }
+              : {}),
+            ...(it.catalogSku ? { catalogSku: it.catalogSku } : {}),
+          }))
+        : undefined;
+
+    const summaryText =
+      data.peca_solicitada.trim() ||
+      (structuredItems
+        ? structuredItems.map((it) => `${it.quantity}x ${it.name}`).join(' | ')
+        : '');
 
     try {
       const created = await executeCanonicalCreateQuote(
         canonicalAdapter,
         {
           canonicalId,
+          protocol: allocatedProtocol,
           origin: 'erp_manual',
           customerName: data.nome_cliente.trim(),
           customerPhone: data.whatsapp.trim(),
+          customerDocument: data.cpf_cnpj?.trim() || undefined,
+          customerContact: data.contato?.trim() || undefined,
+          customerAddress: data.endereco?.trim() || undefined,
+          customerNeighborhood: data.bairro?.trim() || undefined,
+          customerZipCode: data.cep?.trim() || undefined,
+          cityState: data.cidade_uf?.trim() || undefined,
+          sellerName: data.vendedor?.trim() || undefined,
           vehicleSummary: data.dados_veiculo.trim(),
-          rawPartsText: data.peca_solicitada.trim(),
+          vehicleModel: data.modelo_veiculo?.trim() || undefined,
+          vehicleEngine: data.motor_veiculo?.trim() || undefined,
+          vehicleYear: data.ano_veiculo?.trim() || undefined,
+          licensePlate: data.placa_veiculo?.trim().toUpperCase() || undefined,
+          chassis: data.chassi_veiculo?.trim().toUpperCase() || undefined,
+          rawPartsText: summaryText,
+          items: structuredItems,
           notes: data.observacoes?.trim() || '',
         },
         getBackupActor()
@@ -2667,12 +3494,12 @@ export default function App() {
         appendEvent({
           category: 'Orçamentos',
           action: 'Novo Orçamento Canônico Registrado Manualmente',
-          description: `${newOrder.customerName} solicitou "${data.peca_solicitada.trim()}" para ${newOrder.vehicleInfo}.`,
+          description: `${newOrder.customerName} solicitou "${summaryText}" para ${newOrder.vehicleInfo}.`,
           reference: newOrder.protocol,
           delta: 'schema v2 · Espelho synced',
         });
         setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
-        return { ok: true };
+        return { ok: true, createdOrder: newOrder };
       }
 
       knownSolicitacaoIdsRef.current.delete(canonicalId);
@@ -2695,8 +3522,37 @@ export default function App() {
   };
 
   const handleDeleteOrder = async (
-    orderId: string
+    orderId: string,
+    deletePassword?: string
   ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    let activeSecuritySettings = securitySettingsDoc;
+    try {
+      const freshSnap = await getDoc(
+        doc(db, 'erp_metadata', 'security_settings')
+      );
+      if (freshSnap.exists()) {
+        activeSecuritySettings = normalizeSecuritySettingsDoc(
+          freshSnap.data() as Record<string, unknown>
+        );
+      } else {
+        activeSecuritySettings = null;
+      }
+    } catch {
+      // Usa cache em memória se leitura pontual falhar
+    }
+
+    const passwordValid = await verifyQuoteDeletePassword(
+      deletePassword || '',
+      activeSecuritySettings
+    );
+    if (!passwordValid) {
+      return {
+        ok: false,
+        errorMessage:
+          'Senha de exclusão incorreta. O orçamento foi preservado e não foi apagado.',
+      };
+    }
+
     const removed = orders.find((o) => o.id === orderId);
     const canonicalId =
       removed?.canonicalId ||
@@ -2900,12 +3756,14 @@ export default function App() {
     orders: 'Central Unificada de Orçamentos & Pedidos',
     history: 'Histórico de Pedidos Concluídos & Cancelados',
     catalog: 'Catálogo de Peças & Controle de Estoque',
+    services: 'Cadastro de Serviços & Mão de Obra',
+    cadastros: 'Cadastros Comerciais & Fiscais (Vendedores e Naturezas)',
     form: editingProduct
       ? `Editando Peça: ${editingProduct.sku}`
       : 'Novo Cadastro de Produto',
     events: 'Log de Eventos e Histórico de Alterações',
     contract: 'Contrato Canônico v2, Inventário & Migração Reversível',
-    settings: 'Configurações & Backups Independentes do Dispositivo',
+    settings: 'Configurações, Empresa & Backups em Nuvem',
   };
 
   if (!authReady) {
@@ -2968,6 +3826,8 @@ export default function App() {
         historyOrdersCount={historyOrdersCount}
         overdue24hCount={overdue24hCount}
         productsCount={products.length}
+        servicesCount={services.length}
+        cadastrosCount={sellers.length + operationNatures.length}
         eventsCount={events.length}
         migrationPendingCount={migrationPendingCount}
         cloudBackupsCount={cloudSnapshots.length}
@@ -3110,6 +3970,10 @@ export default function App() {
             onDeleteOrder={handleDeleteOrder}
             onCreateCustomSolicitacao={handleCreateCustomSolicitacao}
             onSwitchToHistoryTab={() => navigateToTab('history')}
+            companyProfile={companyProfile}
+            sellers={sellers}
+            catalogProducts={products}
+            catalogServices={services}
           />
         )}
 
@@ -3138,6 +4002,7 @@ export default function App() {
             onExportOrdersCsv={handleExportOrdersCsv}
             onDeleteOrder={handleDeleteOrder}
             onSwitchToActiveTab={() => navigateToTab('orders')}
+            companyProfile={companyProfile}
           />
         )}
 
@@ -3159,6 +4024,30 @@ export default function App() {
             onQuickStockChange={handleQuickStockChange}
             onOpenNewProduct={handleOpenNewProduct}
             onExportCatalogCsv={handleExportCatalogCsv}
+          />
+        )}
+
+        {activeTab === 'services' && (
+          <ServicesView
+            services={services}
+            onSaveService={handleSaveService}
+            onToggleServiceActive={handleToggleServiceActive}
+            onDeleteService={handleDeleteService}
+            onSeedSuggestedServices={handleSeedSuggestedServices}
+          />
+        )}
+
+        {activeTab === 'cadastros' && (
+          <CadastrosView
+            sellers={sellers}
+            operationNatures={operationNatures}
+            onSaveSeller={handleSaveSeller}
+            onToggleSellerActive={handleToggleSellerActive}
+            onDeleteSeller={handleDeleteSeller}
+            onSaveOperationNature={handleSaveOperationNature}
+            onToggleOperationNatureActive={handleToggleOperationNatureActive}
+            onDeleteOperationNature={handleDeleteOperationNature}
+            onSeedSuggestedOperationNatures={handleSeedSuggestedOperationNatures}
           />
         )}
 
@@ -3228,17 +4117,26 @@ export default function App() {
             onRegisterNewAdmin={handleRegisterNewAdmin}
             onAuthorizeExistingByUid={handleAuthorizeExistingByUid}
             onRevokeAdmin={handleRevokeAdmin}
+            isUsingDefaultDeletePassword={!securitySettingsDoc}
+            deletePasswordUpdatedAt={securitySettingsDoc?.updatedAt}
+            onSaveDeletePassword={handleSaveDeletePassword}
+            companyProfile={companyProfile}
+            onSaveCompanyProfile={handleSaveCompanyProfile}
           />
         )}
         </Suspense>
       </ErpLayoutShell>
 
-      {/* Modal de Precificação Comercial, Vínculo de Estoque e Geração de Resposta WhatsApp */}
+      {/* Modal de Precificação Comercial, Vínculo de Estoque, Serviços e Geração de PDF/WhatsApp */}
       {activeQuoteOrder && (
         <Suspense fallback={null}>
           <QuotePricingModal
             order={activeQuoteOrder}
             catalogProducts={products}
+            catalogServices={services}
+            sellers={sellers}
+            operationNatures={operationNatures}
+            companyProfile={companyProfile}
             remoteConflict={activeQuoteConflict}
             isSaving={isSavingProposal}
             saveError={proposalSaveError}

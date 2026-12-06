@@ -26,6 +26,7 @@ interface ProductFormViewProps {
     id: string;
     sku: string;
     name: string;
+    brand?: string;
     oem: string;
     category: string;
     system: string;
@@ -55,6 +56,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     ? Array.from(new Set([...AUTOMOTIVE_SYSTEMS, editingProduct.system]))
     : AUTOMOTIVE_SYSTEMS;
   const [name, setName] = useState('');
+  const [brand, setBrand] = useState('');
   const [oem, setOem] = useState('');
   const [category, setCategory] = useState<string>(VEHICLE_CATEGORIES[0]);
   const [system, setSystem] = useState<string>(AUTOMOTIVE_SYSTEMS[0]);
@@ -72,6 +74,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
   useEffect(() => {
     if (editingProduct) {
       setName(editingProduct.name);
+      setBrand(editingProduct.brand || '');
       setOem(editingProduct.oem || 'S/REF');
       setCategory(editingProduct.category);
       setSystem(editingProduct.system);
@@ -91,6 +94,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
       setErrors({});
     } else {
       setName('');
+      setBrand('');
       setOem('');
       setCategory(VEHICLE_CATEGORIES[0]);
       setSystem(AUTOMOTIVE_SYSTEMS[0]);
@@ -113,6 +117,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     const validation = validateProductInput({
       sku: resolvedCode,
       name,
+      brand,
       oem,
       category,
       system,
@@ -147,6 +152,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
       id: cleanId,
       sku: resolvedCode,
       name: name.trim(),
+      ...(brand.trim() ? { brand: brand.trim().slice(0, 80) } : {}),
       oem: oem.trim(),
       category,
       system,
@@ -347,28 +353,58 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="form-name-input"
-              className="block text-xs font-medium text-slate-300 mb-1.5"
-            >
-              Nome Comercial / Técnico da Peça *
-            </label>
-            <input
-              id="form-name-input"
-              type="text"
-              maxLength={200}
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (errors.name) setErrors((prev) => ({ ...prev, name: '' }));
-              }}
-              placeholder="Ex: Mangueira Hidráulica Alta Pressão SAE 100R2AT / 2SN"
-              className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none"
-            />
-            {errors.name && (
-              <p className="text-xs text-rose-400 mt-1">{errors.name}</p>
-            )}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="form-name-input"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Nome Comercial / Técnico da Peça *
+              </label>
+              <input
+                id="form-name-input"
+                type="text"
+                maxLength={200}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (errors.name) setErrors((prev) => ({ ...prev, name: '' }));
+                }}
+                placeholder="Ex: Mangueira Hidráulica Alta Pressão SAE 100R2AT / 2SN"
+                className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none"
+              />
+              {errors.name && (
+                <p className="text-xs text-rose-400 mt-1">{errors.name}</p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="form-brand-input"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Marca / Fabricante (Opcional)
+              </label>
+              <input
+                id="form-brand-input"
+                data-testid="form-brand-input"
+                type="text"
+                maxLength={80}
+                value={brand}
+                onChange={(e) => {
+                  setBrand(e.target.value);
+                  if (errors.brand) setErrors((prev) => ({ ...prev, brand: '' }));
+                }}
+                placeholder="Ex: Parker, Gates, Bosch, Sabó"
+                className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">
+                Preenche automaticamente o PDF do orçamento.
+              </p>
+              {errors.brand && (
+                <p className="text-xs text-rose-400 mt-1">{errors.brand}</p>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

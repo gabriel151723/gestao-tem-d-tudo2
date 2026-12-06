@@ -18,11 +18,18 @@ import {
   X,
   Database,
   Lock,
+  Building2,
+  Save,
 } from 'lucide-react';
 import {
   type UserSoundSettings,
   playNotificationPing,
 } from '../erp/erpLogic';
+import {
+  DEFAULT_COMPANY_PROFILE,
+  INVOICE_PAYMENT_TYPES,
+  type CompanyProfile,
+} from '../erp/serviceCatalog';
 import {
   BACKUP_RETENTION_DAYS,
   parseAndVerifyBackupJson,
@@ -92,6 +99,16 @@ export interface SettingsBackupsViewProps {
     uid: string,
     email: string
   ) => Promise<{ ok: boolean; message: string }>;
+  isUsingDefaultDeletePassword: boolean;
+  deletePasswordUpdatedAt?: string;
+  onSaveDeletePassword: (
+    newPassword: string,
+    confirmPassword: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  companyProfile?: CompanyProfile;
+  onSaveCompanyProfile?: (
+    profile: CompanyProfile
+  ) => Promise<{ ok: boolean; message: string }>;
 }
 
 export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
@@ -117,7 +134,45 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   onRegisterNewAdmin,
   onAuthorizeExistingByUid,
   onRevokeAdmin,
+  isUsingDefaultDeletePassword,
+  deletePasswordUpdatedAt,
+  onSaveDeletePassword,
+  companyProfile = DEFAULT_COMPANY_PROFILE,
+  onSaveCompanyProfile,
 }) => {
+  const [companyDraft, setCompanyDraft] = useState<CompanyProfile>(() => ({
+    ...DEFAULT_COMPANY_PROFILE,
+    ...companyProfile,
+  }));
+  const [isSavingCompany, setIsSavingCompany] = useState(false);
+  const [companyFeedback, setCompanyFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    setCompanyDraft({
+      ...DEFAULT_COMPANY_PROFILE,
+      ...companyProfile,
+    });
+  }, [companyProfile]);
+
+  const handleSaveCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveCompanyProfile) return;
+    setIsSavingCompany(true);
+    setCompanyFeedback(null);
+    try {
+      const res = await onSaveCompanyProfile(companyDraft);
+      setCompanyFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: res.message,
+      });
+    } finally {
+      setIsSavingCompany(false);
+    }
+  };
+
   const [testedSound, setTestedSound] = useState(false);
   const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
   const [isExportingJson, setIsExportingJson] = useState(false);
@@ -354,6 +409,256 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
       className="space-y-6 max-w-6xl mx-auto"
       data-testid="settings-backups-view"
     >
+      {/* Seção 0: Dados da Empresa para Cabeçalho do PDF & NF-e */}
+      {onSaveCompanyProfile && (
+        <section
+          aria-labelledby="settings-company-heading"
+          className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-800 pb-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-lg border bg-orange-500/15 border-orange-500/40 text-orange-400 flex items-center justify-center shrink-0">
+                <Building2 className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="space-y-1">
+                <h3
+                  id="settings-company-heading"
+                  className="text-base font-bold text-white"
+                >
+                  Dados da Empresa (Cabeçalho do Orçamento PDF &amp; NF-e)
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Essas informações aparecem automaticamente no cabeçalho e rodapé dos PDFs de orçamento gerados para os clientes.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {companyFeedback && (
+            <div
+              role={companyFeedback.type === 'error' ? 'alert' : 'status'}
+              className={`px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+                companyFeedback.type === 'success'
+                  ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-100'
+                  : 'bg-rose-950/60 border-rose-500/40 text-rose-100'
+              }`}
+            >
+              <span>{companyFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setCompanyFeedback(null)}
+                className="p-1 text-slate-300 hover:text-white cursor-pointer"
+                aria-label="Fechar aviso"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          <form onSubmit={handleSaveCompany} className="space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Razão Social / Nome da Empresa
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.companyName}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      companyName: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  CNPJ
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.cnpj}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({ ...prev, cnpj: e.target.value }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Inscrição Estadual
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.stateRegistration}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      stateRegistration: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Inscrição Municipal
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.municipalRegistration}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      municipalRegistration: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Endereço (Linha 1)
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.addressLine1}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      addressLine1: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Cidade / Estado / CEP (Linha 2)
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.addressLine2}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      addressLine2: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Telefones de Contato
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.phones}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      phones: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Vendedor Padrão no PDF
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.defaultSeller}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      defaultSeller: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Forma de Pagamento Padrão (Orçamentos e PDF)
+                </label>
+                <select
+                  value={companyDraft.defaultInvoicePaymentType}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      defaultInvoicePaymentType: e.target.value,
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white focus:outline-none focus:border-orange-500"
+                >
+                  <option value="">— Nenhum padrão fixo —</option>
+                  {INVOICE_PAYMENT_TYPES.map((pt) => (
+                    <option key={pt} value={pt}>
+                      {pt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Descrição / Gerenciadora Padrão (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={companyDraft.defaultInvoiceDescription}
+                  onChange={(e) =>
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      defaultInvoiceDescription: e.target.value,
+                    }))
+                  }
+                  placeholder="Ex.: PRIME GERENCIADORA"
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                Mensagem de Rodapé do PDF
+              </label>
+              <input
+                type="text"
+                value={companyDraft.footerMessage}
+                onChange={(e) =>
+                  setCompanyDraft((prev) => ({
+                    ...prev,
+                    footerMessage: e.target.value,
+                  }))
+                }
+                className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white focus:outline-none focus:border-orange-500"
+              />
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="submit"
+                disabled={isSavingCompany}
+                data-testid="save-company-profile-btn"
+                className="min-h-[38px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                {isSavingCompany ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>Salvar Dados da Empresa</span>
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
       {/* Seção 1: Preferências de Notificação Sonora */}
       <section
         aria-labelledby="settings-sound-heading"
@@ -481,6 +786,9 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
         onRegisterNewAdmin={onRegisterNewAdmin}
         onAuthorizeExistingByUid={onAuthorizeExistingByUid}
         onRevokeAdmin={onRevokeAdmin}
+        isUsingDefaultDeletePassword={isUsingDefaultDeletePassword}
+        deletePasswordUpdatedAt={deletePasswordUpdatedAt}
+        onSaveDeletePassword={onSaveDeletePassword}
       />
 
       {/* Seção 3: Backups Corporativos Independentes do Dispositivo (Firestore + JSON v2) */}

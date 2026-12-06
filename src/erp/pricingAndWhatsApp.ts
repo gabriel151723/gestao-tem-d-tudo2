@@ -239,6 +239,9 @@ export interface PricedQuoteLineInput {
   unitPrice: number;
   unitCost?: number;
   madeToOrder?: boolean;
+  itemType?: 'part' | 'service';
+  brand?: string;
+  serviceId?: string;
   catalogProductId?: string;
   catalogSku?: string;
 }
@@ -261,6 +264,9 @@ export interface ComputedQuoteLineFinancials {
   lineMarginBeforeDiscountPercent: number;
   isLineBelowCost: boolean;
   madeToOrder: boolean;
+  itemType: 'part' | 'service';
+  brand?: string;
+  serviceId?: string;
 }
 
 export interface ProposalFinancialSummary {
@@ -271,6 +277,12 @@ export interface ProposalFinancialSummary {
   totalUnits: number;
   itemsSubtotalCents: number;
   itemsSubtotal: number;
+  partsSubtotalCents: number;
+  partsSubtotal: number;
+  servicesSubtotalCents: number;
+  servicesSubtotal: number;
+  partsLineCount: number;
+  servicesLineCount: number;
   discountPercent: number;
   discountAmountCents: number;
   discountAmount: number;
@@ -316,6 +328,10 @@ export function calculateProposalFinancials(
   const seenLineIds = new Set<string>();
   let totalUnits = 0;
   let itemsSubtotalCents = 0;
+  let partsSubtotalCents = 0;
+  let servicesSubtotalCents = 0;
+  let partsLineCount = 0;
+  let servicesLineCount = 0;
   let internalCostTotalCents = 0;
   let madeToOrderCount = 0;
   let physicalStockLineCount = 0;
@@ -375,11 +391,21 @@ export function calculateProposalFinancials(
     if (lineCostCents > 0) hasAnyCostInformed = true;
     if (isLineBelowCost) hasAnyLineBelowCost = true;
 
-    const madeToOrder = Boolean(rawItem?.madeToOrder);
+    const itemType: 'part' | 'service' =
+      rawItem?.itemType === 'service' ? 'service' : 'part';
+    const madeToOrder = itemType === 'service' ? true : Boolean(rawItem?.madeToOrder);
     if (madeToOrder) {
       madeToOrderCount += 1;
     } else {
       physicalStockLineCount += 1;
+    }
+
+    if (itemType === 'service') {
+      servicesSubtotalCents += lineSubtotalCents;
+      servicesLineCount += 1;
+    } else {
+      partsSubtotalCents += lineSubtotalCents;
+      partsLineCount += 1;
     }
 
     totalUnits += safeQty;
@@ -404,6 +430,13 @@ export function calculateProposalFinancials(
       lineMarginBeforeDiscountPercent,
       isLineBelowCost,
       madeToOrder,
+      itemType,
+      ...(typeof rawItem?.brand === 'string' && rawItem.brand.trim()
+        ? { brand: rawItem.brand.trim().slice(0, 60) }
+        : {}),
+      ...(typeof rawItem?.serviceId === 'string' && rawItem.serviceId.trim()
+        ? { serviceId: rawItem.serviceId.trim().slice(0, 128) }
+        : {}),
     });
   }
 
@@ -453,6 +486,12 @@ export function calculateProposalFinancials(
     totalUnits,
     itemsSubtotalCents,
     itemsSubtotal: fromCents(itemsSubtotalCents),
+    partsSubtotalCents,
+    partsSubtotal: fromCents(partsSubtotalCents),
+    servicesSubtotalCents,
+    servicesSubtotal: fromCents(servicesSubtotalCents),
+    partsLineCount,
+    servicesLineCount,
     discountPercent: safeDiscountPercent,
     discountAmountCents,
     discountAmount: fromCents(discountAmountCents),

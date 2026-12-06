@@ -9,6 +9,8 @@ import {
   linkWithCredential,
   onAuthStateChanged,
   onIdTokenChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -181,6 +183,30 @@ export async function linkOrUpdateOwnPassword(
   const credential = EmailAuthProvider.credential(email, newPassword);
   await linkWithCredential(user, credential);
   return 'linked';
+}
+
+export async function reauthenticateCurrentUserWithPassword(
+  user: User,
+  currentPassword: string
+): Promise<void> {
+  const email = (user.email || '').trim();
+  if (!email) {
+    throw new Error('A conta atual não possui um e-mail associado.');
+  }
+  const credential = EmailAuthProvider.credential(email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+}
+
+export async function reauthenticateCurrentUserWithGoogle(
+  user: User
+): Promise<void> {
+  const expectedEmail = (user.email || '').trim().toLowerCase();
+  const reauthProvider = new GoogleAuthProvider();
+  reauthProvider.setCustomParameters({
+    prompt: 'select_account',
+    ...(expectedEmail ? { login_hint: expectedEmail } : {}),
+  });
+  await reauthenticateWithPopup(user, reauthProvider);
 }
 
 export async function provisionSecondaryAdminAuthUser(params: {

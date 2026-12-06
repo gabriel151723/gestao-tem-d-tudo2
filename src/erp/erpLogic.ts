@@ -29,6 +29,8 @@ import {
   toCents,
   validateBrazilianWhatsAppPhone,
 } from './pricingAndWhatsApp';
+import { smartSearchProducts } from './smartSearch';
+import { formatPaymentDetailsSummary } from './serviceCatalog';
 
 export {
   ACTIVE_CANONICAL_STATUSES,
@@ -125,6 +127,7 @@ export interface FirestoreProductPayload {
   madeToOrder?: boolean;
   costPrice?: number;
   referencePrice?: number;
+  brand?: string;
 }
 
 export interface Product extends FirestoreProductPayload {
@@ -140,10 +143,14 @@ export interface OrderItem {
   lineId?: string;
   sku: string;
   name: string;
+  description?: string;
   quantity: number;
   unitPrice?: number;
   unitCost?: number;
   madeToOrder?: boolean;
+  itemType?: 'part' | 'service';
+  brand?: string;
+  serviceId?: string;
   catalogProductId?: string;
   catalogSku?: string;
 }
@@ -155,8 +162,18 @@ export interface Order {
   createdAt: string;
   customerName: string;
   customerPhone: string;
+  customerDocument?: string;
+  customerContact?: string;
+  customerAddress?: string;
+  customerNeighborhood?: string;
+  customerZipCode?: string;
   cityState: string;
   vehicleInfo: string;
+  vehicleModel?: string;
+  vehicleEngine?: string;
+  vehicleYear?: string;
+  licensePlate?: string;
+  chassis?: string;
   itemsCount: number;
   items: OrderItem[];
   status: OrderStatus;
@@ -176,6 +193,20 @@ export interface Order {
   grossProfit?: number;
   effectiveMarginPercent?: number;
   isBelowCost?: boolean;
+  partsSubtotal?: number;
+  servicesSubtotal?: number;
+  sellerName?: string;
+  validityDate?: string;
+  invoicePaymentType?: string;
+  paymentInstallments?: number;
+  paymentCardBrand?: string;
+  invoiceDescription?: string;
+  nfeNumber?: string;
+  nfeStatus?: 'nao_emitida' | 'solicitada' | 'emitida';
+  operationNatureId?: string;
+  operationNatureDescription?: string;
+  operationCfop?: string;
+  operationNatureType?: 'peca' | 'servico' | 'ambos';
   sentConfirmedAt?: string;
   sentConfirmedBy?: string;
   sentConfirmedChannel?: 'whatsapp_manual_confirmed' | 'manual_confirmed';
@@ -216,17 +247,31 @@ export function canonicalQuoteToOrder(record: CanonicalQuoteRecord): Order {
     updatedAtMs: record.updatedAtMs,
     customerName: record.customer.name,
     customerPhone: record.customer.phone,
+    ...(record.customer.document ? { customerDocument: record.customer.document } : {}),
+    ...(record.customer.contactName ? { customerContact: record.customer.contactName } : {}),
+    ...(record.customer.address ? { customerAddress: record.customer.address } : {}),
+    ...(record.customer.neighborhood ? { customerNeighborhood: record.customer.neighborhood } : {}),
+    ...(record.customer.zipCode ? { customerZipCode: record.customer.zipCode } : {}),
     cityState: record.customer.cityState,
     vehicleInfo: record.vehicle.summary,
+    ...(record.vehicle.model ? { vehicleModel: record.vehicle.model } : {}),
+    ...(record.vehicle.engine ? { vehicleEngine: record.vehicle.engine } : {}),
+    ...(record.vehicle.year ? { vehicleYear: record.vehicle.year } : {}),
+    ...(record.vehicle.licensePlate ? { licensePlate: record.vehicle.licensePlate } : {}),
+    ...(record.vehicle.chassis ? { chassis: record.vehicle.chassis } : {}),
     itemsCount: record.itemsCount,
     items: record.items.map((it, idx) => ({
       lineId: ensureQuoteLineId(it.lineId, idx),
       sku: it.sku,
       name: it.name,
+      ...(it.description ? { description: it.description } : {}),
       quantity: it.quantity,
       unitPrice: it.unitPrice,
       ...(typeof it.unitCost === 'number' && it.unitCost > 0 ? { unitCost: it.unitCost } : {}),
       ...(typeof it.madeToOrder === 'boolean' ? { madeToOrder: it.madeToOrder } : {}),
+      ...(it.itemType === 'service' ? { itemType: 'service' as const } : {}),
+      ...(it.brand ? { brand: it.brand } : {}),
+      ...(it.serviceId ? { serviceId: it.serviceId } : {}),
       ...(it.catalogProductId ? { catalogProductId: it.catalogProductId } : {}),
       ...(it.catalogSku ? { catalogSku: it.catalogSku } : {}),
     })),
@@ -254,6 +299,41 @@ export function canonicalQuoteToOrder(record: CanonicalQuoteRecord): Order {
       : {}),
     ...(typeof record.proposal.isBelowCost === 'boolean'
       ? { isBelowCost: record.proposal.isBelowCost }
+      : {}),
+    ...(typeof record.proposal.partsSubtotal === 'number'
+      ? { partsSubtotal: record.proposal.partsSubtotal }
+      : {}),
+    ...(typeof record.proposal.servicesSubtotal === 'number'
+      ? { servicesSubtotal: record.proposal.servicesSubtotal }
+      : {}),
+    ...(record.proposal.sellerName ? { sellerName: record.proposal.sellerName } : {}),
+    ...(record.proposal.validityDate ? { validityDate: record.proposal.validityDate } : {}),
+    ...(record.proposal.invoicePaymentType
+      ? { invoicePaymentType: record.proposal.invoicePaymentType }
+      : {}),
+    ...(typeof record.proposal.paymentInstallments === 'number' &&
+    record.proposal.paymentInstallments >= 1
+      ? { paymentInstallments: record.proposal.paymentInstallments }
+      : {}),
+    ...(record.proposal.paymentCardBrand
+      ? { paymentCardBrand: record.proposal.paymentCardBrand }
+      : {}),
+    ...(record.proposal.invoiceDescription
+      ? { invoiceDescription: record.proposal.invoiceDescription }
+      : {}),
+    ...(record.proposal.nfeNumber ? { nfeNumber: record.proposal.nfeNumber } : {}),
+    ...(record.proposal.nfeStatus ? { nfeStatus: record.proposal.nfeStatus } : {}),
+    ...(record.proposal.operationNatureId
+      ? { operationNatureId: record.proposal.operationNatureId }
+      : {}),
+    ...(record.proposal.operationNatureDescription
+      ? { operationNatureDescription: record.proposal.operationNatureDescription }
+      : {}),
+    ...(record.proposal.operationCfop
+      ? { operationCfop: record.proposal.operationCfop }
+      : {}),
+    ...(record.proposal.operationNatureType
+      ? { operationNatureType: record.proposal.operationNatureType }
       : {}),
     ...(record.proposal.sentConfirmedAt
       ? { sentConfirmedAt: record.proposal.sentConfirmedAt }
@@ -572,6 +652,9 @@ export function toFirestoreProductPayload(
   ) {
     payload.costPrice = fromCents(toCents(Math.min(10000000, input.costPrice)));
   }
+  if (typeof input.brand === 'string' && input.brand.trim().length > 0) {
+    payload.brand = input.brand.trim().slice(0, 80);
+  }
 
   return payload;
 }
@@ -650,6 +733,11 @@ export function normalizeFirestoreProduct(
       ? fromCents(toCents(rawCostPrice))
       : undefined;
 
+  const brand =
+    typeof raw.brand === 'string' && raw.brand.trim()
+      ? raw.brand.trim().slice(0, 80)
+      : undefined;
+
   return {
     id,
     sku,
@@ -662,6 +750,7 @@ export function normalizeFirestoreProduct(
     demo: Boolean(raw.demo ?? false),
     ...(raw.madeToOrder === true ? { madeToOrder: true } : {}),
     ...(typeof costPrice === 'number' ? { costPrice } : {}),
+    ...(brand ? { brand } : {}),
     stockStatus:
       raw.madeToOrder === true
         ? 'Sob Encomenda'
@@ -711,8 +800,16 @@ export function normalizeFirestoreOrder(
     parsedItems = raw.items.map((it: Record<string, unknown>, idx: number) => ({
       sku: String(it?.sku || it?.id || `ITEM-${idx + 1}`),
       name: String(it?.name || it?.title || 'Peça solicitada na Landing Page'),
+      ...(typeof it?.description === 'string' && it.description.trim()
+        ? { description: it.description.trim().slice(0, 500) }
+        : typeof it?.descricao === 'string' && it.descricao.trim()
+          ? { description: it.descricao.trim().slice(0, 500) }
+          : {}),
       quantity: Math.max(1, Number(it?.quantity ?? it?.qty ?? 1) || 1),
       unitPrice: Number(it?.unitPrice ?? it?.price ?? 0) || 0,
+      ...(it?.itemType === 'service' ? { itemType: 'service' as const, madeToOrder: true } : {}),
+      ...(typeof it?.brand === 'string' && it.brand ? { brand: it.brand } : {}),
+      ...(typeof it?.serviceId === 'string' && it.serviceId ? { serviceId: it.serviceId } : {}),
       ...(typeof it?.catalogProductId === 'string' && it.catalogProductId
         ? { catalogProductId: it.catalogProductId }
         : {}),
@@ -1124,6 +1221,7 @@ export const INITIAL_ORDERS: Order[] = [
 export function validateProductInput(input: {
   sku?: string;
   name?: string;
+  brand?: string;
   oem?: string;
   category?: string;
   system?: string;
@@ -1138,6 +1236,7 @@ export function validateProductInput(input: {
 
   const sku = (input.sku ?? '').trim();
   const name = (input.name ?? '').trim();
+  const brand = (input.brand ?? '').trim();
   const oem = (input.oem ?? '').trim();
   const category = (input.category ?? '').trim();
   const system = (input.system ?? '').trim();
@@ -1163,6 +1262,10 @@ export function validateProductInput(input: {
     errors.name = 'O nome da peça deve conter pelo menos 3 caracteres.';
   } else if (name.length > 200) {
     errors.name = 'O nome da peça deve ter no máximo 200 caracteres.';
+  }
+
+  if (brand.length > 80) {
+    errors.brand = 'A marca deve ter no máximo 80 caracteres.';
   }
 
   if (!oem) {
@@ -1236,7 +1339,7 @@ export function filterProducts(
   products: Product[],
   filters: ProductFilterOptions
 ): Product[] {
-  const query = (filters.search ?? '').trim().toLowerCase();
+  const rawSearch = (filters.search ?? '').trim();
   const category = filters.category ?? 'ALL';
   const system = filters.system ?? 'ALL';
   const stockStatus = filters.stockStatus ?? 'ALL';
@@ -1247,7 +1350,11 @@ export function filterProducts(
   const chassisQuery = (filters.chassisSearch ?? '').trim().toLowerCase();
   const chassisQueryRaw = chassisQuery.replace(/[^a-z0-9]/g, '');
 
-  return products.filter((item) => {
+  const searchCandidates = rawSearch
+    ? smartSearchProducts(products, rawSearch).map((match) => match.product)
+    : products;
+
+  return searchCandidates.filter((item) => {
     const derivedStatus =
       item.stockStatus || getStockStatusFromQuantity(item.stock);
 
@@ -1257,22 +1364,6 @@ export function filterProducts(
     const plateRaw = plateText.replace(/[^a-z0-9]/g, '');
     const chassisText = (item.chassis || '').toLowerCase();
     const chassisRaw = chassisText.replace(/[^a-z0-9]/g, '');
-    const queryRaw = query.replace(/[^a-z0-9]/g, '');
-
-    const matchesSearch =
-      !query ||
-      item.sku.toLowerCase().includes(query) ||
-      item.id.toLowerCase().includes(query) ||
-      item.oem.toLowerCase().includes(query) ||
-      item.name.toLowerCase().includes(query) ||
-      item.application.toLowerCase().includes(query) ||
-      item.system.toLowerCase().includes(query) ||
-      modelText.includes(query) ||
-      yearText.includes(query) ||
-      plateText.includes(query) ||
-      (queryRaw.length >= 3 && plateRaw.includes(queryRaw)) ||
-      chassisText.includes(query) ||
-      (queryRaw.length >= 3 && chassisRaw.includes(queryRaw));
 
     const matchesPlate =
       !plateQuery ||
@@ -1314,7 +1405,6 @@ export function filterProducts(
       yearText.includes(yearFilter.toLowerCase());
 
     return (
-      matchesSearch &&
       matchesPlate &&
       matchesChassis &&
       matchesCategory &&
@@ -1823,6 +1913,9 @@ export function generateWhatsAppQuoteMessage(
     discountPercent?: number;
     freightCost?: number;
     paymentTerms?: string;
+    invoicePaymentType?: string;
+    paymentInstallments?: number;
+    paymentCardBrand?: string;
     deliveryLeadTime?: string;
     sellerNote?: string;
   }
@@ -1830,10 +1923,16 @@ export function generateWhatsAppQuoteMessage(
   const safeUnitPrices = unitPrices || {};
   const discountPct = options?.discountPercent ?? order.discountPercent ?? 0;
   const freight = options?.freightCost ?? order.freightCost ?? 0;
-  const paymentTerms =
-    options?.paymentTerms ||
-    order.paymentTerms ||
-    'PIX à vista ou Faturamento mediante cadastro';
+  const rawPaymentTerms =
+    options?.paymentTerms ??
+    order.paymentTerms ??
+    'PIX À VISTA';
+  const rawInvoicePaymentType =
+    options?.invoicePaymentType ?? order.invoicePaymentType;
+  const rawPaymentInstallments =
+    options?.paymentInstallments ?? order.paymentInstallments;
+  const rawPaymentCardBrand =
+    options?.paymentCardBrand ?? order.paymentCardBrand;
   const deliveryLeadTime =
     options?.deliveryLeadTime ||
     order.deliveryLeadTime ||
@@ -1851,6 +1950,10 @@ export function generateWhatsAppQuoteMessage(
     freight
   );
 
+  const hasServices = effectiveItems.some((it) => it.itemType === 'service');
+  let partsSubtotalCents = 0;
+  let servicesSubtotalCents = 0;
+
   const itemLines = effectiveItems.map((item, idx) => {
     const lineId = ensureQuoteLineId(item.lineId, idx);
     const rawUnit =
@@ -1861,7 +1964,13 @@ export function generateWhatsAppQuoteMessage(
       0;
     const safeUnit = Number.isFinite(Number(rawUnit)) && Number(rawUnit) >= 0 ? Number(rawUnit) : 0;
     const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    const lineTotal = fromCents(toCents(safeUnit) * qty);
+    const lineTotalCents = toCents(safeUnit) * qty;
+    const lineTotal = fromCents(lineTotalCents);
+    if (item.itemType === 'service') {
+      servicesSubtotalCents += lineTotalCents;
+    } else {
+      partsSubtotalCents += lineTotalCents;
+    }
     const cleanName = item.name.replace(/^\d+[\.\)\-]\s*/, '').trim();
     const isGenericSku =
       /^PE[CÇ]A-\d+$/i.test(item.sku) ||
@@ -1872,11 +1981,13 @@ export function generateWhatsAppQuoteMessage(
 
     const displaySku = item.catalogSku || (!isGenericSku ? item.sku : '');
     const skuLabel = displaySku ? `[${displaySku}] ` : '';
-    const mtoTag = item.madeToOrder ? ' (Sob Encomenda)' : '';
+    const typeTag = item.itemType === 'service' ? '[SERVIÇO] ' : '';
+    const mtoTag =
+      item.itemType !== 'service' && item.madeToOrder ? ' (Sob Encomenda)' : '';
     if (qty > 1 && !/\(\s*Qtd:/i.test(cleanName)) {
-      return `• ${idx + 1}. ${skuLabel}${cleanName}${mtoTag} (${qty} un.): *${formatCurrencyBRL(lineTotal)}*`;
+      return `• ${idx + 1}. ${typeTag}${skuLabel}${cleanName}${mtoTag} (${qty} un.): *${formatCurrencyBRL(lineTotal)}*`;
     }
-    return `• ${idx + 1}. ${skuLabel}${cleanName}${mtoTag}: *${formatCurrencyBRL(lineTotal)}*`;
+    return `• ${idx + 1}. ${typeTag}${skuLabel}${cleanName}${mtoTag}: *${formatCurrencyBRL(lineTotal)}*`;
   });
 
   const lines = [
@@ -1884,10 +1995,15 @@ export function generateWhatsAppQuoteMessage(
     `Aqui é da *TEM DE TUDO AUTO PEÇAS E SERVIÇOS LTDA.*`,
     `Segue a proposta referente ao seu orçamento (*${order.protocol}*) para o veículo *${order.vehicleInfo}*:`,
     ``,
-    `*PEÇAS E VALORES:*`,
+    hasServices ? `*PEÇAS, SERVIÇOS E VALORES:*` : `*PEÇAS E VALORES:*`,
     ...itemLines,
     ``,
-    `*Subtotal das Peças:* ${formatCurrencyBRL(totals.itemsSubtotal)}`,
+    ...(hasServices
+      ? [
+          `*Total de Peças:* ${formatCurrencyBRL(fromCents(partsSubtotalCents))}`,
+          `*Valor Serviços:* ${formatCurrencyBRL(fromCents(servicesSubtotalCents))}`,
+        ]
+      : [`*Subtotal das Peças:* ${formatCurrencyBRL(totals.itemsSubtotal)}`]),
   ];
 
   if (totals.discountAmount > 0) {
@@ -1904,11 +2020,19 @@ export function generateWhatsAppQuoteMessage(
     }`
   );
 
+  const formattedPaymentSummary = formatPaymentDetailsSummary({
+    paymentTerms: rawPaymentTerms,
+    invoicePaymentType: rawInvoicePaymentType,
+    paymentInstallments: rawPaymentInstallments,
+    paymentCardBrand: rawPaymentCardBrand,
+    finalTotal: totals.finalTotal,
+  });
+
   lines.push(
     `*VALOR FINAL DO ORÇAMENTO (COM FRETE):* *${formatCurrencyBRL(totals.finalTotal)}*`
   );
   lines.push(``);
-  lines.push(`*Condição de Pagamento:* ${paymentTerms}`);
+  lines.push(`*Condição de Pagamento:* ${formattedPaymentSummary}`);
   lines.push(`*Prazo de Entrega:* ${deliveryLeadTime}`);
   if (options?.sellerNote?.trim()) {
     lines.push(`*Observações:* ${options.sellerNote.trim()}`);
@@ -1932,6 +2056,9 @@ export function buildDirectOrderWhatsAppCtaLink(
     discountPercent?: number;
     freightCost?: number;
     paymentTerms?: string;
+    invoicePaymentType?: string;
+    paymentInstallments?: number;
+    paymentCardBrand?: string;
     deliveryLeadTime?: string;
     sellerNote?: string;
   }
@@ -2673,6 +2800,9 @@ export function normalizeSolicitacaoOrcamento(
         name,
         quantity,
         unitPrice,
+        ...(itemObj.itemType === 'service' ? { itemType: 'service' as const, madeToOrder: true } : {}),
+        ...(typeof itemObj.brand === 'string' && itemObj.brand ? { brand: itemObj.brand } : {}),
+        ...(typeof itemObj.serviceId === 'string' && itemObj.serviceId ? { serviceId: itemObj.serviceId } : {}),
         ...(typeof itemObj.catalogProductId === 'string' && itemObj.catalogProductId
           ? { catalogProductId: itemObj.catalogProductId }
           : {}),
@@ -2756,6 +2886,9 @@ export function toFirestoreSolicitacaoPayload(
           name: String(it.name || 'Peça solicitada').trim().slice(0, 200),
           quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
           unitPrice: Math.max(0, Number(Number(it.unitPrice ?? 0).toFixed(2)) || 0),
+          ...(it.itemType === 'service' ? { itemType: 'service', madeToOrder: true } : {}),
+          ...(it.brand ? { brand: String(it.brand).trim().slice(0, 60) } : {}),
+          ...(it.serviceId ? { serviceId: String(it.serviceId).trim().slice(0, 128) } : {}),
           ...(it.catalogProductId
             ? { catalogProductId: String(it.catalogProductId).slice(0, 128) }
             : {}),
@@ -2823,6 +2956,9 @@ export function toFirestoreOrderPayload(order: Order): Record<string, unknown> {
       name: String(it.name || 'Peça solicitada').trim().slice(0, 200),
       quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
       unitPrice: Math.max(0, Number(Number(it.unitPrice ?? 0).toFixed(2)) || 0),
+      ...(it.itemType === 'service' ? { itemType: 'service', madeToOrder: true } : {}),
+      ...(it.brand ? { brand: String(it.brand).trim().slice(0, 60) } : {}),
+      ...(it.serviceId ? { serviceId: String(it.serviceId).trim().slice(0, 128) } : {}),
       ...(it.catalogProductId
         ? { catalogProductId: String(it.catalogProductId).slice(0, 128) }
         : {}),
@@ -4155,7 +4291,7 @@ export function deductCatalogStockForOrder(
   const qtyByProductKey = new Map<string, number>();
 
   for (const item of items) {
-    if (item.madeToOrder) continue;
+    if (item.madeToOrder || item.itemType === 'service') continue;
     const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
     const candidateKeys = [
       item.catalogProductId,

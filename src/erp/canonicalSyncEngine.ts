@@ -29,9 +29,12 @@ import {
   buildRollbackDocumentPayload,
   computeCanonicalProposalTotals,
   deriveCatalogLinks,
+  formatSequentialQuoteId,
+  formatSequentialQuoteProtocol,
   generateCanonicalProtocol,
   generateCanonicalQuoteId,
   generateMutationId,
+  getHighestSequentialQuoteNumber,
   normalizeCanonicalDocId,
   normalizePhone55,
   normalizeRawToCanonicalQuote,
@@ -109,6 +112,46 @@ export function createFirestoreCanonicalAdapter(
         return updater(ctx);
       });
     },
+  };
+}
+
+/**
+ * Aloca atomicamente o próximo código sequencial curto de cotação (`#COT-0001`, `#COT-0002`...)
+ * usando transação Firestore no documento `/erp_metadata/quote_counter`, evitando colisões
+ * mesmo com múltiplos operadores simultâneos e sem depender da data.
+ */
+export async function allocateNextSequentialQuoteCode(
+  db: Firestore,
+  knownQuotes: ReadonlyArray<{
+    id?: string;
+    canonicalId?: string;
+    protocol?: string;
+    protocolo?: string;
+  }> = []
+): Promise<{
+  sequenceNumber: number;
+  canonicalId: string;
+  protocol: string;
+}> {
+  const highestKnown = getHighestSequentialQuoteNumber(knownQuotes, 0);
+  const counterRef = doc(db, 'erp_metadata', 'quote_counter');
+  const nextNumber = await runTransaction(db, async (tx) => {
+    const snap = await tx.get(counterRef);
+    const remoteLast = snap.exists()
+      ? Math.max(0, Math.floor(Number((snap.data() as { lastCode?: unknown })?.lastCode ?? 0) || 0))
+      : 0;
+    const allocated = Math.max(remoteLast, highestKnown) + 1;
+    tx.set(counterRef, {
+      lastCode: allocated,
+      updatedAt: new Date().toISOString().slice(0, 80),
+    });
+    return allocated;
+  });
+
+  return {
+    sequenceNumber: nextNumber,
+    canonicalId: formatSequentialQuoteId(nextNumber),
+    protocol: formatSequentialQuoteProtocol(nextNumber),
   };
 }
 
@@ -387,9 +430,16 @@ export interface CreateCanonicalQuoteInput {
   customerName: string;
   customerPhone: string;
   customerEmail?: string;
+  customerDocument?: string;
+  customerContact?: string;
+  customerAddress?: string;
+  customerNeighborhood?: string;
+  customerZipCode?: string;
   cityState?: string;
+  sellerName?: string;
   vehicleSummary: string;
   vehicleModel?: string;
+  vehicleEngine?: string;
   vehicleYear?: string;
   licensePlate?: string;
   chassis?: string;
@@ -436,14 +486,28 @@ export async function executeCanonicalCreateQuote(
           lineId: ensureQuoteLineId(it.lineId, idx),
           sku: String(it.sku || `PECA-${idx + 1}`).slice(0, 64),
           name: String(it.name || 'Peça solicitada').slice(0, 200),
+          ...(it.description && String(it.description).trim()
+            ? { description: String(it.description).trim().slice(0, 500) }
+            : {}),
           quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
           unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
           ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost) && it.unitCost > 0
             ? { unitCost: Number(it.unitCost.toFixed(2)) }
             : {}),
-          ...(typeof it.madeToOrder === 'boolean' ? { madeToOrder: it.madeToOrder } : {}),
-          ...(it.catalogProductId ? { catalogProductId: it.catalogProductId } : {}),
-          ...(it.catalogSku ? { catalogSku: it.catalogSku } : {}),
+          ...(it.itemType === 'service'
+            ? { madeToOrder: true, itemType: 'service' as const }
+            : typeof it.madeToOrder === 'boolean'
+              ? { madeToOrder: it.madeToOrder }
+              : {}),
+          ...(it.itemType === 'part' ? { itemType: 'part' as const } : {}),
+          ...(it.brand ? { brand: String(it.brand).trim().slice(0, 60) } : {}),
+          ...(it.serviceId ? { serviceId: String(it.serviceId).trim().slice(0, 128) } : {}),
+          ...(it.itemType !== 'service' && it.catalogProductId
+            ? { catalogProductId: it.catalogProductId }
+            : {}),
+          ...(it.itemType !== 'service' && it.catalogSku
+            ? { catalogSku: it.catalogSku }
+            : {}),
         }))
       : input.rawPartsText
           .split(/\s*\|\s*|\r?\n|\s*;\s*/)
@@ -502,19 +566,57 @@ export async function executeCanonicalCreateQuote(
       name: input.customerName.trim().slice(0, 160),
       phone: input.customerPhone.trim().slice(0, 40),
       phoneNormalized55: normalizePhone55(input.customerPhone),
-      ...(input.customerEmail
+      ...(input.customerEmail?.trim()
         ? { email: input.customerEmail.trim().slice(0, 200) }
+        : {}),
+      ...(input.customerDocument?.trim()
+        ? { document: input.customerDocument.trim().slice(0, 40) }
+        : {}),
+      ...(input.customerContact?.trim()
+        ? { contactName: input.customerContact.trim().slice(0, 120) }
+        : {}),
+      ...(input.customerAddress?.trim()
+        ? { address: input.customerAddress.trim().slice(0, 200) }
+        : {}),
+      ...(input.customerNeighborhood?.trim()
+        ? { neighborhood: input.customerNeighborhood.trim().slice(0, 100) }
+        : {}),
+      ...(input.customerZipCode?.trim()
+        ? { zipCode: input.customerZipCode.trim().slice(0, 20) }
         : {}),
       cityState: (
         input.cityState?.trim() || 'Atendimento Direto / Loja'
       ).slice(0, 120),
     },
     vehicle: {
-      summary: input.vehicleSummary.trim().slice(0, 500),
-      ...(input.vehicleModel ? { model: input.vehicleModel.trim().slice(0, 160) } : {}),
-      ...(input.vehicleYear ? { year: input.vehicleYear.trim().slice(0, 40) } : {}),
-      ...(input.licensePlate ? { licensePlate: input.licensePlate.trim().slice(0, 40) } : {}),
-      ...(input.chassis ? { chassis: input.chassis.trim().slice(0, 80) } : {}),
+      summary: (
+        input.vehicleSummary.trim() ||
+        [
+          input.vehicleModel?.trim(),
+          input.vehicleEngine?.trim() ? `Motor ${input.vehicleEngine.trim()}` : '',
+          input.vehicleYear?.trim() ? `Ano ${input.vehicleYear.trim()}` : '',
+          input.licensePlate?.trim() ? `Placa ${input.licensePlate.trim().toUpperCase()}` : '',
+          input.chassis?.trim() ? `Chassi ${input.chassis.trim().toUpperCase()}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') ||
+        'Veículo/Máquina sob consulta'
+      ).slice(0, 500),
+      ...(input.vehicleModel?.trim()
+        ? { model: input.vehicleModel.trim().slice(0, 160) }
+        : {}),
+      ...(input.vehicleEngine?.trim()
+        ? { engine: input.vehicleEngine.trim().slice(0, 80) }
+        : {}),
+      ...(input.vehicleYear?.trim()
+        ? { year: input.vehicleYear.trim().slice(0, 40) }
+        : {}),
+      ...(input.licensePlate?.trim()
+        ? { licensePlate: input.licensePlate.trim().toUpperCase().slice(0, 40) }
+        : {}),
+      ...(input.chassis?.trim()
+        ? { chassis: input.chassis.trim().toUpperCase().slice(0, 80) }
+        : {}),
     },
     items: safeItems,
     itemsCount,
@@ -523,6 +625,9 @@ export async function executeCanonicalCreateQuote(
     legacyStatus: 'pendente',
     proposal: {
       ...totals,
+      ...(input.sellerName?.trim()
+        ? { sellerName: input.sellerName.trim().slice(0, 80) }
+        : {}),
       ...(input.notes?.trim() ? { notes: input.notes.trim().slice(0, 1000) } : {}),
     },
     stockDeducted: false,
@@ -1250,6 +1355,36 @@ export interface CanonicalProposalSaveParams {
   paymentTerms: string;
   deliveryLeadTime: string;
   notes?: string;
+  customerDetails?: {
+    document?: string;
+    contactName?: string;
+    address?: string;
+    neighborhood?: string;
+    zipCode?: string;
+    cityState?: string;
+  };
+  vehicleDetails?: {
+    summary?: string;
+    model?: string;
+    engine?: string;
+    year?: string;
+    licensePlate?: string;
+    chassis?: string;
+  };
+  invoiceDetails?: {
+    sellerName?: string;
+    validityDate?: string;
+    invoicePaymentType?: string;
+    paymentInstallments?: number;
+    paymentCardBrand?: string;
+    invoiceDescription?: string;
+    nfeNumber?: string;
+    nfeStatus?: 'nao_emitida' | 'solicitada' | 'emitida';
+    operationNatureId?: string;
+    operationNatureDescription?: string;
+    operationCfop?: string;
+    operationNatureType?: 'peca' | 'servico' | 'ambos';
+  };
   actor: TransitionActorContext;
   mutationId?: string;
 }
@@ -1262,17 +1397,31 @@ export async function executeCanonicalProposalSave(
   const mutationId = params.mutationId || generateMutationId('proposal');
 
   // Validação estrita em centavos inteiros ANTES de abrir transação
-  const normalizedInputs = (params.items || []).map((it, idx) => ({
-    lineId: ensureQuoteLineId(it.lineId, idx),
-    sku: String(it.sku || `PECA-${idx + 1}`).trim().slice(0, 64),
-    name: String(it.name || `Peça #${idx + 1}`).trim().slice(0, 200),
-    quantity: it.quantity,
-    unitPrice: it.unitPrice,
-    unitCost: it.unitCost ?? 0,
-    madeToOrder: Boolean(it.madeToOrder),
-    catalogProductId: it.catalogProductId,
-    catalogSku: it.catalogSku,
-  }));
+  const normalizedInputs = (params.items || []).map((it, idx) => {
+    const isService = it.itemType === 'service';
+    return {
+      lineId: ensureQuoteLineId(it.lineId, idx),
+      sku: String(it.sku || (isService ? `SRV-${idx + 1}` : `PECA-${idx + 1}`))
+        .trim()
+        .slice(0, 64),
+      name: String(it.name || (isService ? `Serviço #${idx + 1}` : `Peça #${idx + 1}`))
+        .trim()
+        .slice(0, 200),
+      description:
+        typeof it.description === 'string' && it.description.trim()
+          ? it.description.trim().slice(0, 500)
+          : undefined,
+      quantity: it.quantity,
+      unitPrice: it.unitPrice,
+      unitCost: it.unitCost ?? 0,
+      madeToOrder: isService ? true : Boolean(it.madeToOrder),
+      itemType: isService ? ('service' as const) : ('part' as const),
+      brand: it.brand ? String(it.brand).trim().slice(0, 60) : undefined,
+      serviceId: it.serviceId ? String(it.serviceId).trim().slice(0, 128) : undefined,
+      catalogProductId: isService ? undefined : it.catalogProductId,
+      catalogSku: isService ? undefined : it.catalogSku,
+    };
+  });
 
   const financials = calculateProposalFinancials(
     normalizedInputs,
@@ -1338,18 +1487,29 @@ export async function executeCanonicalProposalSave(
 
       const cleanItems: CanonicalItem[] = financials.lines.map((line, idx) => {
         const src = normalizedInputs[idx];
+        const isService = line.itemType === 'service';
         return {
           lineId: line.lineId,
           sku: line.sku,
           name: line.name,
+          ...(src?.description ? { description: src.description } : {}),
           quantity: line.quantity,
           unitPrice: line.unitPrice,
           ...(line.unitCost > 0 ? { unitCost: line.unitCost } : {}),
-          ...(line.madeToOrder ? { madeToOrder: true } : {}),
-          ...(src?.catalogProductId
+          ...(isService
+            ? { madeToOrder: true, itemType: 'service' as const }
+            : line.madeToOrder
+              ? { madeToOrder: true }
+              : {}),
+          ...(!isService && src?.itemType === 'part' ? { itemType: 'part' as const } : {}),
+          ...(src?.brand ? { brand: src.brand } : {}),
+          ...(src?.serviceId ? { serviceId: src.serviceId } : {}),
+          ...(!isService && src?.catalogProductId
             ? { catalogProductId: src.catalogProductId.slice(0, 128) }
             : {}),
-          ...(src?.catalogSku ? { catalogSku: src.catalogSku.slice(0, 64) } : {}),
+          ...(!isService && src?.catalogSku
+            ? { catalogSku: src.catalogSku.slice(0, 64) }
+            : {}),
         };
       });
 
@@ -1411,6 +1571,200 @@ export async function executeCanonicalProposalSave(
         mutationId,
       };
 
+      const nextCustomer = {
+        ...current.customer,
+        ...(params.customerDetails?.cityState?.trim()
+          ? { cityState: params.customerDetails.cityState.trim().slice(0, 120) }
+          : {}),
+        ...(params.customerDetails?.document !== undefined
+          ? params.customerDetails.document.trim()
+            ? { document: params.customerDetails.document.trim().slice(0, 40) }
+            : { document: undefined }
+          : {}),
+        ...(params.customerDetails?.contactName !== undefined
+          ? params.customerDetails.contactName.trim()
+            ? { contactName: params.customerDetails.contactName.trim().slice(0, 120) }
+            : { contactName: undefined }
+          : {}),
+        ...(params.customerDetails?.address !== undefined
+          ? params.customerDetails.address.trim()
+            ? { address: params.customerDetails.address.trim().slice(0, 200) }
+            : { address: undefined }
+          : {}),
+        ...(params.customerDetails?.neighborhood !== undefined
+          ? params.customerDetails.neighborhood.trim()
+            ? { neighborhood: params.customerDetails.neighborhood.trim().slice(0, 100) }
+            : { neighborhood: undefined }
+          : {}),
+        ...(params.customerDetails?.zipCode !== undefined
+          ? params.customerDetails.zipCode.trim()
+            ? { zipCode: params.customerDetails.zipCode.trim().slice(0, 20) }
+            : { zipCode: undefined }
+          : {}),
+      };
+
+      const nextVehicleModel =
+        params.vehicleDetails?.model !== undefined
+          ? params.vehicleDetails.model.trim().slice(0, 160) || undefined
+          : current.vehicle.model;
+      const nextVehicleEngine =
+        params.vehicleDetails?.engine !== undefined
+          ? params.vehicleDetails.engine.trim().slice(0, 80) || undefined
+          : current.vehicle.engine;
+      const nextVehicleYear =
+        params.vehicleDetails?.year !== undefined
+          ? params.vehicleDetails.year.trim().slice(0, 40) || undefined
+          : current.vehicle.year;
+      const nextVehiclePlate =
+        params.vehicleDetails?.licensePlate !== undefined
+          ? params.vehicleDetails.licensePlate.trim().toUpperCase().slice(0, 40) || undefined
+          : current.vehicle.licensePlate;
+      const nextVehicleChassis =
+        params.vehicleDetails?.chassis !== undefined
+          ? params.vehicleDetails.chassis.trim().toUpperCase().slice(0, 80) || undefined
+          : current.vehicle.chassis;
+
+      const hasStructuredVehicleEdit =
+        params.vehicleDetails?.model !== undefined ||
+        params.vehicleDetails?.engine !== undefined ||
+        params.vehicleDetails?.year !== undefined ||
+        params.vehicleDetails?.licensePlate !== undefined ||
+        params.vehicleDetails?.chassis !== undefined;
+
+      const computedVehicleSummary = [
+        nextVehicleModel,
+        nextVehicleEngine ? `Motor ${nextVehicleEngine}` : null,
+        nextVehicleYear ? `Ano ${nextVehicleYear}` : null,
+        nextVehiclePlate ? `Placa ${nextVehiclePlate}` : null,
+        nextVehicleChassis ? `Chassi ${nextVehicleChassis}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      const nextVehicleSummary = params.vehicleDetails?.summary?.trim()
+        ? params.vehicleDetails.summary.trim().slice(0, 500)
+        : hasStructuredVehicleEdit && nextVehicleModel && computedVehicleSummary
+          ? computedVehicleSummary.slice(0, 500)
+          : current.vehicle.summary;
+
+      const nextVehicle = {
+        ...current.vehicle,
+        summary: nextVehicleSummary,
+        model: nextVehicleModel,
+        engine: nextVehicleEngine,
+        year: nextVehicleYear,
+        licensePlate: nextVehiclePlate,
+        chassis: nextVehicleChassis,
+      };
+
+      const nextProposal: CanonicalQuoteRecord['proposal'] = {
+        ...current.proposal,
+        itemsSubtotal: financials.itemsSubtotal,
+        partsSubtotal: financials.partsSubtotal,
+        servicesSubtotal: financials.servicesSubtotal,
+        discountPercent: financials.discountPercent,
+        discountAmount: financials.discountAmount,
+        freightCost: financials.freightCost,
+        finalTotal: financials.finalTotal,
+        supplierCost:
+          financials.internalCostTotal > 0
+            ? financials.internalCostTotal
+            : current.proposal.supplierCost,
+        profitMarginPercent: current.proposal.profitMarginPercent,
+        internalCostTotal: financials.internalCostTotal,
+        grossProfit: financials.grossProfit,
+        effectiveMarginPercent: financials.effectiveMarginPercent,
+        isBelowCost: financials.isBelowCost,
+        proposalVersionNumber: nextProposalVersionNumber,
+        paymentTerms: params.paymentTerms.trim().slice(0, 240),
+        deliveryLeadTime: params.deliveryLeadTime.trim().slice(0, 240),
+        preparedAt: current.proposal.preparedAt || nowIso,
+      };
+
+      if (params.notes !== undefined) {
+        nextProposal.notes = params.notes.trim()
+          ? params.notes.trim().slice(0, 1000)
+          : undefined;
+      }
+
+      const inv = params.invoiceDetails;
+      if (inv) {
+        if (inv.sellerName !== undefined) {
+          nextProposal.sellerName = inv.sellerName.trim()
+            ? inv.sellerName.trim().slice(0, 80)
+            : undefined;
+        }
+        if (inv.validityDate !== undefined) {
+          nextProposal.validityDate = inv.validityDate.trim()
+            ? inv.validityDate.trim().slice(0, 40)
+            : undefined;
+        }
+        if (inv.invoicePaymentType !== undefined) {
+          nextProposal.invoicePaymentType = inv.invoicePaymentType.trim()
+            ? inv.invoicePaymentType.trim().slice(0, 120)
+            : undefined;
+        }
+        if ('paymentInstallments' in inv) {
+          nextProposal.paymentInstallments =
+            typeof inv.paymentInstallments === 'number' &&
+            Number.isFinite(inv.paymentInstallments) &&
+            inv.paymentInstallments >= 1 &&
+            inv.paymentInstallments <= 12
+              ? Math.floor(inv.paymentInstallments)
+              : undefined;
+        }
+        if ('paymentCardBrand' in inv) {
+          nextProposal.paymentCardBrand =
+            typeof inv.paymentCardBrand === 'string' &&
+            inv.paymentCardBrand.trim()
+              ? inv.paymentCardBrand.trim().slice(0, 60)
+              : undefined;
+        }
+        if (inv.invoiceDescription !== undefined) {
+          nextProposal.invoiceDescription = inv.invoiceDescription.trim()
+            ? inv.invoiceDescription.trim().slice(0, 160)
+            : undefined;
+        }
+        if (inv.nfeNumber !== undefined) {
+          nextProposal.nfeNumber = inv.nfeNumber.trim()
+            ? inv.nfeNumber.trim().slice(0, 60)
+            : undefined;
+        }
+        if (inv.nfeStatus !== undefined) {
+          nextProposal.nfeStatus = inv.nfeStatus;
+        }
+        if (inv.operationNatureId !== undefined) {
+          nextProposal.operationNatureId = inv.operationNatureId.trim()
+            ? inv.operationNatureId.trim().slice(0, 128)
+            : undefined;
+        }
+        if (inv.operationNatureDescription !== undefined) {
+          nextProposal.operationNatureDescription = inv.operationNatureDescription.trim()
+            ? inv.operationNatureDescription.trim().slice(0, 200)
+            : undefined;
+        }
+        if (inv.operationCfop !== undefined) {
+          nextProposal.operationCfop = inv.operationCfop.trim()
+            ? inv.operationCfop.trim().slice(0, 10)
+            : undefined;
+        }
+        if (inv.operationNatureType !== undefined) {
+          nextProposal.operationNatureType = inv.operationNatureType;
+        }
+      }
+
+      if (
+        effectiveTargetStatus === 'proposta_disponibilizada' ||
+        effectiveTargetStatus === 'proposta_enviada_confirmada'
+      ) {
+        nextProposal.availableAt = current.proposal.availableAt || nowIso;
+      }
+      if (effectiveTargetStatus === 'proposta_enviada_confirmada') {
+        nextProposal.sentConfirmedAt = nowIso;
+        nextProposal.sentConfirmedBy = params.actor.email;
+        nextProposal.sentConfirmedChannel = 'whatsapp_manual_confirmed';
+      }
+
       const updatedRecord: CanonicalQuoteRecord = {
         ...current,
         id: canonicalId,
@@ -1418,47 +1772,13 @@ export async function executeCanonicalProposalSave(
         schemaVersion: CANONICAL_SCHEMA_VERSION,
         version: nextVersion,
         lastMutationId: mutationId,
+        customer: nextCustomer,
+        vehicle: nextVehicle,
         items: cleanItems,
         itemsCount,
         catalogLinks: deriveCatalogLinks(cleanItems),
         canonicalStatus: effectiveTargetStatus,
-        proposal: {
-          ...current.proposal,
-          itemsSubtotal: financials.itemsSubtotal,
-          discountPercent: financials.discountPercent,
-          discountAmount: financials.discountAmount,
-          freightCost: financials.freightCost,
-          finalTotal: financials.finalTotal,
-          supplierCost:
-            financials.internalCostTotal > 0
-              ? financials.internalCostTotal
-              : current.proposal.supplierCost,
-          profitMarginPercent: current.proposal.profitMarginPercent,
-          internalCostTotal: financials.internalCostTotal,
-          grossProfit: financials.grossProfit,
-          effectiveMarginPercent: financials.effectiveMarginPercent,
-          isBelowCost: financials.isBelowCost,
-          proposalVersionNumber: nextProposalVersionNumber,
-          paymentTerms: params.paymentTerms.trim().slice(0, 240),
-          deliveryLeadTime: params.deliveryLeadTime.trim().slice(0, 240),
-          ...(params.notes?.trim()
-            ? { notes: params.notes.trim().slice(0, 1000) }
-            : current.proposal.notes
-              ? { notes: current.proposal.notes }
-              : {}),
-          preparedAt: current.proposal.preparedAt || nowIso,
-          ...(effectiveTargetStatus === 'proposta_disponibilizada' ||
-          effectiveTargetStatus === 'proposta_enviada_confirmada'
-            ? { availableAt: current.proposal.availableAt || nowIso }
-            : {}),
-          ...(effectiveTargetStatus === 'proposta_enviada_confirmada'
-            ? {
-                sentConfirmedAt: nowIso,
-                sentConfirmedBy: params.actor.email,
-                sentConfirmedChannel: 'whatsapp_manual_confirmed' as const,
-              }
-            : {}),
-        },
+        proposal: nextProposal,
         proposalVersions: [...existingProposalVersions, versionSnapshot].slice(
           -MAX_PROPOSAL_VERSIONS
         ),

@@ -14,6 +14,7 @@ import {
   AlertTriangle,
   X,
   Plus,
+  Minus,
   Search,
   ExternalLink,
   PackageCheck,
@@ -31,8 +32,16 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  FileDown,
+  Wrench,
+  Package,
+  KeyRound,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
+import { getNextAdhocItemCode } from '../erp/canonicalContract';
 import {
+  Product,
   Order,
   OrderItem,
   OrderStatus,
@@ -58,10 +67,26 @@ import {
   getOrderDateKey,
   matchesDateRange,
 } from '../erp/erpLogic';
-import { validateBrazilianWhatsAppPhone } from '../erp/pricingAndWhatsApp';
+import {
+  generateQuoteLineId,
+  validateBrazilianWhatsAppPhone,
+} from '../erp/pricingAndWhatsApp';
+import {
+  DEFAULT_COMPANY_PROFILE,
+  NFE_STATUS_LABELS,
+  type CompanyProfile,
+  type ServiceItem,
+} from '../erp/serviceCatalog';
+import { generateQuoteClientPdf } from '../erp/quotePdfGenerator';
+import type { SellerItem } from '../erp/auxiliaryRegistrations';
 import { DateRangePicker } from './DateRangePicker';
+import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
 import type { OrdersViewFilterState } from '../hooks/useErpNavigation';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
+import {
+  hasQuotePricingDraft,
+  QUOTE_PRICING_DRAFT_EVENT,
+} from '../erp/quoteDraftStorage';
 
 interface OrdersViewProps {
   orders: Order[];
@@ -86,17 +111,35 @@ interface OrdersViewProps {
   onSimulateIncomingOrder?: () => void;
   onExportOrdersCsv: (ordersToExport: Order[]) => void;
   onDeleteOrder?: (
-    orderId: string
+    orderId: string,
+    deletePassword: string
   ) => Promise<{ ok: boolean; errorMessage?: string } | void> | void;
   onCreateCustomSolicitacao?: (data: {
     nome_cliente: string;
     whatsapp: string;
+    cpf_cnpj?: string;
+    contato?: string;
+    endereco?: string;
+    bairro?: string;
+    cep?: string;
+    cidade_uf?: string;
+    vendedor?: string;
     dados_veiculo: string;
+    modelo_veiculo?: string;
+    motor_veiculo?: string;
+    ano_veiculo?: string;
+    placa_veiculo?: string;
+    chassi_veiculo?: string;
     peca_solicitada: string;
+    items?: OrderItem[];
     observacoes?: string;
-  }) => Promise<{ ok: boolean; errorMessage?: string } | void> | void;
+  }) => Promise<{ ok: boolean; createdOrder?: Order; errorMessage?: string } | void> | void;
   onSwitchToHistoryTab?: () => void;
   onSwitchToActiveTab?: () => void;
+  companyProfile?: CompanyProfile;
+  sellers?: SellerItem[];
+  catalogProducts?: Product[];
+  catalogServices?: ServiceItem[];
 }
 
 export const OrdersView: React.FC<OrdersViewProps> = ({
@@ -117,6 +160,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onCreateCustomSolicitacao,
   onSwitchToHistoryTab,
   onSwitchToActiveTab,
+  companyProfile = DEFAULT_COMPANY_PROFILE,
+  sellers = [],
+  catalogProducts = [],
+  catalogServices = [],
 }) => {
   const isHistoryMode = mode === 'history';
 
@@ -159,6 +206,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const [csvFeedbackCount, setCsvFeedbackCount] = useState<number | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<Order | null>(null);
+  const [deletePasswordInput, setDeletePasswordInput] = useState<string>('');
+  const [showDeletePassword, setShowDeletePassword] = useState<boolean>(false);
   const [isDeletingOrder, setIsDeletingOrder] = useState<boolean>(false);
   const [deleteOrderError, setDeleteOrderError] = useState<string | null>(null);
   const [deletedOrderFeedback, setDeletedOrderFeedback] = useState<
@@ -201,14 +250,284 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [isNewModalOpen, setIsNewModalOpen] = useState<boolean>(false);
   const [newCustomerName, setNewCustomerName] = useState<string>('');
   const [newWhatsapp, setNewWhatsapp] = useState<string>('');
-  const [newVehicle, setNewVehicle] = useState<string>('');
-  const [newPartDescription, setNewPartDescription] = useState<string>('');
+  const [newCustomerDocument, setNewCustomerDocument] = useState<string>('');
+  const [newCustomerContact, setNewCustomerContact] = useState<string>('');
+  const [newCustomerAddress, setNewCustomerAddress] = useState<string>('');
+  const [newCustomerNeighborhood, setNewCustomerNeighborhood] =
+    useState<string>('');
+  const [newCustomerZipCode, setNewCustomerZipCode] = useState<string>('');
+  const [newCustomerCityState, setNewCustomerCityState] = useState<string>('');
+  const [newSellerName, setNewSellerName] = useState<string>('');
+  const [isCustomManualSeller, setIsCustomManualSeller] =
+    useState<boolean>(false);
+  const [newVehicleModel, setNewVehicleModel] = useState<string>('');
+  const [newVehicleEngine, setNewVehicleEngine] = useState<string>('');
+  const [newVehicleYear, setNewVehicleYear] = useState<string>('');
+  const [newVehiclePlate, setNewVehiclePlate] = useState<string>('');
+  const [newVehicleChassis, setNewVehicleChassis] = useState<string>('');
+  const [manualSelectedItems, setManualSelectedItems] = useState<OrderItem[]>([]);
+  const [manualQtyInputsByLine, setManualQtyInputsByLine] = useState<
+    Record<string, string>
+  >({});
+  const [showExtraManualFields, setShowExtraManualFields] =
+    useState<boolean>(false);
+  const [showManualAdhocForm, setShowManualAdhocForm] =
+    useState<boolean>(false);
+  const [adhocItemType, setAdhocItemType] = useState<'part' | 'service'>('part');
+  const [adhocItemName, setAdhocItemName] = useState<string>('');
+  const [adhocItemDescription, setAdhocItemDescription] = useState<string>('');
+  const [adhocItemBrand, setAdhocItemBrand] = useState<string>('');
+  const [adhocItemQty, setAdhocItemQty] = useState<string>('1');
+  const [adhocItemPrice, setAdhocItemPrice] = useState<string>('');
   const [newNotes, setNewNotes] = useState<string>('');
   const [newFormError, setNewFormError] = useState<string>('');
   const [isCreatingManual, setIsCreatingManual] = useState<boolean>(false);
+  const [manualSubmitMode, setManualSubmitMode] = useState<
+    'save' | 'save_and_price'
+  >('save');
   const [manualCreatedFeedback, setManualCreatedFeedback] = useState<
     string | null
   >(null);
+
+  const activeSellers = sellers.filter((s) => s.active);
+
+  const filledExtraManualFieldsCount = [
+    newCustomerDocument,
+    newCustomerContact,
+    newCustomerAddress,
+    newCustomerNeighborhood,
+    newCustomerZipCode,
+    newCustomerCityState,
+    newVehicleEngine,
+    newVehicleYear,
+    newVehicleChassis,
+  ].filter((v) => v.trim().length > 0).length;
+
+  const manualEstimatedTotal = manualSelectedItems.reduce(
+    (acc, it) => acc + Math.max(1, it.quantity || 1) * Math.max(0, it.unitPrice ?? 0),
+    0
+  );
+  const manualTotalUnits = manualSelectedItems.reduce(
+    (acc, it) => acc + Math.max(1, it.quantity || 1),
+    0
+  );
+
+  const handleAddManualCatalogProduct = (found: Product, quantity: number) => {
+    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    setNewFormError('');
+    const existingItem = manualSelectedItems.find(
+      (it) => it.itemType !== 'service' && it.catalogProductId === found.id
+    );
+    if (existingItem && existingItem.lineId) {
+      const nextQty = existingItem.quantity + safeQty;
+      setManualSelectedItems((prev) =>
+        prev.map((it) =>
+          it.lineId === existingItem.lineId ? { ...it, quantity: nextQty } : it
+        )
+      );
+      setManualQtyInputsByLine((curr) => ({
+        ...curr,
+        [existingItem.lineId!]: String(nextQty),
+      }));
+      return;
+    }
+
+    const newLineId = generateQuoteLineId(manualSelectedItems.length);
+    const defaultPrice =
+      typeof found.referencePrice === 'number' && found.referencePrice > 0
+        ? found.referencePrice
+        : 0;
+    const defaultCost =
+      typeof found.costPrice === 'number' && found.costPrice > 0
+        ? found.costPrice
+        : 0;
+
+    setManualSelectedItems((prev) => [
+      ...prev,
+      {
+        lineId: newLineId,
+        sku: found.sku,
+        name: found.name,
+        quantity: safeQty,
+        unitPrice: defaultPrice,
+        ...(defaultCost > 0 ? { unitCost: defaultCost } : {}),
+        ...(found.madeToOrder ? { madeToOrder: true } : {}),
+        ...(found.brand ? { brand: found.brand } : {}),
+        itemType: 'part',
+        catalogProductId: found.id,
+        catalogSku: found.sku,
+      },
+    ]);
+    setManualQtyInputsByLine((curr) => ({
+      ...curr,
+      [newLineId]: String(safeQty),
+    }));
+  };
+
+  const handleAddManualCatalogService = (
+    found: ServiceItem,
+    quantity: number
+  ) => {
+    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    setNewFormError('');
+    const existingItem = manualSelectedItems.find(
+      (it) => it.itemType === 'service' && it.serviceId === found.id
+    );
+    if (existingItem && existingItem.lineId) {
+      const nextQty = existingItem.quantity + safeQty;
+      setManualSelectedItems((prev) =>
+        prev.map((it) =>
+          it.lineId === existingItem.lineId ? { ...it, quantity: nextQty } : it
+        )
+      );
+      setManualQtyInputsByLine((curr) => ({
+        ...curr,
+        [existingItem.lineId!]: String(nextQty),
+      }));
+      return;
+    }
+
+    const newLineId = generateQuoteLineId(manualSelectedItems.length);
+    const defaultPrice =
+      typeof found.defaultPrice === 'number' && found.defaultPrice >= 0
+        ? found.defaultPrice
+        : 0;
+
+    setManualSelectedItems((prev) => [
+      ...prev,
+      {
+        lineId: newLineId,
+        sku: found.code,
+        name: found.name,
+        quantity: safeQty,
+        unitPrice: defaultPrice,
+        madeToOrder: true,
+        itemType: 'service',
+        brand: 'SERVIÇO',
+        serviceId: found.id,
+      },
+    ]);
+    setManualQtyInputsByLine((curr) => ({
+      ...curr,
+      [newLineId]: String(safeQty),
+    }));
+  };
+
+  const handleAddManualAdhocItem = () => {
+    const cleanName = adhocItemName.trim();
+    if (!cleanName) return;
+    const cleanDescription = adhocItemDescription.trim();
+    const cleanBrand = adhocItemType === 'part' ? adhocItemBrand.trim() : '';
+    const safeQty = Math.max(1, Math.floor(Number(adhocItemQty) || 1));
+    const parsedPrice = Number(adhocItemPrice.replace(',', '.'));
+    const safePrice =
+      Number.isFinite(parsedPrice) && parsedPrice > 0
+        ? Number(parsedPrice.toFixed(2))
+        : 0;
+    setNewFormError('');
+    const nextCode = getNextAdhocItemCode(manualSelectedItems, adhocItemType);
+    const newLineId = generateQuoteLineId(manualSelectedItems.length);
+
+    setManualSelectedItems((prev) => [
+      ...prev,
+      {
+        lineId: newLineId,
+        sku: nextCode,
+        name: cleanName,
+        ...(cleanDescription ? { description: cleanDescription } : {}),
+        quantity: safeQty,
+        unitPrice: safePrice,
+        itemType: adhocItemType,
+        ...(adhocItemType === 'service'
+          ? { madeToOrder: true, brand: 'SERVIÇO' }
+          : cleanBrand
+            ? { brand: cleanBrand }
+            : {}),
+      },
+    ]);
+    setManualQtyInputsByLine((curr) => ({
+      ...curr,
+      [newLineId]: String(safeQty),
+    }));
+    setAdhocItemName('');
+    setAdhocItemDescription('');
+    setAdhocItemBrand('');
+    setAdhocItemQty('1');
+    setAdhocItemPrice('');
+  };
+
+  const handleUpdateManualItemName = (lineId: string, nextName: string) => {
+    setManualSelectedItems((prev) =>
+      prev.map((it) => (it.lineId === lineId ? { ...it, name: nextName } : it))
+    );
+  };
+
+  const handleUpdateManualItemDescription = (
+    lineId: string,
+    nextDescription: string
+  ) => {
+    setManualSelectedItems((prev) =>
+      prev.map((it) =>
+        it.lineId === lineId
+          ? {
+              ...it,
+              description: nextDescription.length > 0 ? nextDescription : undefined,
+            }
+          : it
+      )
+    );
+  };
+
+  const handleUpdateManualItemQuantity = (lineId: string, rawVal: string) => {
+    const digitsOnly = rawVal.replace(/\D/g, '');
+    setManualQtyInputsByLine((prev) => ({ ...prev, [lineId]: digitsOnly }));
+    if (digitsOnly !== '') {
+      const parsed = Math.floor(Number(digitsOnly));
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        setManualSelectedItems((prev) =>
+          prev.map((it) =>
+            it.lineId === lineId ? { ...it, quantity: parsed } : it
+          )
+        );
+      }
+    }
+  };
+
+  const handleManualItemQuantityBlur = (lineId: string) => {
+    const raw = manualQtyInputsByLine[lineId];
+    const parsed = Math.floor(Number(raw));
+    const safeQty = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+    setManualQtyInputsByLine((prev) => ({ ...prev, [lineId]: String(safeQty) }));
+    setManualSelectedItems((prev) =>
+      prev.map((it) =>
+        it.lineId === lineId ? { ...it, quantity: safeQty } : it
+      )
+    );
+  };
+
+  const handleStepManualItemQuantity = (lineId: string, delta: number) => {
+    const target = manualSelectedItems.find((it) => it.lineId === lineId);
+    if (!target) return;
+    const nextQty = Math.max(1, (target.quantity || 1) + delta);
+    setManualSelectedItems((prev) =>
+      prev.map((it) =>
+        it.lineId === lineId ? { ...it, quantity: nextQty } : it
+      )
+    );
+    setManualQtyInputsByLine((curr) => ({
+      ...curr,
+      [lineId]: String(nextQty),
+    }));
+  };
+
+  const handleRemoveManualItem = (lineId: string) => {
+    setManualSelectedItems((prev) => prev.filter((it) => it.lineId !== lineId));
+    setManualQtyInputsByLine((prev) => {
+      const next = { ...prev };
+      delete next[lineId];
+      return next;
+    });
+  };
 
   const privilegedDialogRef = useAccessibleDialog<HTMLDivElement>({
     isOpen: Boolean(privilegedModal),
@@ -226,20 +545,35 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     disableEscape: isCreatingManual,
   });
 
+  const closeDeleteOrderModal = () => {
+    if (isDeletingOrder) return;
+    setOrderToDelete(null);
+    setDeletePasswordInput('');
+    setShowDeletePassword(false);
+    setDeleteOrderError(null);
+  };
+
   const deleteOrderDialogRef = useAccessibleDialog<HTMLDivElement>({
     isOpen: Boolean(orderToDelete),
-    onClose: () => {
-      if (!isDeletingOrder) setOrderToDelete(null);
-    },
+    onClose: closeDeleteOrderModal,
     disableEscape: isDeletingOrder,
   });
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [draftSyncTick, setDraftSyncTick] = useState<number>(0);
+
   useEffect(() => {
     const intervalId = window.setInterval(() => {
       setNowMs(Date.now());
     }, 60_000);
-    return () => window.clearInterval(intervalId);
+    const bumpDraftTick = () => setDraftSyncTick((t) => t + 1);
+    window.addEventListener(QUOTE_PRICING_DRAFT_EVENT, bumpDraftTick);
+    window.addEventListener('storage', bumpDraftTick);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener(QUOTE_PRICING_DRAFT_EVENT, bumpDraftTick);
+      window.removeEventListener('storage', bumpDraftTick);
+    };
   }, []);
 
   // Separa os pedidos conforme a aba atual usando o estado canônico efetivo
@@ -326,6 +660,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       o.customerName.toLowerCase().includes(q) ||
       o.customerPhone.toLowerCase().includes(q) ||
       o.vehicleInfo.toLowerCase().includes(q) ||
+      (o.vehicleModel || '').toLowerCase().includes(q) ||
+      (o.vehicleEngine || '').toLowerCase().includes(q) ||
+      (o.vehicleYear || '').toLowerCase().includes(q) ||
+      (o.licensePlate || '').toLowerCase().includes(q) ||
+      (o.chassis || '').toLowerCase().includes(q) ||
       o.protocol.toLowerCase().includes(q) ||
       (o.canonicalId || '').toLowerCase().includes(q) ||
       itemsText.includes(q)
@@ -380,11 +719,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const handleConfirmDeleteOrder = async () => {
     if (!orderToDelete || !onDeleteOrder || isDeletingOrder) return;
+    if (!deletePasswordInput.trim()) {
+      setDeleteOrderError(
+        'Informe a senha de exclusão para apagar este orçamento permanentemente.'
+      );
+      return;
+    }
     const label = `${orderToDelete.protocol} — ${orderToDelete.customerName}`;
     setIsDeletingOrder(true);
     setDeleteOrderError(null);
     try {
-      const res = await onDeleteOrder(orderToDelete.id);
+      const res = await onDeleteOrder(orderToDelete.id, deletePasswordInput);
       if (res && res.ok === false) {
         setDeleteOrderError(
           res.errorMessage ||
@@ -393,6 +738,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         return;
       }
       setOrderToDelete(null);
+      setDeletePasswordInput('');
+      setShowDeletePassword(false);
       setDeletedOrderFeedback(label);
       setTimeout(() => setDeletedOrderFeedback(null), 5000);
     } catch (err) {
@@ -510,8 +857,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     }
   };
 
-  const handleCreateManualQuoteSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitManualQuote = async (mode: 'save' | 'save_and_price') => {
     if (isCreatingManual) return;
     if (!newCustomerName.trim()) {
       setNewFormError('Informe o nome do cliente ou empresa.');
@@ -521,23 +867,58 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       setNewFormError('Informe o WhatsApp do cliente.');
       return;
     }
-    if (!newVehicle.trim()) {
-      setNewFormError('Informe os dados do veículo ou máquina.');
+    if (!newVehicleModel.trim()) {
+      setNewFormError('Informe o modelo do veículo ou máquina.');
       return;
     }
-    if (!newPartDescription.trim()) {
-      setNewFormError('Descreva a(s) peça(s) solicitada(s) pelo cliente.');
+    if (manualSelectedItems.length === 0) {
+      setNewFormError(
+        'Adicione pelo menos 1 peça do estoque, serviço ou item avulso ao orçamento.'
+      );
       return;
     }
 
+    const cleanModel = newVehicleModel.trim();
+    const cleanEngine = newVehicleEngine.trim();
+    const cleanYear = newVehicleYear.trim();
+    const cleanPlate = newVehiclePlate.trim().toUpperCase();
+    const cleanChassis = newVehicleChassis.trim().toUpperCase();
+    const composedVehicleSummary = [
+      cleanModel,
+      cleanEngine ? `Motor ${cleanEngine}` : '',
+      cleanYear ? `Ano ${cleanYear}` : '',
+      cleanPlate ? `Placa ${cleanPlate}` : '',
+      cleanChassis ? `Chassi ${cleanChassis}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const composedPartsSummary = manualSelectedItems
+      .map((it) => `${it.quantity}x ${it.name}`)
+      .join(' | ');
+
+    setManualSubmitMode(mode);
     setIsCreatingManual(true);
     setNewFormError('');
     try {
       const res = await onCreateCustomSolicitacao?.({
         nome_cliente: newCustomerName.trim(),
         whatsapp: newWhatsapp.trim(),
-        dados_veiculo: newVehicle.trim(),
-        peca_solicitada: newPartDescription.trim(),
+        cpf_cnpj: newCustomerDocument.trim() || undefined,
+        contato: newCustomerContact.trim() || undefined,
+        endereco: newCustomerAddress.trim() || undefined,
+        bairro: newCustomerNeighborhood.trim() || undefined,
+        cep: newCustomerZipCode.trim() || undefined,
+        cidade_uf: newCustomerCityState.trim() || undefined,
+        vendedor: newSellerName.trim() || undefined,
+        dados_veiculo: composedVehicleSummary,
+        modelo_veiculo: cleanModel,
+        motor_veiculo: cleanEngine || undefined,
+        ano_veiculo: cleanYear || undefined,
+        placa_veiculo: cleanPlate || undefined,
+        chassi_veiculo: cleanChassis || undefined,
+        peca_solicitada: composedPartsSummary,
+        items: manualSelectedItems,
         observacoes: newNotes.trim(),
       });
       if (res && res.ok === false) {
@@ -548,17 +929,44 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         return;
       }
       const createdCustomer = newCustomerName.trim();
+      const createdOrder = res && 'createdOrder' in res ? res.createdOrder : undefined;
+
       setNewCustomerName('');
       setNewWhatsapp('');
-      setNewVehicle('');
-      setNewPartDescription('');
+      setNewCustomerDocument('');
+      setNewCustomerContact('');
+      setNewCustomerAddress('');
+      setNewCustomerNeighborhood('');
+      setNewCustomerZipCode('');
+      setNewCustomerCityState('');
+      setNewSellerName('');
+      setIsCustomManualSeller(false);
+      setNewVehicleModel('');
+      setNewVehicleEngine('');
+      setNewVehicleYear('');
+      setNewVehiclePlate('');
+      setNewVehicleChassis('');
+      setManualSelectedItems([]);
+      setManualQtyInputsByLine({});
+      setShowExtraManualFields(false);
+      setShowManualAdhocForm(false);
+      setAdhocItemName('');
+      setAdhocItemDescription('');
+      setAdhocItemBrand('');
+      setAdhocItemQty('1');
+      setAdhocItemPrice('');
       setNewNotes('');
       setNewFormError('');
       setIsNewModalOpen(false);
-      setManualCreatedFeedback(
-        `Orçamento manual de "${createdCustomer}" gravado e confirmado no Firestore.`
-      );
-      setTimeout(() => setManualCreatedFeedback(null), 5000);
+
+      if (mode === 'save_and_price' && createdOrder) {
+        onOpenQuoteModal(createdOrder);
+      } else {
+        setManualCreatedFeedback(
+          `Orçamento manual de "${createdCustomer}" gravado e confirmado no Firestore.`
+        );
+        setTimeout(() => setManualCreatedFeedback(null), 5000);
+      }
     } catch (err) {
       setNewFormError(
         err instanceof Error
@@ -568,6 +976,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     } finally {
       setIsCreatingManual(false);
     }
+  };
+
+  const handleCreateManualQuoteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitManualQuote('save');
   };
 
   const renderCanonicalStatusLabel = (status: CanonicalQuoteStatus) => {
@@ -1103,6 +1516,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   discountPercent: order.discountPercent ?? 0,
                   freightCost: order.freightCost ?? 0,
                   paymentTerms: order.paymentTerms,
+                  invoicePaymentType: order.invoicePaymentType,
+                  paymentInstallments: order.paymentInstallments,
+                  paymentCardBrand: order.paymentCardBrand,
                   deliveryLeadTime: order.deliveryLeadTime,
                 })
               : '';
@@ -1136,6 +1552,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             );
             const needsMirrorRecovery =
               order.syncMeta?.mirrorStatus === 'pending_recovery';
+            const hasLocalDraft =
+              draftSyncTick >= 0 && hasQuotePricingDraft(canonicalDocId);
 
             return (
               <article
@@ -1276,6 +1694,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             </span>
                           </>
                         )}
+                      {hasLocalDraft && (
+                        <>
+                          <span className="text-slate-600">&middot;</span>
+                          <span
+                            data-testid={`order-local-draft-indicator-${order.id}`}
+                            className="text-amber-400 font-semibold font-sans"
+                          >
+                            Rascunho local pendente
+                          </span>
+                        </>
+                      )}
                       {needsMirrorRecovery && onRecoverMirror && (
                         <>
                           <span className="text-slate-600">&middot;</span>
@@ -1355,7 +1784,62 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         className="px-3.5 py-2.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Calculator className="w-4 h-4" />
-                        <span>Ajustar Preço / Peças do Estoque</span>
+                        <span>Ajustar Preço / Peças e Serviços</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`download-order-pdf-btn-${order.id}`}
+                        title="Gerar e baixar PDF do orçamento para entregar ao cliente"
+                        onClick={() =>
+                          generateQuoteClientPdf({
+                            protocol: order.protocol,
+                            createdAt: order.createdAt,
+                            validityDate: order.validityDate,
+                            vehicleInfo: order.vehicleInfo,
+                            vehicleModel: order.vehicleModel,
+                            vehicleEngine: order.vehicleEngine,
+                            vehicleYear: order.vehicleYear,
+                            licensePlate: order.licensePlate,
+                            chassis: order.chassis,
+                            customerName: order.customerName,
+                            customerDocument: order.customerDocument,
+                            customerContact: order.customerContact,
+                            customerPhone: order.customerPhone,
+                            customerAddress: order.customerAddress,
+                            customerNeighborhood: order.customerNeighborhood,
+                            customerZipCode: order.customerZipCode,
+                            cityState: order.cityState,
+                            sellerName: order.sellerName,
+                            invoicePaymentType: order.invoicePaymentType,
+                            paymentInstallments: order.paymentInstallments,
+                            paymentCardBrand: order.paymentCardBrand,
+                            invoiceDescription: order.invoiceDescription,
+                            paymentTerms: order.paymentTerms,
+                            deliveryLeadTime: order.deliveryLeadTime,
+                            nfeNumber: order.nfeNumber,
+                            nfeStatus: order.nfeStatus,
+                            notes: order.notes,
+                            discountPercent: order.discountPercent ?? 0,
+                            freightCost: order.freightCost ?? 0,
+                            items: effectiveItems.map((it) => ({
+                              sku: it.sku,
+                              catalogSku: it.catalogSku,
+                              name: it.name,
+                              description: it.description,
+                              brand: it.brand,
+                              quantity: it.quantity,
+                              unitPrice: it.unitPrice ?? 0,
+                              itemType: it.itemType,
+                              madeToOrder: it.madeToOrder,
+                            })),
+                            companyProfile,
+                          })
+                        }
+                        className="px-3 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <FileDown className="w-4 h-4" />
+                        <span>PDF</span>
                       </button>
 
                       {directWaLink ? (
@@ -1390,20 +1874,59 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </div>
                 </div>
 
-                {/* Lista Vertical de Peças da Proposta */}
+                {/* Lista Vertical de Peças e Serviços da Proposta */}
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                     <span className="font-semibold">
-                      Peças da Proposta ({effectiveItems.length}{' '}
+                      Itens da Proposta ({effectiveItems.length}{' '}
                       {effectiveItems.length === 1 ? 'item' : 'itens'})
                       {hasLinkedCatalogParts && (
                         <span className="ml-2 text-emerald-400 font-normal">
-                          &middot; Contém peças vinculadas ao catálogo de estoque
+                          &middot; Peças vinculadas ao estoque
+                        </span>
+                      )}
+                      {effectiveItems.some((it) => it.itemType === 'service') && (
+                        <span className="ml-2 text-cyan-400 font-normal">
+                          &middot; Inclui serviços
+                        </span>
+                      )}
+                      {(order.nfeNumber || (order.nfeStatus && order.nfeStatus !== 'nao_emitida')) && (
+                        <span className="ml-2 text-amber-300 font-mono font-normal">
+                          &middot; NF-e:{' '}
+                          {order.nfeNumber
+                            ? `Nº ${order.nfeNumber}`
+                            : NFE_STATUS_LABELS[order.nfeStatus || 'nao_emitida']}
                         </span>
                       )}
                     </span>
                     <span className="font-mono tabular-nums">
-                      Subtotal Peças: {formatCurrencyBRL(totals.itemsSubtotal)}
+                      {effectiveItems.some((it) => it.itemType === 'service')
+                        ? `Peças: ${formatCurrencyBRL(
+                            order.partsSubtotal ??
+                              effectiveItems
+                                .filter((it) => it.itemType !== 'service')
+                                .reduce(
+                                  (acc, it) =>
+                                    acc +
+                                    (Math.round((it.unitPrice ?? 0) * 100) *
+                                      Math.max(1, it.quantity || 1)) /
+                                      100,
+                                  0
+                                )
+                          )} · Serviços: ${formatCurrencyBRL(
+                            order.servicesSubtotal ??
+                              effectiveItems
+                                .filter((it) => it.itemType === 'service')
+                                .reduce(
+                                  (acc, it) =>
+                                    acc +
+                                    (Math.round((it.unitPrice ?? 0) * 100) *
+                                      Math.max(1, it.quantity || 1)) /
+                                      100,
+                                  0
+                                )
+                          )}`
+                        : `Subtotal Peças: ${formatCurrencyBRL(totals.itemsSubtotal)}`}
                       {totals.discountAmount > 0 &&
                         ` · Desc: -${formatCurrencyBRL(totals.discountAmount)}`}
                       {` · Frete: ${formatCurrencyBRL(totals.freightCost)}`}
@@ -1441,17 +1964,26 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             <span className="text-slate-100 font-medium">
                               {item.name}
                             </span>
-                            {item.catalogSku && (
-                              <span className="text-[11px] font-mono text-emerald-400 inline-flex items-center gap-1">
-                                <PackageCheck className="w-3.5 h-3.5" />
-                                <span>Estoque [{item.catalogSku}]</span>
+                            {item.itemType === 'service' ? (
+                              <span className="text-[11px] font-mono text-cyan-400 inline-flex items-center gap-1">
+                                <Wrench className="w-3.5 h-3.5" />
+                                <span>Serviço</span>
                               </span>
-                            )}
-                            {item.madeToOrder && (
-                              <span className="text-[11px] font-mono text-amber-400 inline-flex items-center gap-1">
-                                <Clock className="w-3.5 h-3.5" />
-                                <span>Sob Encomenda</span>
-                              </span>
+                            ) : (
+                              <>
+                                {item.catalogSku && (
+                                  <span className="text-[11px] font-mono text-emerald-400 inline-flex items-center gap-1">
+                                    <PackageCheck className="w-3.5 h-3.5" />
+                                    <span>Estoque [{item.catalogSku}]</span>
+                                  </span>
+                                )}
+                                {item.madeToOrder && (
+                                  <span className="text-[11px] font-mono text-amber-400 inline-flex items-center gap-1">
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>Sob Encomenda</span>
+                                  </span>
+                                )}
+                              </>
                             )}
                           </div>
                           <div className="flex items-center gap-4 font-mono text-slate-300 shrink-0 tabular-nums">
@@ -1632,7 +2164,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         <button
                           type="button"
                           data-testid={`delete-order-btn-${order.id}`}
-                          onClick={() => setOrderToDelete(order)}
+                          onClick={() => {
+                            setDeletePasswordInput('');
+                            setShowDeletePassword(false);
+                            setDeleteOrderError(null);
+                            setOrderToDelete(order);
+                          }}
                           className="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-600 border border-rose-500/40 text-rose-300 hover:text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5 shrink-0" />
@@ -1856,7 +2393,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           <div
             ref={newManualDialogRef}
             tabIndex={-1}
-            className="bg-[#111827] border border-slate-700 rounded-2xl max-w-lg w-full p-6 space-y-5 shadow-2xl outline-none max-h-[90vh] overflow-y-auto"
+            className="bg-[#111827] border border-slate-700 rounded-2xl max-w-4xl w-full p-5 sm:p-6 space-y-5 shadow-2xl outline-none max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
               <div>
@@ -1867,7 +2404,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   Registrar Novo Orçamento Manual
                 </h4>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Cadastre solicitações recebidas por telefone ou balcão. Para múltiplas peças, separe por barra (|) ou uma por linha.
+                  Preencha os dados essenciais e adicione peças direto do estoque ou serviços pela busca inteligente.
                 </p>
               </div>
               <button
@@ -1881,90 +2418,775 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleCreateManualQuoteSubmit} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="manual-quote-customer"
-                    className="block text-xs font-medium text-slate-300 mb-1"
-                  >
-                    Nome do Cliente / Empresa *
-                  </label>
-                  <input
-                    id="manual-quote-customer"
-                    type="text"
-                    value={newCustomerName}
-                    onChange={(e) => setNewCustomerName(e.target.value)}
-                    placeholder="Ex: Oficina Mecânica Silva"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
-                  />
+            <form
+              onSubmit={handleCreateManualQuoteSubmit}
+              className="space-y-4"
+            >
+              {/* Bloco 1: Dados Essenciais (sempre visíveis para atendimento rápido) */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B0F17]/70 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-orange-300">
+                    Dados Essenciais do Atendimento
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Campos com * são obrigatórios
+                  </span>
                 </div>
-                <div>
-                  <label
-                    htmlFor="manual-quote-whatsapp"
-                    className="block text-xs font-medium text-slate-300 mb-1"
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <label
+                      htmlFor="manual-quote-customer"
+                      className="block text-xs font-medium text-slate-300 mb-1"
+                    >
+                      Nome do Cliente / Empresa *
+                    </label>
+                    <input
+                      id="manual-quote-customer"
+                      type="text"
+                      value={newCustomerName}
+                      onChange={(e) => setNewCustomerName(e.target.value)}
+                      placeholder="Ex: Oficina Mecânica Silva"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-3">
+                    <label
+                      htmlFor="manual-quote-whatsapp"
+                      className="block text-xs font-medium text-slate-300 mb-1"
+                    >
+                      WhatsApp / Fone *
+                    </label>
+                    <input
+                      id="manual-quote-whatsapp"
+                      type="text"
+                      value={newWhatsapp}
+                      onChange={(e) => setNewWhatsapp(e.target.value)}
+                      placeholder="Ex: 71987491709"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none tabular-nums"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <label
+                      htmlFor="manual-quote-vehicle-model"
+                      className="block text-xs font-medium text-slate-300 mb-1"
+                    >
+                      Modelo do Veículo / Máquina *
+                    </label>
+                    <input
+                      id="manual-quote-vehicle-model"
+                      type="text"
+                      value={newVehicleModel}
+                      onChange={(e) => setNewVehicleModel(e.target.value)}
+                      placeholder="Ex: Fiat Doblo Atractive / Toyota Hilux"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-1">
+                    <label
+                      htmlFor="manual-quote-vehicle-plate"
+                      className="block text-xs font-medium text-slate-300 mb-1"
+                    >
+                      Placa
+                    </label>
+                    <input
+                      id="manual-quote-vehicle-plate"
+                      type="text"
+                      value={newVehiclePlate}
+                      onChange={(e) =>
+                        setNewVehiclePlate(e.target.value.toUpperCase())
+                      }
+                      placeholder="OUF3136"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none uppercase"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label
+                      htmlFor="manual-quote-seller"
+                      className="block text-xs font-medium text-slate-300 mb-1"
+                    >
+                      Vendedor
+                    </label>
+                    {activeSellers.length > 0 && !isCustomManualSeller ? (
+                      <select
+                        id="manual-quote-seller"
+                        value={newSellerName}
+                        onChange={(e) => {
+                          if (e.target.value === '__custom__') {
+                            setIsCustomManualSeller(true);
+                            setNewSellerName('');
+                          } else {
+                            setNewSellerName(e.target.value);
+                          }
+                        }}
+                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                      >
+                        <option value="">— Selecionar vendedor —</option>
+                        {activeSellers.map((s) => (
+                          <option key={s.id} value={s.name}>
+                            {s.name}
+                          </option>
+                        ))}
+                        <option value="__custom__">
+                          + Digitar manualmente...
+                        </option>
+                      </select>
+                    ) : (
+                      <div className="flex gap-1.5">
+                        <input
+                          id="manual-quote-seller"
+                          type="text"
+                          value={newSellerName}
+                          onChange={(e) => setNewSellerName(e.target.value)}
+                          placeholder="Nome do vendedor"
+                          className="flex-1 min-w-0 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                        />
+                        {activeSellers.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsCustomManualSeller(false);
+                              setNewSellerName('');
+                            }}
+                            className="px-2.5 py-2 rounded-lg border border-slate-700 text-xs text-slate-300 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+                            title="Escolher da lista de vendedores"
+                          >
+                            Lista
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Toggle de 1 clique para Dados Complementares (CPF, Endereço, Motor, Ano, Chassi) */}
+                <div className="pt-2 border-t border-slate-800/80">
+                  <button
+                    type="button"
+                    data-testid="toggle-manual-extra-fields-btn"
+                    onClick={() => setShowExtraManualFields((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 py-1 text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
                   >
-                    WhatsApp do Cliente *
-                  </label>
-                  <input
-                    id="manual-quote-whatsapp"
-                    type="text"
-                    value={newWhatsapp}
-                    onChange={(e) => setNewWhatsapp(e.target.value)}
-                    placeholder="Ex: 11999998888"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none tabular-nums"
-                  />
+                    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-left">
+                      <span className="text-orange-400 font-semibold">
+                        {showExtraManualFields
+                          ? 'Ocultar dados complementares'
+                          : '+ Mais dados do cliente e veículo (CPF/CNPJ, Contato, Endereço, Motor, Ano, Chassi)'}
+                      </span>
+                      {filledExtraManualFieldsCount > 0 && (
+                        <span className="text-[11px] font-mono text-emerald-400 tabular-nums">
+                          &middot; {filledExtraManualFieldsCount}{' '}
+                          {filledExtraManualFieldsCount === 1
+                            ? 'preenchido'
+                            : 'preenchidos'}
+                        </span>
+                      )}
+                    </span>
+                    {showExtraManualFields ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {showExtraManualFields && (
+                    <div
+                      data-testid="manual-extra-fields-panel"
+                      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 mt-2 border-t border-slate-800/80"
+                    >
+                      <div>
+                        <label
+                          htmlFor="manual-quote-document"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          CPF / CNPJ
+                        </label>
+                        <input
+                          id="manual-quote-document"
+                          type="text"
+                          value={newCustomerDocument}
+                          onChange={(e) =>
+                            setNewCustomerDocument(e.target.value)
+                          }
+                          placeholder="00.000.000/0001-00"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="manual-quote-contact"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          Contato (Responsável)
+                        </label>
+                        <input
+                          id="manual-quote-contact"
+                          type="text"
+                          value={newCustomerContact}
+                          onChange={(e) => setNewCustomerContact(e.target.value)}
+                          placeholder="Ex: João / Compras"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="manual-quote-address"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          Endereço
+                        </label>
+                        <input
+                          id="manual-quote-address"
+                          type="text"
+                          value={newCustomerAddress}
+                          onChange={(e) => setNewCustomerAddress(e.target.value)}
+                          placeholder="Ex: Av. São Rafael, Nº 180"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="manual-quote-neighborhood"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          Bairro
+                        </label>
+                        <input
+                          id="manual-quote-neighborhood"
+                          type="text"
+                          value={newCustomerNeighborhood}
+                          onChange={(e) =>
+                            setNewCustomerNeighborhood(e.target.value)
+                          }
+                          placeholder="Ex: São Marcos"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="manual-quote-city-state"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          CEP / Cidade / UF
+                        </label>
+                        <div className="flex gap-1.5">
+                          <input
+                            id="manual-quote-zip"
+                            type="text"
+                            value={newCustomerZipCode}
+                            onChange={(e) =>
+                              setNewCustomerZipCode(e.target.value)
+                            }
+                            placeholder="CEP"
+                            className="w-24 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs font-mono text-white outline-none"
+                          />
+                          <input
+                            id="manual-quote-city-state"
+                            type="text"
+                            value={newCustomerCityState}
+                            onChange={(e) =>
+                              setNewCustomerCityState(e.target.value)
+                            }
+                            placeholder="Salvador / BA"
+                            className="flex-1 min-w-0 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs text-white outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="manual-quote-vehicle-engine"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          Motor
+                        </label>
+                        <input
+                          id="manual-quote-vehicle-engine"
+                          type="text"
+                          value={newVehicleEngine}
+                          onChange={(e) => setNewVehicleEngine(e.target.value)}
+                          placeholder="Ex: 1.4 Fire Flex"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="manual-quote-vehicle-year"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          Ano
+                        </label>
+                        <input
+                          id="manual-quote-vehicle-year"
+                          type="text"
+                          value={newVehicleYear}
+                          onChange={(e) => setNewVehicleYear(e.target.value)}
+                          placeholder="Ex: 2013/2013"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 lg:col-span-4">
+                        <label
+                          htmlFor="manual-quote-vehicle-chassis"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          Chassis
+                        </label>
+                        <input
+                          id="manual-quote-vehicle-chassis"
+                          type="text"
+                          value={newVehicleChassis}
+                          onChange={(e) =>
+                            setNewVehicleChassis(e.target.value.toUpperCase())
+                          }
+                          placeholder="Ex: 9BD11960SD1123456"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none uppercase"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="manual-quote-vehicle"
-                  className="block text-xs font-medium text-slate-300 mb-1"
-                >
-                  Veículo / Máquina (Modelo, Ano, Placa ou Chassi) *
-                </label>
-                <input
-                  id="manual-quote-vehicle"
-                  type="text"
-                  value={newVehicle}
-                  onChange={(e) => setNewVehicle(e.target.value)}
-                  placeholder="Ex: Toyota Hilux 2.8 2021 · Placa ABC1D23"
-                  className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
+              {/* Bloco 2: Busca Inteligente de Peças do Estoque e Serviços */}
+              <div className="space-y-3">
+                <UnifiedCatalogSmartSearch
+                  products={catalogProducts}
+                  services={catalogServices}
+                  onAddProduct={handleAddManualCatalogProduct}
+                  onAddService={handleAddManualCatalogService}
                 />
+
+                {/* Opção recolhível para Item Avulso (fora do cadastro) */}
+                <div className="rounded-xl border border-slate-800 bg-[#0B0F17]/60 px-3.5 py-2.5">
+                  <button
+                    type="button"
+                    data-testid="toggle-manual-adhoc-item-btn"
+                    onClick={() => setShowManualAdhocForm((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Plus className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span>
+                        Item avulso (peça ou serviço ainda fora do cadastro)
+                      </span>
+                    </span>
+                    {showManualAdhocForm ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {showManualAdhocForm && (
+                    <div
+                      data-testid="manual-adhoc-item-panel"
+                      className="space-y-2.5 pt-3 mt-2 border-t border-slate-800"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <div className="sm:col-span-3">
+                          <select
+                            value={adhocItemType}
+                            onChange={(e) =>
+                              setAdhocItemType(
+                                e.target.value === 'service' ? 'service' : 'part'
+                              )
+                            }
+                            aria-label="Tipo do item avulso"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
+                          >
+                            <option value="part">
+                              Peça ({getNextAdhocItemCode(manualSelectedItems, 'part')})
+                            </option>
+                            <option value="service">
+                              Serviço ({getNextAdhocItemCode(manualSelectedItems, 'service')})
+                            </option>
+                          </select>
+                        </div>
+
+                        <div className="sm:col-span-5">
+                          <input
+                            type="text"
+                            data-testid="manual-adhoc-name-input"
+                            value={adhocItemName}
+                            onChange={(e) => setAdhocItemName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddManualAdhocItem();
+                              }
+                            }}
+                            placeholder={
+                              adhocItemType === 'service'
+                                ? 'Nome do serviço avulso...'
+                                : 'Nome da peça avulsa...'
+                            }
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-4">
+                          <input
+                            type="text"
+                            data-testid="manual-adhoc-description-input"
+                            value={adhocItemDescription}
+                            onChange={(e) =>
+                              setAdhocItemDescription(e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddManualAdhocItem();
+                              }
+                            }}
+                            placeholder="Descrição complementar (opcional)..."
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {adhocItemType === 'part' ? (
+                          <input
+                            type="text"
+                            data-testid="manual-adhoc-brand-input"
+                            value={adhocItemBrand}
+                            onChange={(e) => setAdhocItemBrand(e.target.value)}
+                            placeholder="Marca (opcional — vazio sai PEÇA no PDF)"
+                            aria-label="Marca opcional da peça avulsa"
+                            className="flex-1 min-w-[200px] bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none"
+                          />
+                        ) : (
+                          <span className="text-[11px] text-cyan-300/90">
+                            Código automático:{' '}
+                            <strong className="font-mono text-white">
+                              {getNextAdhocItemCode(manualSelectedItems, 'service')}
+                            </strong>{' '}
+                            &middot; Tipo no PDF: <strong className="text-white">SERVIÇO</strong>
+                          </span>
+                        )}
+
+                        <div className="flex items-center gap-2 shrink-0 ml-auto">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label="Diminuir quantidade do item avulso"
+                              disabled={(Math.floor(Number(adhocItemQty)) || 1) <= 1}
+                              onClick={() => {
+                                const current = Math.max(
+                                  1,
+                                  Math.floor(Number(adhocItemQty)) || 1
+                                );
+                                setAdhocItemQty(String(Math.max(1, current - 1)));
+                              }}
+                              className="w-7 h-8 rounded-md bg-[#111827] hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              data-testid="manual-adhoc-qty-input"
+                              value={adhocItemQty}
+                              onChange={(e) =>
+                                setAdhocItemQty(e.target.value.replace(/\D/g, ''))
+                              }
+                              onBlur={() => {
+                                const parsed = Math.floor(Number(adhocItemQty));
+                                setAdhocItemQty(
+                                  String(
+                                    Number.isFinite(parsed) && parsed >= 1
+                                      ? parsed
+                                      : 1
+                                  )
+                                );
+                              }}
+                              aria-label="Quantidade do item avulso"
+                              title="Quantidade"
+                              className="w-12 h-8 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1.5 text-xs font-mono text-center text-white outline-none tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              aria-label="Aumentar quantidade do item avulso"
+                              onClick={() => {
+                                const current = Math.max(
+                                  1,
+                                  Math.floor(Number(adhocItemQty)) || 1
+                                );
+                                setAdhocItemQty(String(current + 1));
+                              }}
+                              className="w-7 h-8 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={adhocItemPrice}
+                            onChange={(e) => setAdhocItemPrice(e.target.value)}
+                            placeholder="Valor R$ (opc.)"
+                            aria-label="Valor unitário opcional do item avulso"
+                            className="w-28 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            data-testid="add-manual-adhoc-item-btn"
+                            disabled={!adhocItemName.trim()}
+                            onClick={handleAddManualAdhocItem}
+                            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Incluir
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Lista dos Itens Já Selecionados no Orçamento Manual */}
+                <div
+                  data-testid="manual-selected-items-list"
+                  className="rounded-xl border border-slate-800 bg-[#0B0F17]/70 p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <span>Itens Selecionados no Orçamento *</span>
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        &middot; {manualSelectedItems.length}{' '}
+                        {manualSelectedItems.length === 1 ? 'linha' : 'linhas'}{' '}
+                        ({manualTotalUnits} un.)
+                      </span>
+                    </div>
+                    {manualSelectedItems.length > 0 && (
+                      <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums">
+                        Subtotal Ref.: {formatCurrencyBRL(manualEstimatedTotal)}
+                      </span>
+                    )}
+                  </div>
+
+                  {manualSelectedItems.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-3 text-center border border-dashed border-slate-800 rounded-lg">
+                      Use a busca inteligente acima para adicionar peças do estoque ou serviços, ou clique em &ldquo;Item avulso&rdquo;.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-800/80">
+                      {manualSelectedItems.map((item) => {
+                        const isSvc = item.itemType === 'service';
+                        const linkedStockProd = !isSvc && item.catalogProductId
+                          ? catalogProducts.find(
+                              (p) => p.id === item.catalogProductId
+                            )
+                          : undefined;
+                        const lineSub =
+                          Math.max(1, item.quantity || 1) *
+                          Math.max(0, item.unitPrice ?? 0);
+
+                        return (
+                          <div
+                            key={item.lineId || item.sku}
+                            data-testid={`manual-selected-item-${item.sku}`}
+                            className="py-2.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+                                <span
+                                  className={`inline-flex items-center gap-1 font-bold ${
+                                    isSvc ? 'text-cyan-400' : 'text-orange-400'
+                                  }`}
+                                >
+                                  {isSvc ? (
+                                    <Wrench className="w-3 h-3 shrink-0" />
+                                  ) : (
+                                    <Package className="w-3 h-3 shrink-0" />
+                                  )}
+                                  <span>{isSvc ? 'SERVIÇO' : 'PEÇA'}</span>
+                                </span>
+                                <span className="text-slate-600">&middot;</span>
+                                <span className="text-white font-semibold">
+                                  {item.sku}
+                                </span>
+                                {item.brand && !isSvc && (
+                                  <>
+                                    <span className="text-slate-600">&middot;</span>
+                                    <span className="text-slate-300">
+                                      {item.brand}
+                                    </span>
+                                  </>
+                                )}
+                                {linkedStockProd ? (
+                                  <>
+                                    <span className="text-slate-600">&middot;</span>
+                                    <span
+                                      className={`tabular-nums ${
+                                        linkedStockProd.madeToOrder
+                                          ? 'text-cyan-400'
+                                          : linkedStockProd.stock >= item.quantity
+                                            ? 'text-emerald-400'
+                                            : 'text-amber-400'
+                                      }`}
+                                    >
+                                      {linkedStockProd.madeToOrder
+                                        ? 'Sob Encomenda'
+                                        : `Estoque: ${linkedStockProd.stock} un.`}
+                                    </span>
+                                  </>
+                                ) : !isSvc ? (
+                                  <>
+                                    <span className="text-slate-600">&middot;</span>
+                                    <span className="text-slate-400 font-sans">
+                                      Avulso
+                                    </span>
+                                  </>
+                                ) : null}
+                              </div>
+                              <div className="mt-1.5 grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                                <input
+                                  type="text"
+                                  data-testid={`manual-selected-name-${item.sku}`}
+                                  aria-label={`Nome de ${item.sku}`}
+                                  value={item.name}
+                                  onChange={(e) =>
+                                    handleUpdateManualItemName(
+                                      item.lineId!,
+                                      e.target.value
+                                    )
+                                  }
+                                  placeholder="Nome da peça ou serviço"
+                                  className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1 text-xs font-semibold text-white outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  data-testid={`manual-selected-description-${item.sku}`}
+                                  aria-label={`Descrição complementar de ${item.sku}`}
+                                  value={item.description ?? ''}
+                                  onChange={(e) =>
+                                    handleUpdateManualItemDescription(
+                                      item.lineId!,
+                                      e.target.value
+                                    )
+                                  }
+                                  placeholder="Descrição complementar (opcional)"
+                                  className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1 text-xs text-slate-200 placeholder:text-slate-500 outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2.5 shrink-0">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[11px] text-slate-400 mr-0.5">
+                                  Qtd
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Diminuir quantidade de ${item.name}`}
+                                  disabled={(item.quantity || 1) <= 1}
+                                  onClick={() =>
+                                    handleStepManualItemQuantity(
+                                      item.lineId!,
+                                      -1
+                                    )
+                                  }
+                                  className="w-7 h-7 rounded-md bg-[#111827] hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  data-testid={`manual-selected-qty-${item.sku}`}
+                                  aria-label={`Quantidade de ${item.name}`}
+                                  value={
+                                    item.lineId &&
+                                    item.lineId in manualQtyInputsByLine
+                                      ? manualQtyInputsByLine[item.lineId]
+                                      : String(item.quantity)
+                                  }
+                                  onChange={(e) =>
+                                    handleUpdateManualItemQuantity(
+                                      item.lineId!,
+                                      e.target.value
+                                    )
+                                  }
+                                  onBlur={() =>
+                                    handleManualItemQuantityBlur(item.lineId!)
+                                  }
+                                  className="w-12 h-7 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1.5 text-xs font-mono text-center text-white outline-none tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`Aumentar quantidade de ${item.name}`}
+                                  onClick={() =>
+                                    handleStepManualItemQuantity(
+                                      item.lineId!,
+                                      1
+                                    )
+                                  }
+                                  className="w-7 h-7 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+
+                              <div className="text-right min-w-[92px] font-mono tabular-nums">
+                                <div className="text-[11px] text-slate-400">
+                                  {(item.unitPrice ?? 0) > 0
+                                    ? `${formatCurrencyBRL(item.unitPrice ?? 0)}/un.`
+                                    : 'Sob consulta'}
+                                </div>
+                                {(item.unitPrice ?? 0) > 0 && (
+                                  <div className="text-xs font-bold text-white">
+                                    {formatCurrencyBRL(lineSub)}
+                                  </div>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleRemoveManualItem(item.lineId!)
+                                }
+                                aria-label={`Remover ${item.name}`}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="manual-quote-parts"
-                  className="block text-xs font-medium text-slate-300 mb-1"
-                >
-                  Peças Solicitadas (uma por linha ou separadas por |) *
-                </label>
-                <textarea
-                  id="manual-quote-parts"
-                  rows={3}
-                  value={newPartDescription}
-                  onChange={(e) => setNewPartDescription(e.target.value)}
-                  placeholder="Ex: 1x Bomba de Água | 2x Correia Dentada"
-                  className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
-                />
-              </div>
-
+              {/* Bloco 3: Informações Complementares (PDF) */}
               <div>
                 <label
                   htmlFor="manual-quote-notes"
                   className="block text-xs font-medium text-slate-300 mb-1"
                 >
-                  Observações (Opcional)
+                  Informações Complementares / Observações (Opcional — Exibidas no PDF)
                 </label>
-                <input
+                <textarea
                   id="manual-quote-notes"
-                  type="text"
+                  rows={2}
+                  maxLength={1000}
                   value={newNotes}
                   onChange={(e) => setNewNotes(e.target.value)}
-                  placeholder="Ex: Cliente retira no balcão"
-                  className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                  placeholder="Ex: Garantia de 90 dias, cliente retira no balcão ou observações adicionais..."
+                  className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500 outline-none resize-y"
                 />
               </div>
 
@@ -1974,12 +3196,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 </p>
               )}
 
-              <div className="flex items-center justify-end gap-2.5 pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
                 <button
                   type="button"
                   disabled={isCreatingManual}
                   onClick={() => setIsNewModalOpen(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -1987,15 +3209,33 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   type="submit"
                   disabled={isCreatingManual}
                   data-testid="submit-manual-quote-btn"
-                  className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-60 text-slate-950 text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-600 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {isCreatingManual && (
+                  {isCreatingManual && manualSubmitMode === 'save' && (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   )}
                   <span>
-                    {isCreatingManual
-                      ? 'Salvando no Firestore...'
+                    {isCreatingManual && manualSubmitMode === 'save'
+                      ? 'Salvando...'
                       : 'Salvar Orçamento'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isCreatingManual}
+                  data-testid="submit-manual-quote-and-price-btn"
+                  onClick={() => void submitManualQuote('save_and_price')}
+                  className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-60 text-slate-950 text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isCreatingManual &&
+                    manualSubmitMode === 'save_and_price' && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    )}
+                  <span>
+                    {isCreatingManual &&
+                    manualSubmitMode === 'save_and_price'
+                      ? 'Salvando e abrindo...'
+                      : 'Salvar e Ajustar Preço / PDF'}
                   </span>
                 </button>
               </div>
@@ -2004,7 +3244,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         </div>
       )}
 
-      {/* Modal de Confirmação de Exclusão de Orçamento */}
+      {/* Modal de Confirmação de Exclusão de Orçamento (Protegido por Senha) */}
       {orderToDelete && (
         <div
           role="dialog"
@@ -2013,8 +3253,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           data-testid="delete-order-modal"
           className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div
-            ref={deleteOrderDialogRef}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleConfirmDeleteOrder();
+            }}
+            ref={deleteOrderDialogRef as unknown as React.RefObject<HTMLFormElement>}
             tabIndex={-1}
             className="bg-[#111827] border border-slate-700 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-2xl outline-none"
           >
@@ -2031,14 +3275,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     Confirmar Exclusão de Orçamento
                   </h4>
                   <p className="text-xs text-slate-400">
-                    Exclusão permanente no sistema e nas coleções do Firestore
+                    Exclusão permanente protegida por senha
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 disabled={isDeletingOrder}
-                onClick={() => setOrderToDelete(null)}
+                onClick={closeDeleteOrderModal}
                 aria-label="Fechar modal"
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
               >
@@ -2063,6 +3307,50 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               </p>
             </div>
 
+            <div className="space-y-1.5">
+              <label
+                htmlFor="delete-order-password-input"
+                className="text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-rose-400" />
+                <span>Senha de exclusão de orçamentos *</span>
+              </label>
+              <div className="relative">
+                <input
+                  id="delete-order-password-input"
+                  data-testid="delete-order-password-input"
+                  type={showDeletePassword ? 'text' : 'password'}
+                  autoComplete="off"
+                  value={deletePasswordInput}
+                  onChange={(e) => {
+                    setDeletePasswordInput(e.target.value);
+                    if (deleteOrderError) setDeleteOrderError(null);
+                  }}
+                  placeholder="Digite a senha de exclusão"
+                  className="w-full min-h-[40px] bg-[#0B0F17] border border-slate-700 focus:border-rose-500 rounded-lg pl-3 pr-10 text-xs text-white placeholder:text-slate-500 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowDeletePassword((v) => !v)}
+                  aria-label={
+                    showDeletePassword
+                      ? 'Ocultar senha de exclusão'
+                      : 'Mostrar senha de exclusão'
+                  }
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  {showDeletePassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Os orçamentos ficam salvos permanentemente. Somente com a senha de exclusão é possível apagá-los do sistema.
+              </p>
+            </div>
+
             {deleteOrderError && (
               <p role="alert" className="text-xs text-rose-400 font-medium">
                 {deleteOrderError}
@@ -2074,20 +3362,16 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 type="button"
                 disabled={isDeletingOrder}
                 data-testid="cancel-delete-order-btn"
-                onClick={() => {
-                  setDeleteOrderError(null);
-                  setOrderToDelete(null);
-                }}
-                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+                onClick={closeDeleteOrderModal}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Cancelar
               </button>
               <button
-                type="button"
-                disabled={isDeletingOrder}
+                type="submit"
+                disabled={isDeletingOrder || !deletePasswordInput.trim()}
                 data-testid="confirm-delete-order-btn"
-                onClick={handleConfirmDeleteOrder}
-                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isDeletingOrder ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2096,12 +3380,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 )}
                 <span>
                   {isDeletingOrder
-                    ? 'Excluindo no Firestore...'
-                    : 'Sim, Apagar Orçamento'}
+                    ? 'Verificando e excluindo...'
+                    : 'Confirmar Exclusão'}
                 </span>
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

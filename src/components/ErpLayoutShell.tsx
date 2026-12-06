@@ -3,6 +3,8 @@ import {
   Wrench,
   LayoutDashboard,
   ClipboardList,
+  ClipboardCheck,
+  BookUser,
   Archive,
   PackageSearch,
   PlusSquare,
@@ -39,6 +41,8 @@ export interface ErpLayoutShellProps {
   historyOrdersCount: number;
   overdue24hCount: number;
   productsCount: number;
+  servicesCount: number;
+  cadastrosCount?: number;
   eventsCount: number;
   migrationPendingCount: number;
   cloudBackupsCount: number;
@@ -76,6 +80,8 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   historyOrdersCount,
   overdue24hCount,
   productsCount,
+  servicesCount,
+  cadastrosCount = 0,
   eventsCount,
   migrationPendingCount,
   cloudBackupsCount,
@@ -232,6 +238,58 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           }`}
         >
           {productsCount}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onNavigateTab('services')}
+        aria-current={activeTab === 'services' ? 'page' : undefined}
+        data-testid={isMobileDrawer ? 'mobile-nav-services' : 'nav-services'}
+        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
+          activeTab === 'services'
+            ? 'bg-orange-500 text-slate-950 font-bold'
+            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
+        }`}
+      >
+        <span className="flex items-center gap-3 min-w-0">
+          <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">Cadastro de Serviços</span>
+        </span>
+        <span
+          className={`text-xs font-mono tabular-nums shrink-0 ${
+            activeTab === 'services'
+              ? 'text-slate-950 font-bold'
+              : 'text-slate-400'
+          }`}
+        >
+          {servicesCount}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onNavigateTab('cadastros')}
+        aria-current={activeTab === 'cadastros' ? 'page' : undefined}
+        data-testid={isMobileDrawer ? 'mobile-nav-cadastros' : 'nav-cadastros'}
+        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
+          activeTab === 'cadastros'
+            ? 'bg-orange-500 text-slate-950 font-bold'
+            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
+        }`}
+      >
+        <span className="flex items-center gap-3 min-w-0">
+          <BookUser className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">Cadastros</span>
+        </span>
+        <span
+          className={`text-xs font-mono tabular-nums shrink-0 ${
+            activeTab === 'cadastros'
+              ? 'text-slate-950 font-bold'
+              : 'text-slate-400'
+          }`}
+        >
+          {cadastrosCount}
         </span>
       </button>
 

@@ -69,9 +69,86 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
     }
 
+    function isValidQuoteCounter(data) {
+      return data.keys().hasAll(['lastCode', 'updatedAt'])
+        && data.keys().hasOnly(['lastCode', 'updatedAt'])
+        && data.lastCode is int && data.lastCode >= 0 && data.lastCode <= 1000000
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
+    function isValidSecuritySettings(data) {
+      return data.keys().hasAll(['deletePasswordHash', 'deletePasswordSalt', 'hashAlgorithm', 'updatedAt', 'updatedByEmail'])
+        && data.keys().hasOnly(['deletePasswordHash', 'deletePasswordSalt', 'hashAlgorithm', 'updatedAt', 'updatedByEmail'])
+        && data.deletePasswordHash is string && data.deletePasswordHash.size() == 64 && data.deletePasswordHash.matches('^[a-f0-9]{64}$')
+        && data.deletePasswordSalt is string && data.deletePasswordSalt.size() >= 16 && data.deletePasswordSalt.size() <= 64 && data.deletePasswordSalt.matches('^[a-f0-9]+$')
+        && data.hashAlgorithm == 'sha256-v1'
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80
+        && data.updatedByEmail is string && data.updatedByEmail.size() >= 5 && data.updatedByEmail.size() <= 200;
+    }
+
+    function isValidCompanyProfile(data) {
+      return data.keys().hasAll(['companyName', 'cnpj', 'updatedAt'])
+        && data.keys().hasOnly([
+          'companyName',
+          'cnpj',
+          'stateRegistration',
+          'municipalRegistration',
+          'addressLine1',
+          'addressLine2',
+          'phones',
+          'defaultSeller',
+          'defaultInvoicePaymentType',
+          'defaultInvoiceDescription',
+          'footerMessage',
+          'updatedAt'
+        ])
+        && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 160
+        && data.cnpj is string && data.cnpj.size() >= 2 && data.cnpj.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
+    function isValidService(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'category', 'defaultPrice', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'name', 'category', 'defaultPrice', 'estimatedDuration', 'description', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 200
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 120
+        && data.defaultPrice is number && data.defaultPrice >= 0 && data.defaultPrice <= 10000000
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80
+        && (!('estimatedDuration' in data) || (data.estimatedDuration is string && data.estimatedDuration.size() <= 80))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500));
+    }
+
+    function isValidSeller(data) {
+      return data.keys().hasAll(['id', 'name', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'email', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200));
+    }
+
+    function isValidOperationNature(data) {
+      return data.keys().hasAll(['id', 'description', 'cfop', 'type', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'description', 'cfop', 'type', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 200
+        && data.cfop is string && data.cfop.matches('^[0-9]{4}$')
+        && data.type is string && data.type in ['peca', 'servico', 'ambos']
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo'])
-        && data.keys().hasOnly(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo', 'madeToOrder', 'costPrice', 'referencePrice'])
+        && data.keys().hasOnly(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo', 'madeToOrder', 'costPrice', 'referencePrice', 'brand'])
         && isValidId(data.id)
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 64
         && data.name is string && data.name.size() >= 3 && data.name.size() <= 200
@@ -83,7 +160,8 @@ service cloud.firestore {
         && data.demo is bool
         && (!('madeToOrder' in data) || data.madeToOrder is bool)
         && (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 10000000))
-        && (!('referencePrice' in data) || (data.referencePrice is number && data.referencePrice >= 0 && data.referencePrice <= 10000000));
+        && (!('referencePrice' in data) || (data.referencePrice is number && data.referencePrice >= 0 && data.referencePrice <= 10000000))
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 80));
     }
 
     function isValidProductInternalCost(data) {
@@ -302,7 +380,7 @@ service cloud.firestore {
         && (!('estoque_baixado' in data) || data.estoque_baixado is bool)
         && (!('isSimulation' in data) || data.isSimulation is bool)
         && (!('customer' in data) || (data.customer is map && data.customer.keys().size() <= 20))
-        && (!('proposal' in data) || (data.proposal is map && data.proposal.keys().size() <= 30))
+        && (!('proposal' in data) || (data.proposal is map && data.proposal.keys().size() <= 45))
         && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.keys().size() <= 100))
         && (!('syncMeta' in data) || (data.syncMeta is map && data.syncMeta.keys().size() <= 20))
         && (!('migrationMeta' in data) || (data.migrationMeta is map && data.migrationMeta.keys().size() <= 20))
@@ -479,13 +557,60 @@ service cloud.firestore {
     match /erp_metadata/{docId} {
       allow get: if isAdmin() && isValidId(docId);
       allow list: if false;
-      allow create: if isAdmin() && docId == 'product_counter' && isValidProductCounter(incoming());
-      allow update: if isAdmin()
-        && docId == 'product_counter'
-        && isValidProductCounter(incoming())
-        && incoming().lastCode >= existing().lastCode
-        && incoming().diff(existing()).affectedKeys().hasOnly(['lastCode', 'updatedAt']);
+      allow create: if (isAdmin()
+          && ((docId == 'product_counter' && isValidProductCounter(incoming()))
+            || (docId == 'quote_counter' && isValidQuoteCounter(incoming()))
+            || (docId == 'company_profile' && isValidCompanyProfile(incoming()))))
+        || (isBootstrappedAdmin()
+          && docId == 'security_settings'
+          && isValidSecuritySettings(incoming()));
+      allow update: if (isAdmin()
+          && ((docId == 'product_counter'
+              && isValidProductCounter(incoming())
+              && incoming().lastCode >= existing().lastCode
+              && incoming().diff(existing()).affectedKeys().hasOnly(['lastCode', 'updatedAt']))
+            || (docId == 'quote_counter'
+              && isValidQuoteCounter(incoming())
+              && incoming().lastCode >= existing().lastCode
+              && incoming().diff(existing()).affectedKeys().hasOnly(['lastCode', 'updatedAt']))
+            || (docId == 'company_profile' && isValidCompanyProfile(incoming()))))
+        || (isBootstrappedAdmin()
+          && docId == 'security_settings'
+          && isValidSecuritySettings(incoming()));
       allow delete: if false;
+    }
+
+    match /services/{serviceId} {
+      allow get: if isAdmin() && isValidId(serviceId);
+      allow list: if isAdmin() && existing().defaultPrice >= 0;
+      allow create: if isAdmin() && isValidId(serviceId) && isValidService(incoming()) && incoming().id == serviceId;
+      allow update: if isAdmin()
+        && isValidId(serviceId)
+        && isValidService(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(serviceId);
+    }
+
+    match /sellers/{sellerId} {
+      allow get: if isAdmin() && isValidId(sellerId);
+      allow list: if isAdmin() && existing().active in [true, false];
+      allow create: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) && incoming().id == sellerId;
+      allow update: if isAdmin()
+        && isValidId(sellerId)
+        && isValidSeller(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(sellerId);
+    }
+
+    match /operation_natures/{natureId} {
+      allow get: if isAdmin() && isValidId(natureId);
+      allow list: if isAdmin() && existing().type in ['peca', 'servico', 'ambos'];
+      allow create: if isAdmin() && isValidId(natureId) && isValidOperationNature(incoming()) && incoming().id == natureId;
+      allow update: if isAdmin()
+        && isValidId(natureId)
+        && isValidOperationNature(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(natureId);
     }
 
     match /product_internal_costs/{productId} {
