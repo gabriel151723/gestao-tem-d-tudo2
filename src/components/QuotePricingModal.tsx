@@ -83,8 +83,19 @@ import {
   type OperationNatureType,
   type SellerItem,
 } from '../erp/auxiliaryRegistrations';
+import type {
+  CustomerFleetVehicle,
+  CustomerItem,
+  CustomerType,
+} from '../erp/customerSupplierRegistrations';
+import type { CepLookupResult, CnpjLookupResult } from '../erp/brazilLookup';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
+import {
+  CepLookupField,
+  CnpjLookupField,
+  CustomerFleetQuickPicker,
+} from './BrazilLookupInputs';
 import {
   clearQuotePricingDraft,
   formatDraftSavedTimePtBr,
@@ -98,6 +109,26 @@ interface QuotePricingModalProps {
   catalogProducts?: Product[];
   catalogServices?: ServiceItem[];
   sellers?: SellerItem[];
+  customers?: CustomerItem[];
+  onQuickSaveCustomer?: (data: {
+    selectedCustomerId?: string;
+    name: string;
+    document?: string;
+    phone?: string;
+    contactName?: string;
+    zipCode?: string;
+    address?: string;
+    neighborhood?: string;
+    cityState?: string;
+    customerType?: CustomerType;
+    vehicle?: {
+      model?: string;
+      engine?: string;
+      year?: string;
+      licensePlate?: string;
+      chassis?: string;
+    };
+  }) => Promise<{ ok: boolean; message: string; customer?: CustomerItem }>;
   operationNatures?: OperationNatureItem[];
   companyProfile?: CompanyProfile;
   remoteConflict?: ConcurrencyConflictInfo | null;
@@ -122,6 +153,8 @@ interface QuotePricingModalProps {
     deliveryLeadTime: string;
     notes?: string;
     customerDetails?: {
+      name?: string;
+      phone?: string;
       document?: string;
       contactName?: string;
       address?: string;
@@ -167,6 +200,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   catalogProducts = [],
   catalogServices = [],
   sellers = [],
+  customers = [],
+  onQuickSaveCustomer,
   operationNatures = [],
   companyProfile = DEFAULT_COMPANY_PROFILE,
   remoteConflict = null,
@@ -210,12 +245,25 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   const [vehicleYear, setVehicleYear] = useState<string>('');
   const [licensePlate, setLicensePlate] = useState<string>('');
   const [chassis, setChassis] = useState<string>('');
+  const [customerName, setCustomerName] = useState<string>('');
+  const [customerPhone, setCustomerPhone] = useState<string>('');
   const [customerDocument, setCustomerDocument] = useState<string>('');
   const [customerContact, setCustomerContact] = useState<string>('');
   const [customerAddress, setCustomerAddress] = useState<string>('');
   const [customerNeighborhood, setCustomerNeighborhood] = useState<string>('');
   const [customerZipCode, setCustomerZipCode] = useState<string>('');
   const [customerCityState, setCustomerCityState] = useState<string>('');
+  const [selectedPricingCustomerId, setSelectedPricingCustomerId] =
+    useState<string>('');
+  const [pricingCustomerTypeHint, setPricingCustomerTypeHint] = useState<
+    CustomerType | undefined
+  >(undefined);
+  const [isSavingPricingCustomer, setIsSavingPricingCustomer] =
+    useState<boolean>(false);
+  const [pricingSaveCustomerFeedback, setPricingSaveCustomerFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [sellerName, setSellerName] = useState<string>('');
   const [isCustomSellerInput, setIsCustomSellerInput] = useState<boolean>(false);
   const [validityDate, setValidityDate] = useState<string>('');
@@ -406,6 +454,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     setVehicleYear(resolvedVehicle.year);
     setLicensePlate(resolvedVehicle.licensePlate);
     setChassis(resolvedVehicle.chassis);
+    setCustomerName(targetOrder.customerName || '');
+    setCustomerPhone(targetOrder.customerPhone || '');
     setCustomerDocument(targetOrder.customerDocument || '');
     setCustomerContact(targetOrder.customerContact || '');
     setCustomerAddress(targetOrder.customerAddress || '');
@@ -521,6 +571,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       setVehicleYear(savedDraft.vehicleYear ?? '');
       setLicensePlate(savedDraft.licensePlate ?? '');
       setChassis(savedDraft.chassis ?? '');
+      setCustomerName(savedDraft.customerName ?? order.customerName ?? '');
+      setCustomerPhone(savedDraft.customerPhone ?? order.customerPhone ?? '');
       setCustomerDocument(savedDraft.customerDocument ?? '');
       setCustomerContact(savedDraft.customerContact ?? '');
       setCustomerAddress(savedDraft.customerAddress ?? '');
@@ -604,6 +656,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       vehicleYear,
       licensePlate,
       chassis,
+      customerName,
+      customerPhone,
       customerDocument,
       customerContact,
       customerAddress,
@@ -664,6 +718,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     vehicleYear,
     licensePlate,
     chassis,
+    customerName,
+    customerPhone,
     customerDocument,
     customerContact,
     customerAddress,
@@ -756,7 +812,9 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
   if (!order) return null;
 
-  const phoneValidation = validateBrazilianWhatsAppPhone(order.customerPhone);
+  const effectiveCustomerName = customerName.trim() || order.customerName;
+  const effectiveCustomerPhone = customerPhone.trim() || order.customerPhone;
+  const phoneValidation = validateBrazilianWhatsAppPhone(effectiveCustomerPhone);
 
   // Constrói itens limpos por lineId para preview e salvamento
   const itemsWithUpdatedValues: OrderItem[] = editableItems.map((it, idx) => {
@@ -846,6 +904,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
   const normalizedOrder: Order = {
     ...order,
+    customerName: effectiveCustomerName,
+    customerPhone: effectiveCustomerPhone,
     items: itemsWithUpdatedValues,
     itemsCount: itemsWithUpdatedValues.reduce(
       (acc, it) => acc + Math.max(1, it.quantity || 1),
@@ -869,7 +929,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   );
 
   const validatedWaLink = buildValidatedWhatsAppLink(
-    order.customerPhone,
+    effectiveCustomerPhone,
     whatsappMessage
   );
 
@@ -1159,10 +1219,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     vehicleYear,
     licensePlate,
     chassis,
-    customerName: order.customerName,
+    customerName: effectiveCustomerName,
     customerDocument,
     customerContact,
-    customerPhone: order.customerPhone,
+    customerPhone: effectiveCustomerPhone,
     customerAddress,
     customerNeighborhood,
     customerZipCode,
@@ -1274,7 +1334,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           financials,
           paymentTerms: formattedPaymentSummary,
           deliveryLeadTime,
-          customerPhone: order.customerPhone,
+          customerPhone: effectiveCustomerPhone,
           whatsappOpenedLocally: true,
         })
       );
@@ -1303,6 +1363,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         deliveryLeadTime,
         notes: sellerNote,
         customerDetails: {
+          name: effectiveCustomerName,
+          phone: effectiveCustomerPhone,
           document: customerDocument,
           contactName: customerContact,
           address: customerAddress,
@@ -1359,7 +1421,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         financials,
         paymentTerms: formattedPaymentSummary,
         deliveryLeadTime,
-        customerPhone: order.customerPhone,
+        customerPhone: effectiveCustomerPhone,
         whatsappOpenedLocally,
       });
       setPostSaveSummary(summary);
@@ -1438,14 +1500,18 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             </div>
             <h3
               id="modal-quote-title"
-              className="text-lg font-bold text-white mt-1"
+              className="text-lg font-bold text-white mt-1 break-words"
             >
-              Precificação Comercial e Proposta — {order.customerName}
+              Precificação Comercial e Proposta — {effectiveCustomerName}
             </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-slate-400 mt-0.5 break-words">
               Veículo/Máquina:{' '}
               <span className="text-slate-200 font-medium">
-                {order.vehicleInfo}
+                {vehicleModel
+                  ? [vehicleModel, vehicleEngine, vehicleYear, licensePlate ? `Placa ${licensePlate}` : '']
+                      .filter(Boolean)
+                      .join(' · ')
+                  : order.vehicleInfo}
               </span>
               {order.sentConfirmedAt && (
                 <>
@@ -1648,7 +1714,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                   >
                     {phoneValidation.errorMessage} (Valor recebido:{' '}
                     <code className="font-mono">
-                      {order.customerPhone || 'vazio'}
+                      {effectiveCustomerPhone || 'vazio'}
                     </code>
                     )
                   </span>
@@ -2506,14 +2572,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         </div>
 
         {/* Dados do Cliente, Veículo & Emissão de NF-e (Impressos no PDF) */}
-        <div className="border border-slate-800 rounded-xl bg-[#0B0F17] overflow-hidden">
+        <div className="border border-slate-800 rounded-xl bg-[#0B0F17]">
           <button
             type="button"
             data-testid="toggle-pdf-nfe-section-btn"
             onClick={() => setShowPdfNfeFields((prev) => !prev)}
-            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-900/70 transition-colors cursor-pointer"
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-900/70 transition-colors rounded-t-xl cursor-pointer"
           >
-            <span className="inline-flex items-center gap-2">
+            <span className="inline-flex flex-wrap items-center gap-2 text-left">
               <Receipt className="w-4 h-4 text-orange-400 shrink-0" />
               <span>
                 Dados do Cliente, Veículo &amp; Emissão de NF-e (Cabeçalho do PDF)
@@ -2539,34 +2605,186 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
           {showPdfNfeFields && (
             <div className="p-4 border-t border-slate-800 space-y-4">
-              {/* Sub-bloco 1: Cliente, Endereço, Contato, Vendedor e Veículo (vão no PDF) */}
+              {/* Sub-bloco 1: Cliente, Endereço, Contato, Vendedor e Veículo (espelho completo do cabeçalho do PDF) */}
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wide text-orange-300">
                     Dados do Cliente, Vendedor &amp; Veículo (Exibidos no PDF)
                   </span>
                   <span className="text-[11px] text-slate-400">
-                    Endereço e Bairro são opcionais
+                    Todos os campos do cabeçalho do PDF editáveis aqui
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      CPF / CNPJ do Cliente
+                <CustomerFleetQuickPicker
+                  customers={customers}
+                  selectedCustomerId={selectedPricingCustomerId}
+                  onSelectCustomer={(customer) => {
+                    setSelectedPricingCustomerId(customer.id);
+                    setPricingCustomerTypeHint(customer.customerType);
+                    setHasUnsavedChanges(true);
+                    setCustomerName(customer.name);
+                    if (customer.phone) setCustomerPhone(customer.phone);
+                    setCustomerDocument(customer.document || '');
+                    setCustomerContact(customer.contactName || '');
+                    setCustomerAddress(customer.address || '');
+                    setCustomerNeighborhood(customer.neighborhood || '');
+                    setCustomerZipCode(customer.zipCode || '');
+                    setCustomerCityState(customer.cityState || '');
+                    setPricingSaveCustomerFeedback(null);
+                    if (customer.fleet.length === 1) {
+                      const v = customer.fleet[0];
+                      setVehicleModel(v.model);
+                      setVehicleEngine(v.engine || '');
+                      setVehicleYear(v.year || '');
+                      setLicensePlate(v.licensePlate || '');
+                      setChassis(v.chassis || '');
+                    }
+                  }}
+                  onClearSelectedCustomer={() => {
+                    setSelectedPricingCustomerId('');
+                    setPricingCustomerTypeHint(undefined);
+                  }}
+                  onSelectFleetVehicle={(vehicle: CustomerFleetVehicle) => {
+                    setHasUnsavedChanges(true);
+                    setVehicleModel(vehicle.model);
+                    setVehicleEngine(vehicle.engine || '');
+                    setVehicleYear(vehicle.year || '');
+                    setLicensePlate(vehicle.licensePlate || '');
+                    setChassis(vehicle.chassis || '');
+                  }}
+                  onSaveCurrentToDirectory={
+                    onQuickSaveCustomer && order
+                      ? async () => {
+                          setIsSavingPricingCustomer(true);
+                          setPricingSaveCustomerFeedback(null);
+                          try {
+                            const result = await onQuickSaveCustomer({
+                              selectedCustomerId:
+                                selectedPricingCustomerId || undefined,
+                              name: effectiveCustomerName,
+                              document: customerDocument.trim() || undefined,
+                              phone: effectiveCustomerPhone || undefined,
+                              contactName: customerContact.trim() || undefined,
+                              zipCode: customerZipCode.trim() || undefined,
+                              address: customerAddress.trim() || undefined,
+                              neighborhood:
+                                customerNeighborhood.trim() || undefined,
+                              cityState: customerCityState.trim() || undefined,
+                              customerType: pricingCustomerTypeHint,
+                              vehicle: vehicleModel.trim()
+                                ? {
+                                    model: vehicleModel.trim(),
+                                    engine: vehicleEngine.trim() || undefined,
+                                    year: vehicleYear.trim() || undefined,
+                                    licensePlate:
+                                      licensePlate.trim().toUpperCase() ||
+                                      undefined,
+                                    chassis:
+                                      chassis.trim().toUpperCase() || undefined,
+                                  }
+                                : undefined,
+                            });
+                            if (result.ok && result.customer) {
+                              setSelectedPricingCustomerId(result.customer.id);
+                            }
+                            setPricingSaveCustomerFeedback({
+                              type: result.ok ? 'success' : 'error',
+                              message: result.message,
+                            });
+                          } finally {
+                            setIsSavingPricingCustomer(false);
+                          }
+                        }
+                      : undefined
+                  }
+                  isSavingToDirectory={isSavingPricingCustomer}
+                  saveDirectoryFeedback={pricingSaveCustomerFeedback}
+                  canSaveCurrent={Boolean(effectiveCustomerName.trim())}
+                  saveButtonLabel={
+                    selectedPricingCustomerId
+                      ? 'Atualizar Cliente & Frota'
+                      : 'Salvar Cliente & Frota'
+                  }
+                />
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                  <div className="md:col-span-7">
+                    <label
+                      htmlFor="pricing-customer-name"
+                      className="block text-[11px] text-slate-400 mb-1"
+                    >
+                      Cliente / Razão Social / Órgão (PDF)
                     </label>
                     <input
+                      id="pricing-customer-name"
+                      data-testid="pricing-customer-name-input"
                       type="text"
-                      value={customerDocument}
+                      value={customerName}
                       onChange={(e) => {
                         setHasUnsavedChanges(true);
-                        setCustomerDocument(e.target.value);
+                        setCustomerName(e.target.value);
                       }}
-                      placeholder="00.000.000/0001-00"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                      placeholder="Nome completo, empresa ou órgão público"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
                     />
                   </div>
-                  <div>
+                  <div className="md:col-span-5">
+                    <label
+                      htmlFor="pricing-customer-phone"
+                      className="block text-[11px] text-slate-400 mb-1"
+                    >
+                      WhatsApp / Telefone (PDF &amp; Envio)
+                    </label>
+                    <input
+                      id="pricing-customer-phone"
+                      data-testid="pricing-customer-phone-input"
+                      type="text"
+                      value={customerPhone}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerPhone(e.target.value);
+                      }}
+                      placeholder="Ex.: (71) 98749-1709"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white tabular-nums outline-none"
+                    />
+                  </div>
+
+                  <div className="md:col-span-7">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      CPF / CNPJ do Cliente (14 dígitos preenche automaticamente)
+                    </label>
+                    <CnpjLookupField
+                      compact
+                      value={customerDocument}
+                      onChange={(val) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerDocument(val);
+                      }}
+                      onCnpjFound={(res: CnpjLookupResult) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerDocument(res.cnpj);
+                        if (res.razaoSocial) setCustomerName(res.razaoSocial);
+                        if (res.phone && !customerPhone.trim()) {
+                          setCustomerPhone(res.phone);
+                        }
+                        if (res.zipCode) setCustomerZipCode(res.zipCode);
+                        if (res.address) setCustomerAddress(res.address);
+                        if (res.neighborhood) {
+                          setCustomerNeighborhood(res.neighborhood);
+                        }
+                        if (res.cityState) setCustomerCityState(res.cityState);
+                        if (res.nomeFantasia && !customerContact.trim()) {
+                          setCustomerContact(res.nomeFantasia);
+                        }
+                        setPricingCustomerTypeHint(
+                          res.isPublicAgency ? 'orgao_publico' : 'empresa_privada'
+                        );
+                      }}
+                      dataTestId="pricing-cnpj-input"
+                    />
+                  </div>
+                  <div className="md:col-span-5">
                     <label className="block text-[11px] text-slate-400 mb-1">
                       Contato (Nome / Responsável)
                     </label>
@@ -2578,10 +2796,80 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         setCustomerContact(e.target.value);
                       }}
                       placeholder="Nome do contato"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
                     />
                   </div>
-                  <div>
+
+                  <div className="md:col-span-4">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      CEP (Busca automática)
+                    </label>
+                    <CepLookupField
+                      compact
+                      value={customerZipCode}
+                      onChange={(val) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerZipCode(val);
+                      }}
+                      onAddressFound={(res: CepLookupResult) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerZipCode(res.cep);
+                        if (res.address) setCustomerAddress(res.address);
+                        if (res.neighborhood) {
+                          setCustomerNeighborhood(res.neighborhood);
+                        }
+                        if (res.cityState) setCustomerCityState(res.cityState);
+                      }}
+                      dataTestId="pricing-cep-input"
+                    />
+                  </div>
+                  <div className="md:col-span-8">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Endereço do Cliente (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={customerAddress}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerAddress(e.target.value);
+                      }}
+                      placeholder="Av./Rua, Nº, Complemento"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
+                    />
+                  </div>
+
+                  <div className="md:col-span-4">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Bairro (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={customerNeighborhood}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerNeighborhood(e.target.value);
+                      }}
+                      placeholder="Bairro"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div className="md:col-span-4">
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Cidade / UF
+                    </label>
+                    <input
+                      type="text"
+                      value={customerCityState}
+                      onChange={(e) => {
+                        setHasUnsavedChanges(true);
+                        setCustomerCityState(e.target.value);
+                      }}
+                      placeholder="Cidade - UF"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div className="md:col-span-4">
                     <label className="block text-[11px] text-slate-400 mb-1">
                       Vendedor (PDF)
                     </label>
@@ -2597,7 +2885,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                             setSellerName(e.target.value);
                           }
                         }}
-                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
                       >
                         <option value="">— Selecionar vendedor —</option>
                         {activeSellers.map((s) => (
@@ -2619,7 +2907,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                             setSellerName(e.target.value);
                           }}
                           placeholder="Nome do vendedor"
-                          className="flex-1 min-w-0 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                          className="flex-1 min-w-0 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
                         />
                         {activeSellers.length > 0 && (
                           <button
@@ -2637,9 +2925,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                       </div>
                     )}
                   </div>
-                  <div>
+
+                  <div className="md:col-span-4">
                     <label className="block text-[11px] text-slate-400 mb-1">
-                      Validade do Orçamento
+                      Validade do Orçamento (PDF)
                     </label>
                     <input
                       type="text"
@@ -2649,69 +2938,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         setValidityDate(e.target.value);
                       }}
                       placeholder="dd/mm/aaaa"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none"
                     />
                   </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Endereço do Cliente (Opcional)
-                    </label>
-                    <input
-                      type="text"
-                      value={customerAddress}
-                      onChange={(e) => {
-                        setHasUnsavedChanges(true);
-                        setCustomerAddress(e.target.value);
-                      }}
-                      placeholder="Av./Rua, Nº"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Bairro (Opcional)
-                    </label>
-                    <input
-                      type="text"
-                      value={customerNeighborhood}
-                      onChange={(e) => {
-                        setHasUnsavedChanges(true);
-                        setCustomerNeighborhood(e.target.value);
-                      }}
-                      placeholder="Bairro"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      CEP / Cidade / UF
-                    </label>
-                    <div className="flex gap-1.5">
-                      <input
-                        type="text"
-                        value={customerZipCode}
-                        onChange={(e) => {
-                          setHasUnsavedChanges(true);
-                          setCustomerZipCode(e.target.value);
-                        }}
-                        placeholder="CEP"
-                        className="w-24 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs font-mono text-white outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={customerCityState}
-                        onChange={(e) => {
-                          setHasUnsavedChanges(true);
-                          setCustomerCityState(e.target.value);
-                        }}
-                        placeholder="Cidade/UF"
-                        className="flex-1 min-w-0 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs text-white outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="sm:col-span-2">
+                  <div className="md:col-span-8">
                     <label className="block text-[11px] text-slate-400 mb-1">
                       Modelo do Veículo / Máquina
                     </label>
@@ -2723,10 +2953,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         setVehicleModel(e.target.value);
                       }}
                       placeholder="Ex.: Fiat Doblo Atractive"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
                     />
                   </div>
-                  <div>
+
+                  <div className="md:col-span-3">
                     <label className="block text-[11px] text-slate-400 mb-1">
                       Motor
                     </label>
@@ -2738,10 +2969,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         setVehicleEngine(e.target.value);
                       }}
                       placeholder="Ex.: 1.4 Fire Flex"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
                     />
                   </div>
-                  <div>
+                  <div className="md:col-span-2">
                     <label className="block text-[11px] text-slate-400 mb-1">
                       Ano
                     </label>
@@ -2752,11 +2983,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         setHasUnsavedChanges(true);
                         setVehicleYear(e.target.value);
                       }}
-                      placeholder="Ex.: 2013/2013"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                      placeholder="Ex.: 2022"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none"
                     />
                   </div>
-                  <div>
+                  <div className="md:col-span-3">
                     <label className="block text-[11px] text-slate-400 mb-1">
                       Placa do Veículo
                     </label>
@@ -2768,10 +2999,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         setLicensePlate(e.target.value.toUpperCase());
                       }}
                       placeholder="Ex.: OUF3136"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none uppercase"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none uppercase"
                     />
                   </div>
-                  <div className="sm:col-span-2 lg:col-span-3">
+                  <div className="md:col-span-4">
                     <label className="block text-[11px] text-slate-400 mb-1">
                       Chassis
                     </label>
@@ -2783,7 +3014,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         setChassis(e.target.value.toUpperCase());
                       }}
                       placeholder="9BD119..."
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none uppercase"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none uppercase"
                     />
                   </div>
                 </div>

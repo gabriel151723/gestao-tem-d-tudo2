@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   Users,
   FileSpreadsheet,
+  Building2,
+  Factory,
   Plus,
   Search,
   Pencil,
@@ -24,11 +26,41 @@ import {
   type OperationNatureType,
   type SellerItem,
 } from '../erp/auxiliaryRegistrations';
+import type {
+  CustomerItem,
+  SupplierItem,
+} from '../erp/customerSupplierRegistrations';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
+import {
+  CustomersSubTab,
+  SuppliersSubTab,
+} from './CustomersAndSuppliersTabs';
 
 export interface CadastrosViewProps {
+  customers: CustomerItem[];
+  suppliers: SupplierItem[];
   sellers: SellerItem[];
   operationNatures: OperationNatureItem[];
+  onSaveCustomer: (
+    customer: Omit<CustomerItem, 'id' | 'createdAt' | 'updatedAt'>,
+    editingId?: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  onToggleCustomerActive: (
+    customer: CustomerItem
+  ) => Promise<{ ok: boolean; message: string }>;
+  onDeleteCustomer: (
+    customer: CustomerItem
+  ) => Promise<{ ok: boolean; message: string }>;
+  onSaveSupplier: (
+    supplier: Omit<SupplierItem, 'id' | 'createdAt' | 'updatedAt'>,
+    editingId?: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  onToggleSupplierActive: (
+    supplier: SupplierItem
+  ) => Promise<{ ok: boolean; message: string }>;
+  onDeleteSupplier: (
+    supplier: SupplierItem
+  ) => Promise<{ ok: boolean; message: string }>;
   onSaveSeller: (
     seller: Omit<SellerItem, 'id' | 'createdAt' | 'updatedAt'>,
     editingId?: string
@@ -52,11 +84,19 @@ export interface CadastrosViewProps {
   onSeedSuggestedOperationNatures: () => Promise<{ ok: boolean; message: string }>;
 }
 
-type CadastroSubTab = 'sellers' | 'operation_natures';
+type CadastroSubTab = 'customers' | 'suppliers' | 'sellers' | 'operation_natures';
 
 export const CadastrosView: React.FC<CadastrosViewProps> = ({
+  customers,
+  suppliers,
   sellers,
   operationNatures,
+  onSaveCustomer,
+  onToggleCustomerActive,
+  onDeleteCustomer,
+  onSaveSupplier,
+  onToggleSupplierActive,
+  onDeleteSupplier,
   onSaveSeller,
   onToggleSellerActive,
   onDeleteSeller,
@@ -65,7 +105,9 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
   onDeleteOperationNature,
   onSeedSuggestedOperationNatures,
 }) => {
-  const [subTab, setSubTab] = useState<CadastroSubTab>('sellers');
+  const [subTab, setSubTab] = useState<CadastroSubTab>('customers');
+  const [customerCreateNonce, setCustomerCreateNonce] = useState(0);
+  const [supplierCreateNonce, setSupplierCreateNonce] = useState(0);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -161,6 +203,14 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
     });
   }, [operationNatures, natureSearch, natureTypeFilter, natureStatusFilter]);
 
+  const activeCustomersCount = useMemo(
+    () => customers.filter((c) => c.active).length,
+    [customers]
+  );
+  const activeSuppliersCount = useMemo(
+    () => suppliers.filter((s) => s.active).length,
+    [suppliers]
+  );
   const activeSellersCount = useMemo(
     () => sellers.filter((s) => s.active).length,
     [sellers]
@@ -327,13 +377,33 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
               Cadastros Comerciais e Fiscais
             </h3>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Gerencie os <strong>Vendedores</strong> exibidos nos orçamentos e PDFs, e as{' '}
-              <strong>Naturezas de Operação (CFOP)</strong> utilizadas exclusivamente na conferência e emissão de NF-e.
+              Gerencie <strong>Clientes &amp; Órgãos Públicos</strong> (com frota de veículos/máquinas e busca automática de CNPJ/CEP),{' '}
+              <strong>Fornecedores</strong>, <strong>Vendedores</strong> e <strong>Naturezas de Operação (CFOP)</strong>.
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {subTab === 'sellers' ? (
+            {subTab === 'customers' ? (
+              <button
+                type="button"
+                onClick={() => setCustomerCreateNonce((n) => n + 1)}
+                data-testid="new-customer-btn"
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Novo Cliente</span>
+              </button>
+            ) : subTab === 'suppliers' ? (
+              <button
+                type="button"
+                onClick={() => setSupplierCreateNonce((n) => n + 1)}
+                data-testid="new-supplier-btn"
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Novo Fornecedor</span>
+              </button>
+            ) : subTab === 'sellers' ? (
               <button
                 type="button"
                 onClick={openCreateSellerModal}
@@ -381,8 +451,60 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
         <div
           className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800"
           role="tablist"
-          aria-label="Seções de cadastros auxiliares"
+          aria-label="Seções de cadastros"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'customers'}
+            data-testid="tab-cadastros-customers"
+            onClick={() => {
+              setSubTab('customers');
+              setFeedback(null);
+            }}
+            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              subTab === 'customers'
+                ? 'bg-orange-500 text-slate-950 font-bold'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Clientes</span>
+            <span
+              className={`font-mono text-[11px] tabular-nums ${
+                subTab === 'customers' ? 'text-slate-950' : 'text-slate-400'
+              }`}
+            >
+              ({activeCustomersCount}/{customers.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'suppliers'}
+            data-testid="tab-cadastros-suppliers"
+            onClick={() => {
+              setSubTab('suppliers');
+              setFeedback(null);
+            }}
+            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              subTab === 'suppliers'
+                ? 'bg-orange-500 text-slate-950 font-bold'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            <Factory className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Fornecedores</span>
+            <span
+              className={`font-mono text-[11px] tabular-nums ${
+                subTab === 'suppliers' ? 'text-slate-950' : 'text-slate-400'
+              }`}
+            >
+              ({activeSuppliersCount}/{suppliers.length})
+            </span>
+          </button>
+
           <button
             type="button"
             role="tab"
@@ -467,7 +589,35 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* SUB-ABA 1: VENDEDORES                                               */}
+      {/* SUB-ABA: CLIENTES (+ FROTA)                                         */}
+      {/* =================================================================== */}
+      {subTab === 'customers' && (
+        <CustomersSubTab
+          customers={customers}
+          onSaveCustomer={onSaveCustomer}
+          onToggleCustomerActive={onToggleCustomerActive}
+          onDeleteCustomer={onDeleteCustomer}
+          onFeedback={setFeedback}
+          externalCreateTriggerNonce={customerCreateNonce}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* SUB-ABA: FORNECEDORES                                               */}
+      {/* =================================================================== */}
+      {subTab === 'suppliers' && (
+        <SuppliersSubTab
+          suppliers={suppliers}
+          onSaveSupplier={onSaveSupplier}
+          onToggleSupplierActive={onToggleSupplierActive}
+          onDeleteSupplier={onDeleteSupplier}
+          onFeedback={setFeedback}
+          externalCreateTriggerNonce={supplierCreateNonce}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* SUB-ABA: VENDEDORES                                                 */}
       {/* =================================================================== */}
       {subTab === 'sellers' && (
         <div className="space-y-4">

@@ -212,6 +212,33 @@ const CadastrosView = lazy(() =>
     default: m.CadastrosView,
   }))
 );
+const BiddingView = lazy(() =>
+  import('./components/BiddingView').then((m) => ({
+    default: m.BiddingView,
+  }))
+);
+import {
+  CERTIFICATES_STORAGE_KEY,
+  PUBLIC_BIDS_STORAGE_KEY,
+  SUGGESTED_CERTIFICATES,
+  getCertificateExpiryStatus,
+  getDeliveryDeadlineStatus,
+  isTerminalBidStatus,
+  normalizeFirestoreCertificate,
+  normalizeFirestorePublicBid,
+  toFirestoreCertificatePayload,
+  toFirestorePublicBidPayload,
+  type BidStatus,
+  type CompanyCertificateItem,
+  type PublicBidItem,
+} from './erp/biddingModule';
+import {
+  BROWSER_NOTIFICATION_SETTINGS_STORAGE_KEY,
+  DEFAULT_BROWSER_NOTIFICATION_SETTINGS,
+  normalizeBrowserNotificationSettings,
+  showIncomingQuoteBrowserNotification,
+  type BrowserNotificationSettings,
+} from './erp/browserNotifications';
 import {
   OPERATION_NATURES_STORAGE_KEY,
   SELLERS_STORAGE_KEY,
@@ -226,6 +253,19 @@ import {
   type OperationNatureType,
   type SellerItem,
 } from './erp/auxiliaryRegistrations';
+import {
+  CUSTOMERS_STORAGE_KEY,
+  SUPPLIERS_STORAGE_KEY,
+  buildCustomerDraftFromQuoteInput,
+  findMatchingCustomer,
+  normalizeFirestoreCustomer,
+  normalizeFirestoreSupplier,
+  toFirestoreCustomerPayload,
+  toFirestoreSupplierPayload,
+  type CustomerItem,
+  type CustomerType,
+  type SupplierItem,
+} from './erp/customerSupplierRegistrations';
 const SettingsBackupsView = lazy(() =>
   import('./components/SettingsBackupsView').then((m) => ({
     default: m.SettingsBackupsView,
@@ -635,6 +675,32 @@ export default function App() {
     }
   });
 
+  const [customers, setCustomers] = useState<CustomerItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(CUSTOMERS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [suppliers, setSuppliers] = useState<SupplierItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(SUPPLIERS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
   const [sellers, setSellers] = useState<SellerItem[]>(() => {
     try {
       const saved = localStorage.getItem(SELLERS_STORAGE_KEY);
@@ -662,6 +728,34 @@ export default function App() {
       return [];
     }
   });
+
+  const [publicBids, setPublicBids] = useState<PublicBidItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(PUBLIC_BIDS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [certificates, setCertificates] = useState<CompanyCertificateItem[]>(
+    () => {
+      try {
+        const saved = localStorage.getItem(CERTIFICATES_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    }
+  );
 
   const [companyProfile, setCompanyProfile] = useState<CompanyProfile>(() => {
     try {
@@ -716,9 +810,50 @@ export default function App() {
     }
   };
 
+  const [browserNotificationSettings, setBrowserNotificationSettings] =
+    useState<BrowserNotificationSettings>(() => {
+      try {
+        const saved = localStorage.getItem(
+          BROWSER_NOTIFICATION_SETTINGS_STORAGE_KEY
+        );
+        if (saved) {
+          return normalizeBrowserNotificationSettings(JSON.parse(saved));
+        }
+        return DEFAULT_BROWSER_NOTIFICATION_SETTINGS;
+      } catch {
+        return DEFAULT_BROWSER_NOTIFICATION_SETTINGS;
+      }
+    });
+
+  const browserNotificationSettingsRef = useRef<BrowserNotificationSettings>(
+    browserNotificationSettings
+  );
+  useEffect(() => {
+    browserNotificationSettingsRef.current = browserNotificationSettings;
+  }, [browserNotificationSettings]);
+
+  const handleUpdateBrowserNotificationSettings = (
+    next: BrowserNotificationSettings
+  ) => {
+    const normalized = normalizeBrowserNotificationSettings(next);
+    setBrowserNotificationSettings(normalized);
+    browserNotificationSettingsRef.current = normalized;
+    try {
+      localStorage.setItem(
+        BROWSER_NOTIFICATION_SETTINGS_STORAGE_KEY,
+        JSON.stringify(normalized)
+      );
+    } catch {
+      // Ignore storage quota
+    }
+  };
+
   const triggerIncomingQuoteAlert = (params: {
     protocol: string;
     customerName: string;
+    vehicleInfo?: string;
+    partSummary?: string;
+    origin?: string;
   }) => {
     setIncomingOrderAlert({
       visible: true,
@@ -726,6 +861,22 @@ export default function App() {
       customerName: params.customerName,
     });
     playNotificationPing(soundSettingsRef.current);
+    void showIncomingQuoteBrowserNotification(
+      {
+        protocol: params.protocol,
+        customerName: params.customerName,
+        vehicleInfo: params.vehicleInfo,
+        partSummary: params.partSummary,
+        origin: params.origin,
+      },
+      browserNotificationSettingsRef.current,
+      {
+        onClick: () => {
+          navigateToTab('orders');
+          setIncomingOrderAlert((prev) => ({ ...prev, visible: false }));
+        },
+      }
+    );
   };
 
   const [rawSolicitacoesDocs, setRawSolicitacoesDocs] = useState<
@@ -1680,6 +1831,136 @@ export default function App() {
       }
     );
 
+    const customersQuery = query(
+      collection(db, 'customers'),
+      where('active', 'in', [true, false]),
+      limit(300)
+    );
+
+    const unsubscribeCustomers = onSnapshot(
+      customersQuery,
+      (snapshot) => {
+        const loaded: CustomerItem[] = [];
+        snapshot.forEach((docSnap) => {
+          loaded.push(
+            normalizeFirestoreCustomer(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        });
+        loaded.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+        setCustomers(loaded);
+        try {
+          localStorage.setItem(CUSTOMERS_STORAGE_KEY, JSON.stringify(loaded));
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'customers');
+      }
+    );
+
+    const suppliersQuery = query(
+      collection(db, 'suppliers'),
+      where('active', 'in', [true, false]),
+      limit(300)
+    );
+
+    const unsubscribeSuppliers = onSnapshot(
+      suppliersQuery,
+      (snapshot) => {
+        const loaded: SupplierItem[] = [];
+        snapshot.forEach((docSnap) => {
+          loaded.push(
+            normalizeFirestoreSupplier(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        });
+        loaded.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+        setSuppliers(loaded);
+        try {
+          localStorage.setItem(SUPPLIERS_STORAGE_KEY, JSON.stringify(loaded));
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'suppliers');
+      }
+    );
+
+    const publicBidsQuery = query(
+      collection(db, 'public_bids'),
+      where('modality', 'in', [
+        'pregao_eletronico',
+        'dispensa_eletronica',
+        'inexigibilidade',
+        'ata_registro_precos',
+        'cotacao_direta',
+      ]),
+      limit(200)
+    );
+
+    const unsubscribePublicBids = onSnapshot(
+      publicBidsQuery,
+      (snapshot) => {
+        const loaded: PublicBidItem[] = [];
+        snapshot.forEach((docSnap) => {
+          loaded.push(
+            normalizeFirestorePublicBid(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        });
+        loaded.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        setPublicBids(loaded);
+        try {
+          localStorage.setItem(PUBLIC_BIDS_STORAGE_KEY, JSON.stringify(loaded));
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'public_bids');
+      }
+    );
+
+    const certificatesQuery = query(
+      collection(db, 'company_certificates'),
+      where('active', 'in', [true, false]),
+      limit(100)
+    );
+
+    const unsubscribeCertificates = onSnapshot(
+      certificatesQuery,
+      (snapshot) => {
+        const loaded: CompanyCertificateItem[] = [];
+        snapshot.forEach((docSnap) => {
+          loaded.push(
+            normalizeFirestoreCertificate(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        });
+        loaded.sort((a, b) => (a.expiryDate || '').localeCompare(b.expiryDate || ''));
+        setCertificates(loaded);
+        try {
+          localStorage.setItem(CERTIFICATES_STORAGE_KEY, JSON.stringify(loaded));
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'company_certificates');
+      }
+    );
+
     const sellersQuery = query(
       collection(db, 'sellers'),
       where('active', 'in', [true, false]),
@@ -1871,6 +2152,11 @@ export default function App() {
                 triggerIncomingQuoteAlert({
                   protocol: ord.protocol,
                   customerName: ord.customerName,
+                  vehicleInfo: ord.vehicleInfo,
+                  partSummary: ord.items
+                    .map((i) => `${i.quantity}x ${i.name}`)
+                    .join(', '),
+                  origin: ord.origin || 'site_landing',
                 });
                 appendEvent({
                   category: 'Orçamentos',
@@ -2033,9 +2319,15 @@ export default function App() {
         if (initialSolicitacoesLoadedRef.current) {
           for (const sol of loadedSolicitacoes) {
             if (!knownSolicitacaoIdsRef.current.has(sol.id)) {
+              const matchedCanonical = canonicalRecords.find(
+                (r) => r.canonicalId === sol.id
+              );
               triggerIncomingQuoteAlert({
                 protocol: sol.protocolo,
                 customerName: sol.nome_cliente,
+                vehicleInfo: sol.dados_veiculo,
+                partSummary: sol.peca_solicitada,
+                origin: matchedCanonical?.origin || 'site_landing',
               });
             }
           }
@@ -2093,6 +2385,10 @@ export default function App() {
       unsubscribeCompanyProfile();
       unsubscribeSecuritySettings();
       unsubscribeServices();
+      unsubscribeCustomers();
+      unsubscribeSuppliers();
+      unsubscribePublicBids();
+      unsubscribeCertificates();
       unsubscribeSellers();
       unsubscribeOperationNatures();
       unsubscribeProducts();
@@ -2814,6 +3110,307 @@ export default function App() {
     }
   };
 
+  const handleSaveCustomer = async (
+    draft: Omit<CustomerItem, 'id' | 'createdAt' | 'updatedAt'>,
+    editingId?: string
+  ): Promise<{ ok: boolean; message: string; customer?: CustomerItem }> => {
+    try {
+      const nowIso = new Date().toISOString();
+      const targetId =
+        editingId ||
+        normalizeRegistrationDocId(
+          `CLI-${draft.document || draft.name}-${Date.now().toString(36)}`,
+          'CLI'
+        );
+      const existing = customers.find((c) => c.id === targetId);
+      const customerRecord: CustomerItem = {
+        id: targetId,
+        customerType: draft.customerType,
+        name: draft.name.trim(),
+        ...(draft.tradeName?.trim() ? { tradeName: draft.tradeName.trim() } : {}),
+        ...(draft.document?.trim() ? { document: draft.document.trim() } : {}),
+        ...(draft.stateRegistration?.trim()
+          ? { stateRegistration: draft.stateRegistration.trim() }
+          : {}),
+        ...(draft.phone?.trim() ? { phone: draft.phone.trim() } : {}),
+        ...(draft.contactName?.trim()
+          ? { contactName: draft.contactName.trim() }
+          : {}),
+        ...(draft.email?.trim() ? { email: draft.email.trim() } : {}),
+        ...(draft.zipCode?.trim() ? { zipCode: draft.zipCode.trim() } : {}),
+        ...(draft.address?.trim() ? { address: draft.address.trim() } : {}),
+        ...(draft.neighborhood?.trim()
+          ? { neighborhood: draft.neighborhood.trim() }
+          : {}),
+        ...(draft.cityState?.trim() ? { cityState: draft.cityState.trim() } : {}),
+        fleet: Array.isArray(draft.fleet) ? draft.fleet : [],
+        ...(draft.notes?.trim() ? { notes: draft.notes.trim() } : {}),
+        active: draft.active,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      const payload = toFirestoreCustomerPayload(customerRecord);
+      await setDoc(doc(db, 'customers', targetId), payload);
+      appendEvent({
+        category: 'Sistema',
+        action: editingId ? 'Cliente Atualizado' : 'Cliente Cadastrado',
+        description: `Cliente "${customerRecord.name}" (${customerRecord.fleet.length} veículo(s) na frota) ${editingId ? 'atualizado' : 'cadastrado'} no ERP.`,
+        reference: targetId,
+      });
+      return {
+        ok: true,
+        customer: customerRecord,
+        message: editingId
+          ? `Cliente "${customerRecord.name}" atualizado com sucesso.`
+          : `Cliente "${customerRecord.name}" cadastrado com sucesso.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'customers');
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao salvar cliente: ${err.message}`
+            : 'Não foi possível salvar o cliente no Firestore.',
+      };
+    }
+  };
+
+  const handleToggleCustomerActive = async (
+    customer: CustomerItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    return handleSaveCustomer(
+      {
+        customerType: customer.customerType,
+        name: customer.name,
+        tradeName: customer.tradeName,
+        document: customer.document,
+        stateRegistration: customer.stateRegistration,
+        phone: customer.phone,
+        contactName: customer.contactName,
+        email: customer.email,
+        zipCode: customer.zipCode,
+        address: customer.address,
+        neighborhood: customer.neighborhood,
+        cityState: customer.cityState,
+        fleet: customer.fleet,
+        notes: customer.notes,
+        active: !customer.active,
+      },
+      customer.id
+    );
+  };
+
+  const handleDeleteCustomer = async (
+    customer: CustomerItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      await deleteDoc(doc(db, 'customers', customer.id));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Cliente Removido',
+        description: `Cliente "${customer.name}" removido do cadastro.`,
+        reference: customer.id,
+      });
+      return {
+        ok: true,
+        message: `Cliente "${customer.name}" excluído do cadastro.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.DELETE, `customers/${customer.id}`);
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao excluir cliente: ${err.message}`
+            : 'Não foi possível excluir o cliente.',
+      };
+    }
+  };
+
+  const handleQuickSaveCustomerFromQuote = async (input: {
+    selectedCustomerId?: string;
+    name: string;
+    document?: string;
+    phone?: string;
+    contactName?: string;
+    zipCode?: string;
+    address?: string;
+    neighborhood?: string;
+    cityState?: string;
+    customerType?: CustomerType;
+    vehicle?: {
+      model?: string;
+      engine?: string;
+      year?: string;
+      licensePlate?: string;
+      chassis?: string;
+    };
+  }): Promise<{ ok: boolean; message: string; customer?: CustomerItem }> => {
+    const trimmedName = input.name.trim();
+    if (trimmedName.length < 2) {
+      return {
+        ok: false,
+        message: 'Informe o nome do cliente antes de salvar no cadastro.',
+      };
+    }
+
+    const existing = findMatchingCustomer(customers, {
+      id: input.selectedCustomerId,
+      document: input.document,
+      name: trimmedName,
+    });
+
+    const draft = buildCustomerDraftFromQuoteInput({
+      existing,
+      name: trimmedName,
+      document: input.document,
+      phone: input.phone,
+      contactName: input.contactName,
+      zipCode: input.zipCode,
+      address: input.address,
+      neighborhood: input.neighborhood,
+      cityState: input.cityState,
+      customerType: input.customerType,
+      vehicle: input.vehicle,
+    });
+
+    const result = await handleSaveCustomer(draft, existing?.id);
+    if (!result.ok) return result;
+    const fleetCount = result.customer?.fleet.length ?? draft.fleet.length;
+    return {
+      ...result,
+      message: existing
+        ? `Cliente "${draft.name}" atualizado no cadastro (${fleetCount} veículo(s) na frota).`
+        : `Cliente "${draft.name}" salvo no cadastro (${fleetCount} veículo(s) na frota).`,
+    };
+  };
+
+  const handleSaveSupplier = async (
+    draft: Omit<SupplierItem, 'id' | 'createdAt' | 'updatedAt'>,
+    editingId?: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const nowIso = new Date().toISOString();
+      const targetId =
+        editingId ||
+        normalizeRegistrationDocId(
+          `FORN-${draft.document || draft.name}-${Date.now().toString(36)}`,
+          'FORN'
+        );
+      const existing = suppliers.find((s) => s.id === targetId);
+      const supplierRecord: SupplierItem = {
+        id: targetId,
+        name: draft.name.trim(),
+        ...(draft.tradeName?.trim() ? { tradeName: draft.tradeName.trim() } : {}),
+        ...(draft.document?.trim() ? { document: draft.document.trim() } : {}),
+        ...(draft.stateRegistration?.trim()
+          ? { stateRegistration: draft.stateRegistration.trim() }
+          : {}),
+        ...(draft.phone?.trim() ? { phone: draft.phone.trim() } : {}),
+        ...(draft.contactName?.trim()
+          ? { contactName: draft.contactName.trim() }
+          : {}),
+        ...(draft.email?.trim() ? { email: draft.email.trim() } : {}),
+        ...(draft.zipCode?.trim() ? { zipCode: draft.zipCode.trim() } : {}),
+        ...(draft.address?.trim() ? { address: draft.address.trim() } : {}),
+        ...(draft.neighborhood?.trim()
+          ? { neighborhood: draft.neighborhood.trim() }
+          : {}),
+        ...(draft.cityState?.trim() ? { cityState: draft.cityState.trim() } : {}),
+        ...(draft.categories?.trim()
+          ? { categories: draft.categories.trim() }
+          : {}),
+        ...(draft.deliveryLeadTime?.trim()
+          ? { deliveryLeadTime: draft.deliveryLeadTime.trim() }
+          : {}),
+        ...(draft.paymentTerms?.trim()
+          ? { paymentTerms: draft.paymentTerms.trim() }
+          : {}),
+        ...(draft.notes?.trim() ? { notes: draft.notes.trim() } : {}),
+        active: draft.active,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      const payload = toFirestoreSupplierPayload(supplierRecord);
+      await setDoc(doc(db, 'suppliers', targetId), payload);
+      appendEvent({
+        category: 'Sistema',
+        action: editingId ? 'Fornecedor Atualizado' : 'Fornecedor Cadastrado',
+        description: `Fornecedor "${supplierRecord.name}" ${editingId ? 'atualizado' : 'cadastrado'} no ERP.`,
+        reference: targetId,
+      });
+      return {
+        ok: true,
+        message: editingId
+          ? `Fornecedor "${supplierRecord.name}" atualizado com sucesso.`
+          : `Fornecedor "${supplierRecord.name}" cadastrado com sucesso.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'suppliers');
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao salvar fornecedor: ${err.message}`
+            : 'Não foi possível salvar o fornecedor no Firestore.',
+      };
+    }
+  };
+
+  const handleToggleSupplierActive = async (
+    supplier: SupplierItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    return handleSaveSupplier(
+      {
+        name: supplier.name,
+        tradeName: supplier.tradeName,
+        document: supplier.document,
+        stateRegistration: supplier.stateRegistration,
+        phone: supplier.phone,
+        contactName: supplier.contactName,
+        email: supplier.email,
+        zipCode: supplier.zipCode,
+        address: supplier.address,
+        neighborhood: supplier.neighborhood,
+        cityState: supplier.cityState,
+        categories: supplier.categories,
+        deliveryLeadTime: supplier.deliveryLeadTime,
+        paymentTerms: supplier.paymentTerms,
+        notes: supplier.notes,
+        active: !supplier.active,
+      },
+      supplier.id
+    );
+  };
+
+  const handleDeleteSupplier = async (
+    supplier: SupplierItem
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      await deleteDoc(doc(db, 'suppliers', supplier.id));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Fornecedor Removido',
+        description: `Fornecedor "${supplier.name}" removido do cadastro.`,
+        reference: supplier.id,
+      });
+      return {
+        ok: true,
+        message: `Fornecedor "${supplier.name}" excluído do cadastro.`,
+      };
+    } catch (err) {
+      reportFirestoreError(err, OperationType.DELETE, `suppliers/${supplier.id}`);
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Erro ao excluir fornecedor: ${err.message}`
+            : 'Não foi possível excluir o fornecedor.',
+      };
+    }
+  };
+
   const handleSaveSeller = async (
     draft: Omit<SellerItem, 'id' | 'createdAt' | 'updatedAt'>,
     editingId?: string
@@ -3096,6 +3693,8 @@ export default function App() {
     deliveryLeadTime: string;
     notes?: string;
     customerDetails?: {
+      name?: string;
+      phone?: string;
       document?: string;
       contactName?: string;
       address?: string;
@@ -3751,13 +4350,262 @@ export default function App() {
     [products, productCodeLastNumber]
   );
 
+  const handleSavePublicBid = async (bid: PublicBidItem, isNew: boolean) => {
+    const safeId = normalizeRegistrationDocId(bid.id, 'LIC');
+    const payload = toFirestorePublicBidPayload({ ...bid, id: safeId });
+    try {
+      await setDoc(doc(db, 'public_bids', safeId), payload);
+      appendEvent({
+        category: 'Sistema',
+        action: isNew ? 'Licitação Cadastrada' : 'Licitação Atualizada',
+        description: `Processo ${bid.processNumber} (${bid.agencyName}) ${isNew ? 'cadastrado' : 'atualizado'}.`,
+        reference: safeId,
+      });
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'public_bids');
+      throw err;
+    }
+  };
+
+  const handleUpdateBidStatus = async (bidId: string, nextStatus: BidStatus) => {
+    const existing = publicBids.find((b) => b.id === bidId);
+    if (!existing) return;
+    const updated: PublicBidItem = {
+      ...existing,
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await setDoc(doc(db, 'public_bids', bidId), toFirestorePublicBidPayload(updated));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Etapa de Licitação Alterada',
+        description: `Processo ${existing.processNumber} movido para "${nextStatus}".`,
+        reference: bidId,
+      });
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, `public_bids/${bidId}`);
+    }
+  };
+
+  const handleDeletePublicBid = async (bidId: string) => {
+    const existing = publicBids.find((b) => b.id === bidId);
+    try {
+      await deleteDoc(doc(db, 'public_bids', bidId));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Licitação Excluída',
+        description: `Processo ${existing?.processNumber || bidId} removido.`,
+        reference: bidId,
+      });
+    } catch (err) {
+      reportFirestoreError(err, OperationType.DELETE, `public_bids/${bidId}`);
+    }
+  };
+
+  const handleCreateOrderFromBid = async (
+    bid: PublicBidItem
+  ): Promise<{ ok: boolean; orderId?: string; message?: string }> => {
+    const mappedItems: OrderItem[] = bid.items.map((item, idx) => ({
+      lineId: item.id || `bid-line-${idx + 1}`,
+      sku:
+        item.catalogSku ||
+        (item.itemType === 'service'
+          ? `SVR-AV-${String(idx + 1).padStart(2, '0')}`
+          : `PC-AV-${String(idx + 1).padStart(2, '0')}`),
+      name: item.description,
+      quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
+      unitPrice: Math.max(0, Number(item.bidUnitPrice) || 0),
+      unitCost: Math.max(0, Number(item.costUnitPrice) || 0),
+      itemType: item.itemType,
+      ...(item.brandModel ? { brand: item.brandModel } : {}),
+      ...(item.catalogProductId ? { catalogProductId: item.catalogProductId } : {}),
+      ...(item.catalogSku ? { catalogSku: item.catalogSku } : {}),
+      ...(item.serviceId ? { serviceId: item.serviceId } : {}),
+    }));
+
+    const summary =
+      mappedItems.length > 0
+        ? mappedItems.map((it) => `${it.quantity}x ${it.name}`).join(' | ')
+        : bid.objectSummary;
+
+    const obsParts = [
+      `ORIGEM LICITAÇÃO: ${bid.processNumber}`,
+      bid.commitmentNumber ? `NOTA DE EMPENHO (NE): ${bid.commitmentNumber}` : '',
+      bid.contractNumber ? `CONTRATO/ARP: ${bid.contractNumber}` : '',
+      bid.uasgOrPortal ? `PORTAL/UASG: ${bid.uasgOrPortal}` : '',
+      bid.notes || '',
+    ].filter(Boolean);
+
+    const res = await handleCreateCustomSolicitacao({
+      nome_cliente: bid.agencyName,
+      whatsapp: bid.agencyPhone || '',
+      cpf_cnpj: bid.agencyCnpj || '',
+      contato: bid.agencyContact || '',
+      cidade_uf: bid.agencyCityState || '',
+      dados_veiculo: `Licitação ${bid.processNumber}${bid.commitmentNumber ? ` · NE ${bid.commitmentNumber}` : ''}`,
+      peca_solicitada: summary,
+      items: mappedItems,
+      observacoes: obsParts.join(' | '),
+    });
+
+    if (!res.ok || !res.createdOrder) {
+      return {
+        ok: false,
+        message: res.errorMessage || 'Falha ao gerar pedido a partir da licitação.',
+      };
+    }
+
+    const createdProtocol = res.createdOrder.protocol || res.createdOrder.id;
+    const updatedBid: PublicBidItem = {
+      ...bid,
+      linkedOrderId: createdProtocol,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await setDoc(doc(db, 'public_bids', bid.id), toFirestorePublicBidPayload(updatedBid));
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, `public_bids/${bid.id}`);
+    }
+
+    return {
+      ok: true,
+      orderId: createdProtocol,
+      message: `Pedido ${createdProtocol} gerado em Orçamentos & Pedidos com ${mappedItems.length} item(ns) para baixa de estoque.`,
+    };
+  };
+
+  const handleSaveCertificate = async (
+    cert: CompanyCertificateItem,
+    isNew: boolean
+  ) => {
+    const safeId = normalizeRegistrationDocId(cert.id, 'CERT');
+    const payload = toFirestoreCertificatePayload({ ...cert, id: safeId });
+    try {
+      await setDoc(doc(db, 'company_certificates', safeId), payload);
+      appendEvent({
+        category: 'Sistema',
+        action: isNew ? 'Certidão Cadastrada' : 'Certidão Atualizada',
+        description: `Certidão "${cert.name}" (validade ${cert.expiryDate}) ${isNew ? 'cadastrada' : 'atualizada'}.`,
+        reference: safeId,
+      });
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, 'company_certificates');
+      throw err;
+    }
+  };
+
+  const handleToggleCertificateActive = async (certId: string) => {
+    const existing = certificates.find((c) => c.id === certId);
+    if (!existing) return;
+    const updated: CompanyCertificateItem = {
+      ...existing,
+      active: !existing.active,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await setDoc(
+        doc(db, 'company_certificates', certId),
+        toFirestoreCertificatePayload(updated)
+      );
+    } catch (err) {
+      reportFirestoreError(
+        err,
+        OperationType.WRITE,
+        `company_certificates/${certId}`
+      );
+    }
+  };
+
+  const handleDeleteCertificate = async (certId: string) => {
+    try {
+      await deleteDoc(doc(db, 'company_certificates', certId));
+    } catch (err) {
+      reportFirestoreError(
+        err,
+        OperationType.DELETE,
+        `company_certificates/${certId}`
+      );
+    }
+  };
+
+  const handleSeedSuggestedCertificates = async (): Promise<number> => {
+    const existingNames = new Set(
+      certificates.map((c) => c.name.trim().toLowerCase())
+    );
+    let added = 0;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const issueIso = nowIso.slice(0, 10);
+
+    for (let i = 0; i < SUGGESTED_CERTIFICATES.length; i++) {
+      const tpl = SUGGESTED_CERTIFICATES[i];
+      if (existingNames.has(tpl.name.trim().toLowerCase())) continue;
+      const expiryDate = new Date(
+        now.getTime() + tpl.defaultDaysValid * 24 * 60 * 60 * 1000
+      )
+        .toISOString()
+        .slice(0, 10);
+      const id = normalizeRegistrationDocId(
+        `CERT-L14133-${String(i + 1).padStart(2, '0')}`,
+        'CERT'
+      );
+      const item: CompanyCertificateItem = {
+        id,
+        name: tpl.name,
+        issuer: tpl.issuer,
+        issueDate: issueIso,
+        expiryDate,
+        ...(tpl.portalUrl ? { portalUrl: tpl.portalUrl } : {}),
+        notes: tpl.notes,
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      try {
+        await setDoc(
+          doc(db, 'company_certificates', id),
+          toFirestoreCertificatePayload(item)
+        );
+        added += 1;
+      } catch (err) {
+        reportFirestoreError(err, OperationType.WRITE, 'company_certificates');
+      }
+    }
+    return added;
+  };
+
+  const activeBidsCount = useMemo(
+    () => publicBids.filter((b) => !isTerminalBidStatus(b.status)).length,
+    [publicBids]
+  );
+
+  const biddingAlertsCount = useMemo(() => {
+    let alerts = 0;
+    for (const cert of certificates) {
+      if (!cert.active) continue;
+      const st = getCertificateExpiryStatus(cert.expiryDate);
+      if (st.status === 'expired' || st.status === 'expiring_soon') {
+        alerts += 1;
+      }
+    }
+    for (const bid of publicBids) {
+      const dl = getDeliveryDeadlineStatus(bid.deliveryDeadlineDate, bid.status);
+      if (dl.urgent || dl.overdue) {
+        alerts += 1;
+      }
+    }
+    return alerts;
+  }, [certificates, publicBids]);
+
   const viewTitles: Record<ActiveTab, string> = {
     dashboard: 'Visão Geral / Dashboard Operacional',
     orders: 'Central Unificada de Orçamentos & Pedidos',
     history: 'Histórico de Pedidos Concluídos & Cancelados',
+    bidding: 'Licitações, Empenhos & Certidões (Lei 14.133/2021)',
     catalog: 'Catálogo de Peças & Controle de Estoque',
     services: 'Cadastro de Serviços & Mão de Obra',
-    cadastros: 'Cadastros Comerciais & Fiscais (Vendedores e Naturezas)',
+    cadastros: 'Cadastros Comerciais & Fiscais (Clientes, Fornecedores, Vendedores e CFOP)',
     form: editingProduct
       ? `Editando Peça: ${editingProduct.sku}`
       : 'Novo Cadastro de Produto',
@@ -3825,9 +4673,16 @@ export default function App() {
         activeOrdersCount={activeOrdersCount}
         historyOrdersCount={historyOrdersCount}
         overdue24hCount={overdue24hCount}
+        biddingCount={activeBidsCount}
+        biddingAlertsCount={biddingAlertsCount}
         productsCount={products.length}
         servicesCount={services.length}
-        cadastrosCount={sellers.length + operationNatures.length}
+        cadastrosCount={
+          customers.length +
+          suppliers.length +
+          sellers.length +
+          operationNatures.length
+        }
         eventsCount={events.length}
         migrationPendingCount={migrationPendingCount}
         cloudBackupsCount={cloudSnapshots.length}
@@ -3972,6 +4827,8 @@ export default function App() {
             onSwitchToHistoryTab={() => navigateToTab('history')}
             companyProfile={companyProfile}
             sellers={sellers}
+            customers={customers}
+            onQuickSaveCustomer={handleQuickSaveCustomerFromQuote}
             catalogProducts={products}
             catalogServices={services}
           />
@@ -4003,6 +4860,26 @@ export default function App() {
             onDeleteOrder={handleDeleteOrder}
             onSwitchToActiveTab={() => navigateToTab('orders')}
             companyProfile={companyProfile}
+          />
+        )}
+
+        {activeTab === 'bidding' && (
+          <BiddingView
+            bids={publicBids}
+            certificates={certificates}
+            customers={customers}
+            products={products}
+            services={services}
+            companyProfile={companyProfile}
+            onSaveBid={handleSavePublicBid}
+            onUpdateBidStatus={handleUpdateBidStatus}
+            onDeleteBid={handleDeletePublicBid}
+            onCreateOrderFromBid={handleCreateOrderFromBid}
+            onOpenOrdersTab={() => navigateToTab('orders')}
+            onSaveCertificate={handleSaveCertificate}
+            onToggleCertificateActive={handleToggleCertificateActive}
+            onDeleteCertificate={handleDeleteCertificate}
+            onSeedSuggestedCertificates={handleSeedSuggestedCertificates}
           />
         )}
 
@@ -4039,8 +4916,16 @@ export default function App() {
 
         {activeTab === 'cadastros' && (
           <CadastrosView
+            customers={customers}
+            suppliers={suppliers}
             sellers={sellers}
             operationNatures={operationNatures}
+            onSaveCustomer={handleSaveCustomer}
+            onToggleCustomerActive={handleToggleCustomerActive}
+            onDeleteCustomer={handleDeleteCustomer}
+            onSaveSupplier={handleSaveSupplier}
+            onToggleSupplierActive={handleToggleSupplierActive}
+            onDeleteSupplier={handleDeleteSupplier}
             onSaveSeller={handleSaveSeller}
             onToggleSellerActive={handleToggleSellerActive}
             onDeleteSeller={handleDeleteSeller}
@@ -4097,6 +4982,11 @@ export default function App() {
           <SettingsBackupsView
             soundSettings={soundSettings}
             onUpdateSoundSettings={handleUpdateSoundSettings}
+            browserNotificationSettings={browserNotificationSettings}
+            onUpdateBrowserNotificationSettings={
+              handleUpdateBrowserNotificationSettings
+            }
+            onOpenOrdersFromNotification={() => navigateToTab('orders')}
             cloudSnapshots={cloudSnapshots}
             isLoadingSnapshots={isLoadingSnapshots}
             snapshotsError={snapshotsError}
@@ -4135,6 +5025,8 @@ export default function App() {
             catalogProducts={products}
             catalogServices={services}
             sellers={sellers}
+            customers={customers}
+            onQuickSaveCustomer={handleQuickSaveCustomerFromQuote}
             operationNatures={operationNatures}
             companyProfile={companyProfile}
             remoteConflict={activeQuoteConflict}

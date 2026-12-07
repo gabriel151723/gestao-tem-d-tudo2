@@ -79,8 +79,19 @@ import {
 } from '../erp/serviceCatalog';
 import { generateQuoteClientPdf } from '../erp/quotePdfGenerator';
 import type { SellerItem } from '../erp/auxiliaryRegistrations';
+import type {
+  CustomerFleetVehicle,
+  CustomerItem,
+  CustomerType,
+} from '../erp/customerSupplierRegistrations';
+import type { CepLookupResult, CnpjLookupResult } from '../erp/brazilLookup';
 import { DateRangePicker } from './DateRangePicker';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
+import {
+  CepLookupField,
+  CnpjLookupField,
+  CustomerFleetQuickPicker,
+} from './BrazilLookupInputs';
 import type { OrdersViewFilterState } from '../hooks/useErpNavigation';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import {
@@ -138,6 +149,26 @@ interface OrdersViewProps {
   onSwitchToActiveTab?: () => void;
   companyProfile?: CompanyProfile;
   sellers?: SellerItem[];
+  customers?: CustomerItem[];
+  onQuickSaveCustomer?: (data: {
+    selectedCustomerId?: string;
+    name: string;
+    document?: string;
+    phone?: string;
+    contactName?: string;
+    zipCode?: string;
+    address?: string;
+    neighborhood?: string;
+    cityState?: string;
+    customerType?: CustomerType;
+    vehicle?: {
+      model?: string;
+      engine?: string;
+      year?: string;
+      licensePlate?: string;
+      chassis?: string;
+    };
+  }) => Promise<{ ok: boolean; message: string; customer?: CustomerItem }>;
   catalogProducts?: Product[];
   catalogServices?: ServiceItem[];
 }
@@ -162,6 +193,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onSwitchToActiveTab,
   companyProfile = DEFAULT_COMPANY_PROFILE,
   sellers = [],
+  customers = [],
+  onQuickSaveCustomer,
   catalogProducts = [],
   catalogServices = [],
 }) => {
@@ -248,6 +281,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   // Modal de Registro Manual de Orçamento
   const [isNewModalOpen, setIsNewModalOpen] = useState<boolean>(false);
+  const [selectedManualCustomerId, setSelectedManualCustomerId] = useState<string>('');
+  const [manualCustomerTypeHint, setManualCustomerTypeHint] = useState<
+    CustomerType | undefined
+  >(undefined);
+  const [isSavingManualCustomer, setIsSavingManualCustomer] =
+    useState<boolean>(false);
+  const [manualSaveCustomerFeedback, setManualSaveCustomerFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [autoSaveCustomerOnManualQuote, setAutoSaveCustomerOnManualQuote] =
+    useState<boolean>(false);
   const [newCustomerName, setNewCustomerName] = useState<string>('');
   const [newWhatsapp, setNewWhatsapp] = useState<string>('');
   const [newCustomerDocument, setNewCustomerDocument] = useState<string>('');
@@ -931,6 +976,34 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       const createdCustomer = newCustomerName.trim();
       const createdOrder = res && 'createdOrder' in res ? res.createdOrder : undefined;
 
+      if (autoSaveCustomerOnManualQuote && onQuickSaveCustomer) {
+        await onQuickSaveCustomer({
+          selectedCustomerId: selectedManualCustomerId || undefined,
+          name: createdCustomer,
+          document: newCustomerDocument.trim() || undefined,
+          phone: newWhatsapp.trim() || undefined,
+          contactName: newCustomerContact.trim() || undefined,
+          zipCode: newCustomerZipCode.trim() || undefined,
+          address: newCustomerAddress.trim() || undefined,
+          neighborhood: newCustomerNeighborhood.trim() || undefined,
+          cityState: newCustomerCityState.trim() || undefined,
+          customerType: manualCustomerTypeHint,
+          vehicle: cleanModel
+            ? {
+                model: cleanModel,
+                engine: cleanEngine || undefined,
+                year: cleanYear || undefined,
+                licensePlate: cleanPlate || undefined,
+                chassis: cleanChassis || undefined,
+              }
+            : undefined,
+        });
+      }
+
+      setSelectedManualCustomerId('');
+      setManualCustomerTypeHint(undefined);
+      setManualSaveCustomerFeedback(null);
+      setAutoSaveCustomerOnManualQuote(false);
       setNewCustomerName('');
       setNewWhatsapp('');
       setNewCustomerDocument('');
@@ -1720,11 +1793,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       )}
                     </div>
 
-                    <h4 className="text-base font-bold text-white">
+                    <h4 className="text-base font-bold text-white break-words">
                       {order.customerName}
                     </h4>
 
-                    <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-300 pt-0.5">
                       {phoneValidation.valid ? (
                         <span className="inline-flex items-center gap-1.5">
                           <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -1741,24 +1814,65 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           <span>WhatsApp ausente/inválido</span>
                         </span>
                       )}
+                      {order.customerDocument && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-600">
+                            &middot;
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-200">
+                            CPF/CNPJ: {order.customerDocument}
+                          </span>
+                        </>
+                      )}
+                      {order.customerContact && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-600">
+                            &middot;
+                          </span>
+                          <span className="break-words">
+                            Contato: {order.customerContact}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true" className="text-slate-600">
                         &middot;
                       </span>
-                      <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1.5 break-words">
                         <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>{order.cityState}</span>
+                        <span>
+                          {[
+                            order.customerAddress,
+                            order.customerNeighborhood,
+                            order.customerZipCode
+                              ? `CEP ${order.customerZipCode}`
+                              : '',
+                            order.cityState,
+                          ]
+                            .filter(Boolean)
+                            .join(' — ')}
+                        </span>
                       </span>
+                      {order.sellerName && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-600">
+                            &middot;
+                          </span>
+                          <span className="text-slate-300">
+                            Vendedor: <strong className="text-white font-medium">{order.sellerName}</strong>
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true" className="text-slate-600">
                         &middot;
                       </span>
-                      <span className="inline-flex items-center gap-1.5 text-emerald-300 font-medium">
+                      <span className="inline-flex items-center gap-1.5 text-emerald-300 font-medium break-words">
                         <Truck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         <span>Veículo/Máquina: {order.vehicleInfo}</span>
                       </span>
                     </div>
 
                     {order.notes && (
-                      <p className="text-xs text-slate-400 pt-1">
+                      <p className="text-xs text-slate-400 pt-1 break-words">
                         Observação:{' '}
                         <span className="text-slate-200">{order.notes}</span>
                       </p>
@@ -2433,6 +2547,105 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   </span>
                 </div>
 
+                <CustomerFleetQuickPicker
+                  customers={customers}
+                  selectedCustomerId={selectedManualCustomerId}
+                  onSelectCustomer={(customer) => {
+                    setSelectedManualCustomerId(customer.id);
+                    setManualCustomerTypeHint(customer.customerType);
+                    setNewCustomerName(customer.name);
+                    if (customer.phone) setNewWhatsapp(customer.phone);
+                    setNewCustomerDocument(customer.document || '');
+                    setNewCustomerContact(customer.contactName || '');
+                    setNewCustomerAddress(customer.address || '');
+                    setNewCustomerNeighborhood(customer.neighborhood || '');
+                    setNewCustomerZipCode(customer.zipCode || '');
+                    setNewCustomerCityState(customer.cityState || '');
+                    setManualSaveCustomerFeedback(null);
+                    if (customer.fleet.length === 1) {
+                      const v = customer.fleet[0];
+                      setNewVehicleModel(v.model);
+                      setNewVehicleEngine(v.engine || '');
+                      setNewVehicleYear(v.year || '');
+                      setNewVehiclePlate(v.licensePlate || '');
+                      setNewVehicleChassis(v.chassis || '');
+                    }
+                  }}
+                  onClearSelectedCustomer={() => {
+                    setSelectedManualCustomerId('');
+                    setManualCustomerTypeHint(undefined);
+                  }}
+                  onSelectFleetVehicle={(vehicle: CustomerFleetVehicle) => {
+                    setNewVehicleModel(vehicle.model);
+                    setNewVehicleEngine(vehicle.engine || '');
+                    setNewVehicleYear(vehicle.year || '');
+                    setNewVehiclePlate(vehicle.licensePlate || '');
+                    setNewVehicleChassis(vehicle.chassis || '');
+                  }}
+                  onSaveCurrentToDirectory={
+                    onQuickSaveCustomer
+                      ? async () => {
+                          if (!newCustomerName.trim()) {
+                            setManualSaveCustomerFeedback({
+                              type: 'error',
+                              message:
+                                'Informe ao menos o Nome do Cliente antes de salvar no cadastro.',
+                            });
+                            return;
+                          }
+                          setIsSavingManualCustomer(true);
+                          setManualSaveCustomerFeedback(null);
+                          try {
+                            const result = await onQuickSaveCustomer({
+                              selectedCustomerId:
+                                selectedManualCustomerId || undefined,
+                              name: newCustomerName.trim(),
+                              document: newCustomerDocument.trim() || undefined,
+                              phone: newWhatsapp.trim() || undefined,
+                              contactName: newCustomerContact.trim() || undefined,
+                              zipCode: newCustomerZipCode.trim() || undefined,
+                              address: newCustomerAddress.trim() || undefined,
+                              neighborhood:
+                                newCustomerNeighborhood.trim() || undefined,
+                              cityState: newCustomerCityState.trim() || undefined,
+                              customerType: manualCustomerTypeHint,
+                              vehicle: newVehicleModel.trim()
+                                ? {
+                                    model: newVehicleModel.trim(),
+                                    engine: newVehicleEngine.trim() || undefined,
+                                    year: newVehicleYear.trim() || undefined,
+                                    licensePlate:
+                                      newVehiclePlate.trim().toUpperCase() ||
+                                      undefined,
+                                    chassis:
+                                      newVehicleChassis.trim().toUpperCase() ||
+                                      undefined,
+                                  }
+                                : undefined,
+                            });
+                            if (result.ok && result.customer) {
+                              setSelectedManualCustomerId(result.customer.id);
+                            }
+                            setManualSaveCustomerFeedback({
+                              type: result.ok ? 'success' : 'error',
+                              message: result.message,
+                            });
+                          } finally {
+                            setIsSavingManualCustomer(false);
+                          }
+                        }
+                      : undefined
+                  }
+                  isSavingToDirectory={isSavingManualCustomer}
+                  saveDirectoryFeedback={manualSaveCustomerFeedback}
+                  canSaveCurrent={Boolean(newCustomerName.trim())}
+                  saveButtonLabel={
+                    selectedManualCustomerId
+                      ? 'Atualizar Cliente & Frota'
+                      : 'Salvar no Cadastro de Clientes'
+                  }
+                />
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
                   <div className="sm:col-span-2 lg:col-span-3">
                     <label
@@ -2598,22 +2811,35 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       data-testid="manual-extra-fields-panel"
                       className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 mt-2 border-t border-slate-800/80"
                     >
-                      <div>
+                      <div className="sm:col-span-2">
                         <label
                           htmlFor="manual-quote-document"
                           className="block text-[11px] text-slate-400 mb-1"
                         >
-                          CPF / CNPJ
+                          CPF / CNPJ (14 dígitos preenche empresa ou órgão público)
                         </label>
-                        <input
+                        <CnpjLookupField
                           id="manual-quote-document"
-                          type="text"
+                          compact
                           value={newCustomerDocument}
-                          onChange={(e) =>
-                            setNewCustomerDocument(e.target.value)
-                          }
-                          placeholder="00.000.000/0001-00"
-                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none"
+                          onChange={setNewCustomerDocument}
+                          onCnpjFound={(res: CnpjLookupResult) => {
+                            setNewCustomerDocument(res.cnpj);
+                            if (res.razaoSocial) setNewCustomerName(res.razaoSocial);
+                            if (res.phone && !newWhatsapp.trim()) {
+                              setNewWhatsapp(res.phone);
+                            }
+                            if (res.zipCode) setNewCustomerZipCode(res.zipCode);
+                            if (res.address) setNewCustomerAddress(res.address);
+                            if (res.neighborhood) {
+                              setNewCustomerNeighborhood(res.neighborhood);
+                            }
+                            if (res.cityState) setNewCustomerCityState(res.cityState);
+                            setManualCustomerTypeHint(
+                              res.isPublicAgency ? 'orgao_publico' : 'empresa_privada'
+                            );
+                          }}
+                          dataTestId="manual-quote-cnpj-input"
                         />
                       </div>
 
@@ -2630,7 +2856,31 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           value={newCustomerContact}
                           onChange={(e) => setNewCustomerContact(e.target.value)}
                           placeholder="Ex: João / Compras"
-                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="manual-quote-zip"
+                          className="block text-[11px] text-slate-400 mb-1"
+                        >
+                          CEP (Busca automática)
+                        </label>
+                        <CepLookupField
+                          id="manual-quote-zip"
+                          compact
+                          value={newCustomerZipCode}
+                          onChange={setNewCustomerZipCode}
+                          onAddressFound={(res: CepLookupResult) => {
+                            setNewCustomerZipCode(res.cep);
+                            if (res.address) setNewCustomerAddress(res.address);
+                            if (res.neighborhood) {
+                              setNewCustomerNeighborhood(res.neighborhood);
+                            }
+                            if (res.cityState) setNewCustomerCityState(res.cityState);
+                          }}
+                          dataTestId="manual-quote-cep-input"
                         />
                       </div>
 
@@ -2675,30 +2925,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                           htmlFor="manual-quote-city-state"
                           className="block text-[11px] text-slate-400 mb-1"
                         >
-                          CEP / Cidade / UF
+                          Cidade / UF
                         </label>
-                        <div className="flex gap-1.5">
-                          <input
-                            id="manual-quote-zip"
-                            type="text"
-                            value={newCustomerZipCode}
-                            onChange={(e) =>
-                              setNewCustomerZipCode(e.target.value)
-                            }
-                            placeholder="CEP"
-                            className="w-24 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs font-mono text-white outline-none"
-                          />
-                          <input
-                            id="manual-quote-city-state"
-                            type="text"
-                            value={newCustomerCityState}
-                            onChange={(e) =>
-                              setNewCustomerCityState(e.target.value)
-                            }
-                            placeholder="Salvador / BA"
-                            className="flex-1 min-w-0 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs text-white outline-none"
-                          />
-                        </div>
+                        <input
+                          id="manual-quote-city-state"
+                          type="text"
+                          value={newCustomerCityState}
+                          onChange={(e) =>
+                            setNewCustomerCityState(e.target.value)
+                          }
+                          placeholder="Salvador - BA"
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                        />
                       </div>
 
                       <div>
@@ -2754,6 +2992,22 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         />
                       </div>
                     </div>
+                  )}
+
+                  {onQuickSaveCustomer && (
+                    <label className="mt-2.5 pt-2 border-t border-slate-800/70 flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoSaveCustomerOnManualQuote}
+                        onChange={(e) =>
+                          setAutoSaveCustomerOnManualQuote(e.target.checked)
+                        }
+                        className="w-3.5 h-3.5 rounded border-slate-600 bg-[#111827] accent-orange-500 cursor-pointer"
+                      />
+                      <span>
+                        Salvar/atualizar este cliente e veículo automaticamente no Cadastro de Clientes ao gravar o orçamento
+                      </span>
+                    </label>
                   )}
                 </div>
               </div>

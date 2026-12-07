@@ -1070,6 +1070,306 @@
         "updatedAt",
         "updatedByEmail"
       ]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Cliente comercial ou órgão público cadastrado com endereço via CEP/CNPJ e lista de frota de veículos e máquinas.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerType": {
+          "type": "string",
+          "enum": [
+            "orgao_publico",
+            "empresa_privada",
+            "consumidor_pf"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "tradeName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "document": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "stateRegistration": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "contactName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "zipCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "neighborhood": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "cityState": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "fleet": {
+          "type": "array",
+          "description": "Lista limitada de até 50 veículos ou máquinas pertencentes à frota do cliente."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "id",
+        "customerType",
+        "name",
+        "fleet",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Fornecedor de peças, mangueiras ou serviços cadastrado para cotações e compras do ERP.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "tradeName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "document": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "stateRegistration": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "contactName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "zipCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "neighborhood": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "cityState": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "categories": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "deliveryLeadTime": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "paymentTerms": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicBid": {
+      "title": "PublicBid",
+      "description": "Processo licitatório, dispensa, ata de registro de preços (ARP) ou nota de empenho para vendas ao setor público.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "processNumber": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "modality": {
+          "type": "string",
+          "enum": [
+            "pregao_eletronico",
+            "dispensa_eletronica",
+            "inexigibilidade",
+            "ata_registro_precos",
+            "cotacao_direta"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "captado",
+            "em_montagem",
+            "proposta_enviada",
+            "em_disputa",
+            "homologado_aguardando_empenho",
+            "empenhado",
+            "em_entrega",
+            "faturado_aguardando_pagamento",
+            "pago_concluido",
+            "perdido_desclassificado",
+            "cancelado"
+          ]
+        },
+        "uasgOrPortal": { "type": "string", "maxLength": 120 },
+        "objectSummary": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "agencyName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "agencyCnpj": { "type": "string", "maxLength": 40 },
+        "agencyCityState": { "type": "string", "maxLength": 120 },
+        "agencyContact": { "type": "string", "maxLength": 120 },
+        "agencyPhone": { "type": "string", "maxLength": 40 },
+        "sessionDate": { "type": "string", "maxLength": 40 },
+        "proposalValidityDays": { "type": "number" },
+        "contractNumber": { "type": "string", "maxLength": 80 },
+        "contractEndDate": { "type": "string", "maxLength": 40 },
+        "commitmentNumber": { "type": "string", "maxLength": 80 },
+        "commitmentDate": { "type": "string", "maxLength": 40 },
+        "deliveryDeadlineDate": { "type": "string", "maxLength": 40 },
+        "nfeNumber": { "type": "string", "maxLength": 60 },
+        "paymentForecastDate": { "type": "string", "maxLength": 40 },
+        "linkedOrderId": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "required": [
+        "id",
+        "processNumber",
+        "modality",
+        "status",
+        "objectSummary",
+        "agencyName",
+        "proposalValidityDays",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyCertificate": {
+      "title": "CompanyCertificate",
+      "description": "Certidão negativa (CND Federal, FGTS, CNDT, SEFAZ, Municipal, SICAF) e controle de vencimento para habilitação em licitações.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "issuer": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "certificateNumber": { "type": "string", "maxLength": 100 },
+        "issueDate": { "type": "string", "maxLength": 40 },
+        "expiryDate": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "portalUrl": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "required": [
+        "id",
+        "name",
+        "issuer",
+        "expiryDate",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1096,6 +1396,30 @@
         "$ref": "#/entities/OperationNature"
       },
       "description": "Cadastro administrativo de naturezas de operação e CFOP padrão para uso exclusivo em NF-e."
+    },
+    "/customers/{customerId}": {
+      "schema": {
+        "$ref": "#/entities/Customer"
+      },
+      "description": "Cadastro administrativo de clientes (consumidores, empresas privadas e órgãos públicos) e suas frotas de veículos/máquinas."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": {
+        "$ref": "#/entities/Supplier"
+      },
+      "description": "Cadastro administrativo de fornecedores comerciais de peças e serviços."
+    },
+    "/public_bids/{bidId}": {
+      "schema": {
+        "$ref": "#/entities/PublicBid"
+      },
+      "description": "Controle de licitações públicas, dispensas, atas de registro de preços (ARP), empenhos e entregas."
+    },
+    "/company_certificates/{certId}": {
+      "schema": {
+        "$ref": "#/entities/CompanyCertificate"
+      },
+      "description": "Controle de certidões negativas (CNDs) e documentos de habilitação para licitações e recebimento de empenhos."
     },
     "/product_internal_costs/{productId}": {
       "schema": {

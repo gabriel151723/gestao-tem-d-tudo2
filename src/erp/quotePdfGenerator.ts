@@ -623,6 +623,7 @@ export function generateQuoteClientPdf(
       textColor: [0, 0, 0],
       fillColor: [255, 255, 255],
       valign: 'middle',
+      overflow: 'linebreak',
     },
     columnStyles: {
       0: { cellWidth: contentWidth * 0.61 },

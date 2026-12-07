@@ -146,6 +146,201 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
     }
 
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['id', 'customerType', 'name', 'fleet', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'customerType',
+          'name',
+          'tradeName',
+          'document',
+          'stateRegistration',
+          'phone',
+          'contactName',
+          'email',
+          'zipCode',
+          'address',
+          'neighborhood',
+          'cityState',
+          'fleet',
+          'notes',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.customerType is string && data.customerType in ['orgao_publico', 'empresa_privada', 'consumidor_pf']
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && (!('tradeName' in data) || (data.tradeName is string && data.tradeName.size() <= 160))
+        && (!('document' in data) || (data.document is string && data.document.size() <= 40))
+        && (!('stateRegistration' in data) || (data.stateRegistration is string && data.stateRegistration.size() <= 40))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('contactName' in data) || (data.contactName is string && data.contactName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('zipCode' in data) || (data.zipCode is string && data.zipCode.size() <= 20))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 200))
+        && (!('neighborhood' in data) || (data.neighborhood is string && data.neighborhood.size() <= 120))
+        && (!('cityState' in data) || (data.cityState is string && data.cityState.size() <= 120))
+        && data.fleet is list && data.fleet.size() <= 50 && (data.fleet.size() == 0 || data.fleet[0] is map)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600))
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['id', 'name', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'tradeName',
+          'document',
+          'stateRegistration',
+          'phone',
+          'contactName',
+          'email',
+          'zipCode',
+          'address',
+          'neighborhood',
+          'cityState',
+          'categories',
+          'deliveryLeadTime',
+          'paymentTerms',
+          'notes',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && (!('tradeName' in data) || (data.tradeName is string && data.tradeName.size() <= 160))
+        && (!('document' in data) || (data.document is string && data.document.size() <= 40))
+        && (!('stateRegistration' in data) || (data.stateRegistration is string && data.stateRegistration.size() <= 40))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('contactName' in data) || (data.contactName is string && data.contactName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('zipCode' in data) || (data.zipCode is string && data.zipCode.size() <= 20))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 200))
+        && (!('neighborhood' in data) || (data.neighborhood is string && data.neighborhood.size() <= 120))
+        && (!('cityState' in data) || (data.cityState is string && data.cityState.size() <= 120))
+        && (!('categories' in data) || (data.categories is string && data.categories.size() <= 240))
+        && (!('deliveryLeadTime' in data) || (data.deliveryLeadTime is string && data.deliveryLeadTime.size() <= 120))
+        && (!('paymentTerms' in data) || (data.paymentTerms is string && data.paymentTerms.size() <= 160))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600))
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
+    function isValidPublicBid(data) {
+      return data.keys().hasAll([
+        'id',
+        'processNumber',
+        'modality',
+        'status',
+        'objectSummary',
+        'agencyName',
+        'proposalValidityDays',
+        'items',
+        'createdAt',
+        'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'id',
+          'processNumber',
+          'modality',
+          'status',
+          'uasgOrPortal',
+          'objectSummary',
+          'customerId',
+          'agencyName',
+          'agencyCnpj',
+          'agencyCityState',
+          'agencyContact',
+          'agencyPhone',
+          'sessionDate',
+          'proposalValidityDays',
+          'contractNumber',
+          'contractEndDate',
+          'commitmentNumber',
+          'commitmentDate',
+          'deliveryDeadlineDate',
+          'nfeNumber',
+          'paymentForecastDate',
+          'linkedOrderId',
+          'items',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.processNumber is string && data.processNumber.size() >= 2 && data.processNumber.size() <= 80
+        && data.modality is string && data.modality in ['pregao_eletronico', 'dispensa_eletronica', 'inexigibilidade', 'ata_registro_precos', 'cotacao_direta']
+        && data.status is string && data.status in [
+          'captado',
+          'em_montagem',
+          'proposta_enviada',
+          'em_disputa',
+          'homologado_aguardando_empenho',
+          'empenhado',
+          'em_entrega',
+          'faturado_aguardando_pagamento',
+          'pago_concluido',
+          'perdido_desclassificado',
+          'cancelado'
+        ]
+        && (!('uasgOrPortal' in data) || (data.uasgOrPortal is string && data.uasgOrPortal.size() <= 120))
+        && data.objectSummary is string && data.objectSummary.size() >= 3 && data.objectSummary.size() <= 500
+        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128))
+        && data.agencyName is string && data.agencyName.size() >= 2 && data.agencyName.size() <= 160
+        && (!('agencyCnpj' in data) || (data.agencyCnpj is string && data.agencyCnpj.size() <= 40))
+        && (!('agencyCityState' in data) || (data.agencyCityState is string && data.agencyCityState.size() <= 120))
+        && (!('agencyContact' in data) || (data.agencyContact is string && data.agencyContact.size() <= 120))
+        && (!('agencyPhone' in data) || (data.agencyPhone is string && data.agencyPhone.size() <= 40))
+        && (!('sessionDate' in data) || (data.sessionDate is string && data.sessionDate.size() <= 40))
+        && data.proposalValidityDays is int && data.proposalValidityDays >= 1 && data.proposalValidityDays <= 365
+        && (!('contractNumber' in data) || (data.contractNumber is string && data.contractNumber.size() <= 80))
+        && (!('contractEndDate' in data) || (data.contractEndDate is string && data.contractEndDate.size() <= 40))
+        && (!('commitmentNumber' in data) || (data.commitmentNumber is string && data.commitmentNumber.size() <= 80))
+        && (!('commitmentDate' in data) || (data.commitmentDate is string && data.commitmentDate.size() <= 40))
+        && (!('deliveryDeadlineDate' in data) || (data.deliveryDeadlineDate is string && data.deliveryDeadlineDate.size() <= 40))
+        && (!('nfeNumber' in data) || (data.nfeNumber is string && data.nfeNumber.size() <= 60))
+        && (!('paymentForecastDate' in data) || (data.paymentForecastDate is string && data.paymentForecastDate.size() <= 40))
+        && (!('linkedOrderId' in data) || (data.linkedOrderId is string && data.linkedOrderId.size() <= 128))
+        && data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
+    function isValidCompanyCertificate(data) {
+      return data.keys().hasAll(['id', 'name', 'issuer', 'expiryDate', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'issuer',
+          'certificateNumber',
+          'issueDate',
+          'expiryDate',
+          'portalUrl',
+          'notes',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.issuer is string && data.issuer.size() >= 2 && data.issuer.size() <= 120
+        && (!('certificateNumber' in data) || (data.certificateNumber is string && data.certificateNumber.size() <= 100))
+        && (!('issueDate' in data) || (data.issueDate is string && data.issueDate.size() <= 40))
+        && data.expiryDate is string && data.expiryDate.size() >= 8 && data.expiryDate.size() <= 40
+        && (!('portalUrl' in data) || (data.portalUrl is string && data.portalUrl.size() <= 300))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.active is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo'])
         && data.keys().hasOnly(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo', 'madeToOrder', 'costPrice', 'referencePrice', 'brand'])
@@ -611,6 +806,50 @@ service cloud.firestore {
         && isValidOperationNature(incoming())
         && incoming().id == existing().id;
       allow delete: if isAdmin() && isValidId(natureId);
+    }
+
+    match /customers/{customerId} {
+      allow get: if isAdmin() && isValidId(customerId);
+      allow list: if isAdmin() && existing().active in [true, false];
+      allow create: if isAdmin() && isValidId(customerId) && isValidCustomer(incoming()) && incoming().id == customerId;
+      allow update: if isAdmin()
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(customerId);
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isAdmin() && isValidId(supplierId);
+      allow list: if isAdmin() && existing().active in [true, false];
+      allow create: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == supplierId;
+      allow update: if isAdmin()
+        && isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(supplierId);
+    }
+
+    match /public_bids/{bidId} {
+      allow get: if isAdmin() && isValidId(bidId);
+      allow list: if isAdmin() && existing().modality in ['pregao_eletronico', 'dispensa_eletronica', 'inexigibilidade', 'ata_registro_precos', 'cotacao_direta'];
+      allow create: if isAdmin() && isValidId(bidId) && isValidPublicBid(incoming()) && incoming().id == bidId;
+      allow update: if isAdmin()
+        && isValidId(bidId)
+        && isValidPublicBid(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(bidId);
+    }
+
+    match /company_certificates/{certId} {
+      allow get: if isAdmin() && isValidId(certId);
+      allow list: if isAdmin() && existing().active in [true, false];
+      allow create: if isAdmin() && isValidId(certId) && isValidCompanyCertificate(incoming()) && incoming().id == certId;
+      allow update: if isAdmin()
+        && isValidId(certId)
+        && isValidCompanyCertificate(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(certId);
     }
 
     match /product_internal_costs/{productId} {

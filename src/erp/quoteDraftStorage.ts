@@ -26,6 +26,8 @@ export interface QuotePricingDraftPayload {
   vehicleYear: string;
   licensePlate: string;
   chassis: string;
+  customerName?: string;
+  customerPhone?: string;
   customerDocument: string;
   customerContact: string;
   customerAddress: string;

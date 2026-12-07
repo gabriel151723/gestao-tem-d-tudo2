@@ -1356,6 +1356,8 @@ export interface CanonicalProposalSaveParams {
   deliveryLeadTime: string;
   notes?: string;
   customerDetails?: {
+    name?: string;
+    phone?: string;
     document?: string;
     contactName?: string;
     address?: string;
@@ -1573,6 +1575,18 @@ export async function executeCanonicalProposalSave(
 
       const nextCustomer = {
         ...current.customer,
+        ...(params.customerDetails?.name?.trim()
+          ? { name: params.customerDetails.name.trim().slice(0, 160) }
+          : {}),
+        ...(params.customerDetails?.phone !== undefined &&
+        params.customerDetails.phone.trim()
+          ? {
+              phone: params.customerDetails.phone.trim().slice(0, 40),
+              phoneNormalized55: normalizePhone55(
+                params.customerDetails.phone.trim()
+              ).slice(0, 40),
+            }
+          : {}),
         ...(params.customerDetails?.cityState?.trim()
           ? { cityState: params.customerDetails.cityState.trim().slice(0, 120) }
           : {}),

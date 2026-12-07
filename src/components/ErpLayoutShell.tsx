@@ -24,6 +24,7 @@ import {
   ArrowRight,
   AlertTriangle,
   BellRing,
+  Landmark,
 } from 'lucide-react';
 import type { User } from '../firebase';
 import type { UserSoundSettings } from '../erp/erpLogic';
@@ -40,6 +41,8 @@ export interface ErpLayoutShellProps {
   activeOrdersCount: number;
   historyOrdersCount: number;
   overdue24hCount: number;
+  biddingCount?: number;
+  biddingAlertsCount?: number;
   productsCount: number;
   servicesCount: number;
   cadastrosCount?: number;
@@ -79,6 +82,8 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   activeOrdersCount,
   historyOrdersCount,
   overdue24hCount,
+  biddingCount = 0,
+  biddingAlertsCount = 0,
   productsCount,
   servicesCount,
   cadastrosCount = 0,
@@ -212,6 +217,47 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           }`}
         >
           {historyOrdersCount}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onNavigateTab('bidding')}
+        aria-current={activeTab === 'bidding' ? 'page' : undefined}
+        data-testid={
+          isMobileDrawer ? 'mobile-nav-bidding' : 'nav-bidding'
+        }
+        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
+          activeTab === 'bidding'
+            ? 'bg-orange-500 text-slate-950 font-bold'
+            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
+        }`}
+      >
+        <span className="flex items-center gap-3 min-w-0">
+          <Landmark className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">Licitações &amp; Empenhos</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5 shrink-0">
+          {biddingAlertsCount > 0 && (
+            <span
+              title={`${biddingAlertsCount} alerta(s) de certidão vencida/próxima ou prazo de entrega`}
+              className={`inline-flex items-center gap-0.5 text-[11px] font-mono font-bold tabular-nums ${
+                activeTab === 'bidding' ? 'text-rose-950' : 'text-amber-400'
+              }`}
+            >
+              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>{biddingAlertsCount}</span>
+            </span>
+          )}
+          <span
+            className={`text-xs font-mono tabular-nums ${
+              activeTab === 'bidding'
+                ? 'text-slate-950 font-bold'
+                : 'text-slate-400 font-bold'
+            }`}
+          >
+            {biddingCount}
+          </span>
         </span>
       </button>
 

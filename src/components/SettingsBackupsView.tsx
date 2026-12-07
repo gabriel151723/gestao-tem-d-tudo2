@@ -20,11 +20,22 @@ import {
   Lock,
   Building2,
   Save,
+  Bell,
+  BellOff,
+  Smartphone,
 } from 'lucide-react';
 import {
   type UserSoundSettings,
   playNotificationPing,
 } from '../erp/erpLogic';
+import {
+  DEFAULT_BROWSER_NOTIFICATION_SETTINGS,
+  getBrowserNotificationPermission,
+  requestBrowserNotificationPermission,
+  showIncomingQuoteBrowserNotification,
+  type BrowserNotificationPermissionState,
+  type BrowserNotificationSettings,
+} from '../erp/browserNotifications';
 import {
   DEFAULT_COMPANY_PROFILE,
   INVOICE_PAYMENT_TYPES,
@@ -43,10 +54,17 @@ import {
 import type { User } from '../firebase';
 import type { AdminUserRecord } from '../erp/adminAccessService';
 import { AdminAccessSettingsSection } from './AdminAccessSettingsSection';
+import { CnpjLookupField } from './BrazilLookupInputs';
+import type { CnpjLookupResult } from '../erp/brazilLookup';
 
 export interface SettingsBackupsViewProps {
   soundSettings: UserSoundSettings;
   onUpdateSoundSettings: (next: UserSoundSettings) => void;
+  browserNotificationSettings?: BrowserNotificationSettings;
+  onUpdateBrowserNotificationSettings?: (
+    next: BrowserNotificationSettings
+  ) => void;
+  onOpenOrdersFromNotification?: () => void;
   cloudSnapshots: ErpCloudBackupDocument[];
   isLoadingSnapshots: boolean;
   snapshotsError: string | null;
@@ -114,6 +132,9 @@ export interface SettingsBackupsViewProps {
 export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   soundSettings,
   onUpdateSoundSettings,
+  browserNotificationSettings = DEFAULT_BROWSER_NOTIFICATION_SETTINGS,
+  onUpdateBrowserNotificationSettings,
+  onOpenOrdersFromNotification,
   cloudSnapshots,
   isLoadingSnapshots,
   snapshotsError,
@@ -174,6 +195,15 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   };
 
   const [testedSound, setTestedSound] = useState(false);
+  const [notifPermission, setNotifPermission] =
+    useState<BrowserNotificationPermissionState>(() =>
+      getBrowserNotificationPermission()
+    );
+  const [notifFeedback, setNotifFeedback] = useState<{
+    type: 'success' | 'error' | 'info';
+    message: string;
+  } | null>(null);
+  const [requestingNotifPerm, setRequestingNotifPerm] = useState(false);
   const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
   const [isExportingJson, setIsExportingJson] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -222,6 +252,99 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
     playNotificationPing({ enabled: true, volume: soundSettings.volume });
     setTestedSound(true);
     window.setTimeout(() => setTestedSound(false), 2500);
+  };
+
+  const handleToggleBrowserNotifications = async () => {
+    if (!onUpdateBrowserNotificationSettings) return;
+    setNotifFeedback(null);
+
+    if (browserNotificationSettings.enabled) {
+      onUpdateBrowserNotificationSettings({
+        ...browserNotificationSettings,
+        enabled: false,
+      });
+      setNotifFeedback({
+        type: 'info',
+        message: 'Notificações nativas desativadas neste dispositivo.',
+      });
+      return;
+    }
+
+    setRequestingNotifPerm(true);
+    try {
+      const res = await requestBrowserNotificationPermission();
+      setNotifPermission(res.permission);
+      if (res.ok) {
+        const nextSettings: BrowserNotificationSettings = {
+          ...browserNotificationSettings,
+          enabled: true,
+        };
+        onUpdateBrowserNotificationSettings(nextSettings);
+        setNotifFeedback({ type: 'success', message: res.message });
+      } else {
+        setNotifFeedback({ type: 'error', message: res.message });
+      }
+    } finally {
+      setRequestingNotifPerm(false);
+    }
+  };
+
+  const handleTestBrowserNotification = async () => {
+    setNotifFeedback(null);
+    let currentPerm = getBrowserNotificationPermission();
+    setNotifPermission(currentPerm);
+
+    if (currentPerm !== 'granted') {
+      setRequestingNotifPerm(true);
+      try {
+        const res = await requestBrowserNotificationPermission();
+        currentPerm = res.permission;
+        setNotifPermission(currentPerm);
+        if (!res.ok) {
+          setNotifFeedback({ type: 'error', message: res.message });
+          return;
+        }
+        onUpdateBrowserNotificationSettings?.({
+          ...browserNotificationSettings,
+          enabled: true,
+        });
+      } finally {
+        setRequestingNotifPerm(false);
+      }
+    }
+
+    const result = await showIncomingQuoteBrowserNotification(
+      {
+        protocol: '#COT-TESTE',
+        customerName: 'Cliente Exemplo (Landing Page)',
+        vehicleInfo: 'Caminhão Volvo FH 540',
+        partSummary: 'Mangueira hidráulica R2AT 3/4"',
+        origin: 'site_landing',
+      },
+      { ...browserNotificationSettings, enabled: true },
+      {
+        forceTest: true,
+        onClick: () => {
+          onOpenOrdersFromNotification?.();
+        },
+      }
+    );
+
+    if (result.shown) {
+      playNotificationPing(soundSettings);
+      setNotifFeedback({
+        type: 'success',
+        message:
+          'Notificação de teste enviada! Se não apareceu na tela, verifique se o modo "Não Perturbe" do Windows ou celular está desligado.',
+      });
+    } else {
+      setNotifFeedback({
+        type: 'error',
+        message:
+          result.message ||
+          'Não foi possível exibir a notificação agora. Verifique as permissões do navegador.',
+      });
+    }
   };
 
   const handleCreateManualSnapshot = async () => {
@@ -475,15 +598,30 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  CNPJ
+                  CNPJ (Busca automática na Receita)
                 </label>
-                <input
-                  type="text"
+                <CnpjLookupField
                   value={companyDraft.cnpj}
-                  onChange={(e) =>
-                    setCompanyDraft((prev) => ({ ...prev, cnpj: e.target.value }))
+                  onChange={(val) =>
+                    setCompanyDraft((prev) => ({ ...prev, cnpj: val }))
                   }
-                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs font-mono text-white focus:outline-none focus:border-orange-500"
+                  onCnpjFound={(res: CnpjLookupResult) => {
+                    setCompanyDraft((prev) => ({
+                      ...prev,
+                      cnpj: res.cnpj,
+                      companyName: res.razaoSocial || prev.companyName,
+                      addressLine1:
+                        [res.address, res.neighborhood]
+                          .filter(Boolean)
+                          .join(' - ') || prev.addressLine1,
+                      addressLine2:
+                        [res.cityState, res.zipCode ? `CEP: ${res.zipCode}` : '']
+                          .filter(Boolean)
+                          .join(' - ') || prev.addressLine2,
+                      phones: prev.phones || res.phone,
+                    }));
+                  }}
+                  dataTestId="company-profile-cnpj-input"
                 />
               </div>
               <div>
@@ -773,6 +911,174 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Seção 1B: Notificações Nativas no Computador e Celular (Windows / Android / PWA) */}
+      {onUpdateBrowserNotificationSettings && (
+        <section
+          aria-labelledby="settings-browser-notif-heading"
+          className="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-4"
+          data-testid="settings-browser-notifications-section"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-800 pb-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${
+                  browserNotificationSettings.enabled && notifPermission === 'granted'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-400'
+                }`}
+              >
+                {browserNotificationSettings.enabled && notifPermission === 'granted' ? (
+                  <Bell className="w-5 h-5" aria-hidden="true" />
+                ) : (
+                  <BellOff className="w-5 h-5" aria-hidden="true" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <h3
+                  id="settings-browser-notif-heading"
+                  className="text-base font-bold text-white"
+                >
+                  Notificações Nativas no Computador e Celular
+                </h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Exibe um aviso na tela do Windows ou celular sempre que chegar um novo orçamento da Landing Page — mesmo se você estiver em outra aba. Ao clicar no aviso, o ERP abre direto em Orçamentos.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              disabled={requestingNotifPerm || notifPermission === 'unsupported'}
+              aria-checked={
+                browserNotificationSettings.enabled && notifPermission === 'granted'
+              }
+              aria-label="Ativar ou desativar notificações nativas do navegador"
+              data-testid="settings-browser-notif-toggle"
+              onClick={() => void handleToggleBrowserNotifications()}
+              className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors disabled:opacity-45 ${
+                browserNotificationSettings.enabled && notifPermission === 'granted'
+                  ? 'bg-emerald-500'
+                  : 'bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition ${
+                  browserNotificationSettings.enabled && notifPermission === 'granted'
+                    ? 'translate-x-5'
+                    : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+            <div className="md:col-span-7 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <Smartphone className="w-3.5 h-3.5 text-orange-400 shrink-0" aria-hidden="true" />
+                <span className="text-slate-400">Permissão neste dispositivo:</span>
+                <strong
+                  data-testid="settings-browser-notif-permission"
+                  className={
+                    notifPermission === 'granted'
+                      ? 'text-emerald-400'
+                      : notifPermission === 'denied'
+                        ? 'text-rose-400'
+                        : 'text-amber-400'
+                  }
+                >
+                  {notifPermission === 'granted'
+                    ? 'Permitido'
+                    : notifPermission === 'denied'
+                      ? 'Bloqueado no navegador'
+                      : notifPermission === 'unsupported'
+                        ? 'Não suportado neste navegador'
+                        : 'Aguardando permissão'}
+                </strong>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-xs text-slate-300">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={browserNotificationSettings.notifyOnLandingOnly}
+                    onChange={(e) =>
+                      onUpdateBrowserNotificationSettings({
+                        ...browserNotificationSettings,
+                        notifyOnLandingOnly: e.target.checked,
+                      })
+                    }
+                    className="rounded border-slate-600 bg-[#0B0F17] accent-orange-500 cursor-pointer"
+                  />
+                  <span>Somente pedidos vindos da Landing Page</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={browserNotificationSettings.onlyWhenHidden}
+                    onChange={(e) =>
+                      onUpdateBrowserNotificationSettings({
+                        ...browserNotificationSettings,
+                        onlyWhenHidden: e.target.checked,
+                      })
+                    }
+                    className="rounded border-slate-600 bg-[#0B0F17] accent-orange-500 cursor-pointer"
+                  />
+                  <span>Apenas quando eu estiver em outra aba</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="md:col-span-5 flex flex-wrap items-center justify-start md:justify-end gap-2">
+              <button
+                type="button"
+                data-testid="settings-test-browser-notif-btn"
+                disabled={requestingNotifPerm || notifPermission === 'unsupported'}
+                onClick={() => void handleTestBrowserNotification()}
+                className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45"
+              >
+                <Bell className="w-4 h-4 text-orange-400" aria-hidden="true" />
+                <span>Testar Notificação</span>
+              </button>
+            </div>
+          </div>
+
+          {notifPermission === 'denied' && (
+            <div className="bg-amber-950/50 border border-amber-500/40 rounded-lg px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Para desbloquear: clique no ícone de cadeado (ou ajustes) ao lado do endereço do site na barra do navegador, mude <strong>Notificações</strong> para <strong>Permitir</strong> e recarregue a página.
+              </span>
+            </div>
+          )}
+
+          {notifFeedback && (
+            <div
+              role={notifFeedback.type === 'error' ? 'alert' : 'status'}
+              data-testid="settings-browser-notif-feedback"
+              className={`rounded-lg px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 border ${
+                notifFeedback.type === 'success'
+                  ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+                  : notifFeedback.type === 'error'
+                    ? 'bg-rose-950/70 border-rose-500/40 text-rose-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-200'
+              }`}
+            >
+              <span>{notifFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setNotifFeedback(null)}
+                aria-label="Fechar aviso de notificação"
+                className="p-1 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Seção 2: Acesso ao Sistema (E-mail/Senha) & Equipe Administrativa */}
       <AdminAccessSettingsSection
