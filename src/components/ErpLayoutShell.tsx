@@ -65,6 +65,7 @@ export interface ErpLayoutShellProps {
   onNavigateForward: () => void;
   onToggleMobileMenu: (open: boolean) => void;
   onOpenNewProduct: () => void;
+  onOpenQuickNewQuote?: () => void;
   onToggleSound: () => void;
   onSignOut: () => void;
   onDismissFirestoreError: () => void;
@@ -102,6 +103,7 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   onNavigateForward,
   onToggleMobileMenu,
   onOpenNewProduct,
+  onOpenQuickNewQuote,
   onToggleSound,
   onSignOut,
   onDismissFirestoreError,
@@ -109,6 +111,12 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   onDismissIncomingOrder,
   children,
 }) => {
+  const isCadastrosSection =
+    activeTab === 'cadastros' ||
+    activeTab === 'catalog' ||
+    activeTab === 'services' ||
+    activeTab === 'form';
+
   const mobileDrawerRef = useAccessibleDialog<HTMLDivElement>({
     isOpen: isMobileMenuOpen,
     onClose: () => onToggleMobileMenu(false),
@@ -263,100 +271,31 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
 
       <button
         type="button"
-        onClick={() => onNavigateTab('catalog')}
-        aria-current={activeTab === 'catalog' ? 'page' : undefined}
-        data-testid={isMobileDrawer ? 'mobile-nav-catalog' : 'nav-catalog'}
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
-          activeTab === 'catalog'
-            ? 'bg-orange-500 text-slate-950 font-bold'
-            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
-        }`}
-      >
-        <span className="flex items-center gap-3 min-w-0">
-          <PackageSearch className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="truncate">Catálogo &amp; Estoque</span>
-        </span>
-        <span
-          className={`text-xs font-mono tabular-nums shrink-0 ${
-            activeTab === 'catalog'
-              ? 'text-slate-950 font-bold'
-              : 'text-slate-400'
-          }`}
-        >
-          {productsCount}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => onNavigateTab('services')}
-        aria-current={activeTab === 'services' ? 'page' : undefined}
-        data-testid={isMobileDrawer ? 'mobile-nav-services' : 'nav-services'}
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
-          activeTab === 'services'
-            ? 'bg-orange-500 text-slate-950 font-bold'
-            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
-        }`}
-      >
-        <span className="flex items-center gap-3 min-w-0">
-          <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="truncate">Cadastro de Serviços</span>
-        </span>
-        <span
-          className={`text-xs font-mono tabular-nums shrink-0 ${
-            activeTab === 'services'
-              ? 'text-slate-950 font-bold'
-              : 'text-slate-400'
-          }`}
-        >
-          {servicesCount}
-        </span>
-      </button>
-
-      <button
-        type="button"
         onClick={() => onNavigateTab('cadastros')}
-        aria-current={activeTab === 'cadastros' ? 'page' : undefined}
+        aria-current={isCadastrosSection ? 'page' : undefined}
         data-testid={isMobileDrawer ? 'mobile-nav-cadastros' : 'nav-cadastros'}
         className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
-          activeTab === 'cadastros'
+          isCadastrosSection
             ? 'bg-orange-500 text-slate-950 font-bold'
             : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
         }`}
       >
         <span className="flex items-center gap-3 min-w-0">
           <BookUser className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="truncate">Cadastros</span>
+          <span className="truncate">
+            {activeTab === 'form' && editingProductSku
+              ? `Cadastros · ${editingProductSku}`
+              : 'Cadastros'}
+          </span>
         </span>
         <span
           className={`text-xs font-mono tabular-nums shrink-0 ${
-            activeTab === 'cadastros'
+            isCadastrosSection
               ? 'text-slate-950 font-bold'
               : 'text-slate-400'
           }`}
         >
-          {cadastrosCount}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        onClick={onOpenNewProduct}
-        aria-current={activeTab === 'form' ? 'page' : undefined}
-        data-testid={isMobileDrawer ? 'mobile-nav-form' : 'nav-product-form'}
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
-          activeTab === 'form'
-            ? 'bg-orange-500 text-slate-950 font-bold'
-            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
-        }`}
-      >
-        <span className="flex items-center gap-3 min-w-0">
-          <PlusSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="truncate">
-            {editingProductSku
-              ? `Editando ${editingProductSku}`
-              : 'Novo Cadastro de Produto'}
-          </span>
+          {productsCount + servicesCount + cadastrosCount}
         </span>
       </button>
 
@@ -718,12 +657,18 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
             <button
               type="button"
               data-testid="header-new-product-btn"
-              onClick={onOpenNewProduct}
-              aria-label="Cadastrar nova peça"
+              onClick={onOpenQuickNewQuote || onOpenNewProduct}
+              aria-label={
+                onOpenQuickNewQuote
+                  ? 'Registrar novo orçamento'
+                  : 'Cadastrar nova peça'
+              }
               className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">Nova Peça</span>
+              <span className="hidden sm:inline">
+                {onOpenQuickNewQuote ? 'Novo Orçamento' : 'Nova Peça'}
+              </span>
             </button>
           </div>
         </header>
@@ -808,11 +753,90 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
         <main
           id="erp-main-content"
           tabIndex={-1}
-          className="flex-1 p-3 sm:p-6 max-w-[1440px] w-full mx-auto min-w-0 outline-none"
+          className="flex-1 p-3 sm:p-6 pb-24 lg:pb-6 max-w-[1440px] w-full mx-auto min-w-0 outline-none"
         >
           {children}
         </main>
       </div>
+
+      {/* Barra Fixa de Atalhos Rápidos no Celular */}
+      <nav
+        aria-label="Atalhos rápidos móveis"
+        data-testid="mobile-bottom-shortcut-bar"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0B0F17]/95 backdrop-blur-md border-t border-slate-800 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="grid grid-cols-5 items-center gap-1 max-w-md mx-auto">
+          <button
+            type="button"
+            onClick={() => onNavigateTab('dashboard')}
+            aria-current={activeTab === 'dashboard' ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[48px] rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+              activeTab === 'dashboard'
+                ? 'text-orange-400'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <LayoutDashboard className="w-4 h-4" aria-hidden="true" />
+            <span>Início</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab('orders')}
+            aria-current={activeTab === 'orders' ? 'page' : undefined}
+            className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[48px] rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+              activeTab === 'orders'
+                ? 'text-orange-400'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <span className="relative">
+              <ClipboardList className="w-4 h-4" aria-hidden="true" />
+              {activeOrdersCount > 0 && (
+                <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-orange-500 text-slate-950 font-mono text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {activeOrdersCount > 99 ? '99+' : activeOrdersCount}
+                </span>
+              )}
+            </span>
+            <span>Orçamentos</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mobile-bottom-new-quote-btn"
+            onClick={onOpenQuickNewQuote || (() => onNavigateTab('orders'))}
+            className="flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[48px] rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 text-[10px] font-bold transition-colors cursor-pointer shadow-lg shadow-orange-500/20"
+          >
+            <Plus className="w-5 h-5 stroke-[2.5]" aria-hidden="true" />
+            <span>Novo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab('cadastros')}
+            aria-current={isCadastrosSection ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[48px] rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+              isCadastrosSection
+                ? 'text-orange-400'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <BookUser className="w-4 h-4" aria-hidden="true" />
+            <span>Cadastros</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleMobileMenu(true)}
+            aria-expanded={isMobileMenuOpen}
+            className="flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[48px] rounded-lg text-[10px] font-semibold text-slate-400 hover:text-white transition-colors cursor-pointer"
+          >
+            <Menu className="w-4 h-4" aria-hidden="true" />
+            <span>Menu</span>
+          </button>
+        </div>
+      </nav>
+
       <OfflineIndicator />
     </div>
   );

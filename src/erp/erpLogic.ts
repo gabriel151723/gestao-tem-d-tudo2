@@ -159,6 +159,11 @@ export interface Order {
   id: string;
   canonicalId?: string;
   protocol: string;
+  batchId?: string;
+  batchCode?: string;
+  batchIndex?: number;
+  batchTotal?: number;
+  batchLabel?: string;
   createdAt: string;
   customerName: string;
   customerPhone: string;
@@ -241,6 +246,11 @@ export function canonicalQuoteToOrder(record: CanonicalQuoteRecord): Order {
     id: record.canonicalId,
     canonicalId: record.canonicalId,
     protocol: record.protocol,
+    ...(record.batchId ? { batchId: record.batchId } : {}),
+    ...(record.batchCode ? { batchCode: record.batchCode } : {}),
+    ...(typeof record.batchIndex === 'number' ? { batchIndex: record.batchIndex } : {}),
+    ...(typeof record.batchTotal === 'number' ? { batchTotal: record.batchTotal } : {}),
+    ...(record.batchLabel ? { batchLabel: record.batchLabel } : {}),
     createdAt: record.displayCreatedAt,
     createdAtMs: record.createdAtMs,
     updatedAt: record.updatedAt,
@@ -871,6 +881,11 @@ export function normalizeFirestoreOrder(
     id: String(raw.id || docId),
     canonicalId: canonical.canonicalId,
     protocol: rawProtocol.startsWith('#') ? rawProtocol : `#${rawProtocol}`,
+    ...(canonical.batchId ? { batchId: canonical.batchId } : {}),
+    ...(canonical.batchCode ? { batchCode: canonical.batchCode } : {}),
+    ...(typeof canonical.batchIndex === 'number' ? { batchIndex: canonical.batchIndex } : {}),
+    ...(typeof canonical.batchTotal === 'number' ? { batchTotal: canonical.batchTotal } : {}),
+    ...(canonical.batchLabel ? { batchLabel: canonical.batchLabel } : {}),
     createdAt: formattedDate,
     customerName: String(
       raw.customerName || raw.name || raw.clientName || 'Cliente Landing Page'
@@ -884,6 +899,11 @@ export function normalizeFirestoreOrder(
     vehicleInfo: String(
       raw.vehicleInfo || raw.vehicle || raw.machine || 'Informado no pedido'
     ),
+    ...(canonical.vehicle.model ? { vehicleModel: canonical.vehicle.model } : {}),
+    ...(canonical.vehicle.engine ? { vehicleEngine: canonical.vehicle.engine } : {}),
+    ...(canonical.vehicle.year ? { vehicleYear: canonical.vehicle.year } : {}),
+    ...(canonical.vehicle.licensePlate ? { licensePlate: canonical.vehicle.licensePlate } : {}),
+    ...(canonical.vehicle.chassis ? { chassis: canonical.vehicle.chassis } : {}),
     itemsCount,
     items: parsedItems,
     status,
@@ -2267,6 +2287,11 @@ export interface SolicitacaoOrcamento {
   id: string;
   canonicalId?: string;
   protocolo: string;
+  batchId?: string;
+  batchCode?: string;
+  batchIndex?: number;
+  batchTotal?: number;
+  batchLabel?: string;
   nome_cliente: string;
   whatsapp: string;
   dados_veiculo: string;
@@ -3148,6 +3173,15 @@ export function convertSolicitacaoToOrderForPricing(
     id: `ord-from-${solicitacao.id}`,
     canonicalId: solicitacao.canonicalId || solicitacao.id,
     protocol: solicitacao.protocolo,
+    ...(solicitacao.batchId ? { batchId: solicitacao.batchId } : {}),
+    ...(solicitacao.batchCode ? { batchCode: solicitacao.batchCode } : {}),
+    ...(typeof solicitacao.batchIndex === 'number'
+      ? { batchIndex: solicitacao.batchIndex }
+      : {}),
+    ...(typeof solicitacao.batchTotal === 'number'
+      ? { batchTotal: solicitacao.batchTotal }
+      : {}),
+    ...(solicitacao.batchLabel ? { batchLabel: solicitacao.batchLabel } : {}),
     createdAt: solicitacao.horario_exibicao,
     customerName: solicitacao.nome_cliente,
     customerPhone: formatWhatsAppNumber55(solicitacao.whatsapp),
@@ -4603,6 +4637,26 @@ export function areOrdersDuplicateLandingPagePair(
     return true;
   }
 
+  // 1b. Dois veículos distintos dentro do MESMO lote multi-veículo nunca são duplicados entre si
+  if (
+    cotOrder.batchId &&
+    pedOrder.batchId &&
+    cotOrder.batchId.trim() === pedOrder.batchId.trim()
+  ) {
+    const cotCanId = (cotOrder.canonicalId || cotSolId || '').trim();
+    const pedCanId = (pedOrder.canonicalId || pedSolId || pedId || '').trim();
+    if (cotCanId && pedCanId && cotCanId !== pedCanId) {
+      return false;
+    }
+    if (
+      typeof cotOrder.batchIndex === 'number' &&
+      typeof pedOrder.batchIndex === 'number' &&
+      cotOrder.batchIndex !== pedOrder.batchIndex
+    ) {
+      return false;
+    }
+  }
+
   // 2. Sufixo de protocolo equivalente (ex.: #COT-2026-8491 vs #PED-2026-8491 ou mesmo prefixo de docId)
   const cotToken = extractProtocolCoreToken(cotOrder.protocol);
   const pedToken = extractProtocolCoreToken(pedOrder.protocol);
@@ -4612,6 +4666,8 @@ export function areOrdersDuplicateLandingPagePair(
     (cotToken === pedToken ||
       (cotToken.length >= 6 &&
         pedToken.length >= 6 &&
+        !cotOrder.batchId &&
+        !pedOrder.batchId &&
         (pedToken.startsWith(cotToken) || cotToken.startsWith(pedToken))))
   ) {
     return true;

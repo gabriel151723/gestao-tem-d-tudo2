@@ -12,6 +12,8 @@ import {
   X,
   Loader2,
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   SERVICE_CATEGORIES,
@@ -60,6 +62,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
   const [estimatedDuration, setEstimatedDuration] = useState<string>('');
   const [description, setDescription] = useState<string>('');
   const [active, setActive] = useState<boolean>(true);
+  const [showServiceDetails, setShowServiceDetails] = useState<boolean>(false);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -129,6 +132,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
     setEstimatedDuration('1h');
     setDescription('');
     setActive(true);
+    setShowServiceDetails(false);
     setFormErrors({});
     setIsModalOpen(true);
   };
@@ -142,6 +146,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
     setEstimatedDuration(svc.estimatedDuration || '');
     setDescription(svc.description || '');
     setActive(svc.active);
+    setShowServiceDetails(false);
     setFormErrors({});
     setIsModalOpen(true);
   };
@@ -161,6 +166,9 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
 
     const validation = validateServiceDraft(draft);
     if (!validation.valid) {
+      if (validation.errors.code) {
+        setShowServiceDetails(true);
+      }
       setFormErrors(validation.errors);
       return;
     }
@@ -608,116 +616,150 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <form
+              onSubmit={handleSubmit}
+              className="flex flex-col max-h-[82vh] overflow-hidden"
+            >
+              <div className="p-5 space-y-4 overflow-y-auto flex-1">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Código *
+                    Nome do Serviço *
                   </label>
                   <input
                     type="text"
-                    value={code}
-                    onChange={(e) => setCode(e.target.value.toUpperCase())}
-                    placeholder="SRV-001"
-                    className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm font-mono text-white focus:outline-none focus:border-orange-500"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Ex.: SERVIÇO DE TROCA DE CORREIA DENTADA"
+                    className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm text-white focus:outline-none focus:border-orange-500"
                   />
-                  {formErrors.code && (
-                    <p className="text-xs text-rose-400 mt-1">{formErrors.code}</p>
+                  {formErrors.name && (
+                    <p className="text-xs text-rose-400 mt-1">{formErrors.name}</p>
                   )}
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Categoria *
-                  </label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm text-white focus:outline-none focus:border-orange-500"
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Categoria *
+                    </label>
+                    <select
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm text-white focus:outline-none focus:border-orange-500"
+                    >
+                      {SERVICE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Valor Padrão (R$) *
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={defaultPrice}
+                      onChange={(e) => setDefaultPrice(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-orange-500"
+                    />
+                    {formErrors.defaultPrice && (
+                      <p className="text-xs text-rose-400 mt-1">
+                        {formErrors.defaultPrice}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Mais detalhes em 1 clique: Código, Tempo Estimado, Descrição e Status */}
+                <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/70 px-3.5 py-2.5 space-y-3">
+                  <button
+                    type="button"
+                    data-testid="toggle-service-details-btn"
+                    onClick={() => setShowServiceDetails((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
                   >
-                    {SERVICE_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                    <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      <span className="font-medium text-slate-300">
+                        Mais detalhes (código, duração, descrição)
+                      </span>
+                      <span className="text-[11px] font-mono text-orange-400">
+                        · {code || 'AUTO'}
+                        {estimatedDuration.trim() ? ` · ${estimatedDuration.trim()}` : ''}
+                      </span>
+                    </div>
+                    {showServiceDetails ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Nome do Serviço *
-                </label>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Ex.: SERVIÇO DE TROCA DE CORREIA DENTADA"
-                  className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm text-white focus:outline-none focus:border-orange-500"
-                />
-                {formErrors.name && (
-                  <p className="text-xs text-rose-400 mt-1">{formErrors.name}</p>
-                )}
-              </div>
+                  {showServiceDetails && (
+                    <div className="space-y-3 pt-2.5 border-t border-slate-800">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">
+                            Código *
+                          </label>
+                          <input
+                            type="text"
+                            value={code}
+                            onChange={(e) => setCode(e.target.value.toUpperCase())}
+                            placeholder="SRV-001"
+                            className="w-full min-h-[38px] px-3 py-2 rounded-lg bg-[#111827] border border-slate-700 text-sm font-mono text-white focus:outline-none focus:border-orange-500"
+                          />
+                          {formErrors.code && (
+                            <p className="text-xs text-rose-400 mt-1">{formErrors.code}</p>
+                          )}
+                        </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Valor Padrão (R$) *
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={defaultPrice}
-                    onChange={(e) => setDefaultPrice(e.target.value)}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-orange-500"
-                  />
-                  {formErrors.defaultPrice && (
-                    <p className="text-xs text-rose-400 mt-1">
-                      {formErrors.defaultPrice}
-                    </p>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">
+                            Tempo Estimado
+                          </label>
+                          <input
+                            type="text"
+                            value={estimatedDuration}
+                            onChange={(e) => setEstimatedDuration(e.target.value)}
+                            placeholder="Ex.: 1h 30min"
+                            className="w-full min-h-[38px] px-3 py-2 rounded-lg bg-[#111827] border border-slate-700 text-sm text-white focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1">
+                          Descrição / Observação Técnica
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={description}
+                          onChange={(e) => setDescription(e.target.value)}
+                          placeholder="Detalhes do que está incluso na mão de obra..."
+                          className="w-full px-3 py-2 rounded-lg bg-[#111827] border border-slate-700 text-sm text-white focus:outline-none focus:border-orange-500"
+                        />
+                      </div>
+
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={active}
+                          onChange={(e) => setActive(e.target.checked)}
+                          className="w-4 h-4 rounded accent-orange-500"
+                        />
+                        <span>Serviço ativo e disponível para inclusão em orçamentos</span>
+                      </label>
+                    </div>
                   )}
                 </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Tempo Estimado (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={estimatedDuration}
-                    onChange={(e) => setEstimatedDuration(e.target.value)}
-                    placeholder="Ex.: 1h 30min"
-                    className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm text-white focus:outline-none focus:border-orange-500"
-                  />
-                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Descrição / Observação Técnica (opcional)
-                </label>
-                <textarea
-                  rows={3}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Detalhes do que está incluso na mão de obra..."
-                  className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm text-white focus:outline-none focus:border-orange-500"
-                />
-              </div>
-
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={active}
-                  onChange={(e) => setActive(e.target.checked)}
-                  className="w-4 h-4 rounded accent-orange-500"
-                />
-                <span>Serviço ativo e disponível para inclusão em orçamentos</span>
-              </label>
-
-              <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-2">
+              <div className="shrink-0 px-5 py-3 border-t border-slate-800 bg-[#0B0F17]/95 backdrop-blur-md flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}

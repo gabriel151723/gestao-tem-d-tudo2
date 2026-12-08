@@ -21,6 +21,12 @@ import {
   Clock,
   ChevronDown,
   ChevronUp,
+  Bell,
+  BellRing,
+  Download,
+  Globe,
+  Loader2,
+  Link2,
 } from 'lucide-react';
 import { formatCurrencyBRL, type Product } from '../erp/erpLogic';
 import type { CompanyProfile, ServiceItem } from '../erp/serviceCatalog';
@@ -49,6 +55,23 @@ import {
 } from '../erp/biddingModule';
 import { generateBidProposalPdf } from '../erp/biddingPdfGenerator';
 import { normalizeRegistrationDocId } from '../erp/auxiliaryRegistrations';
+import {
+  BRAZIL_UF_LIST,
+  fetchPncpItemsForSummary,
+  fetchPncpProcurementByIdentifier,
+  formatPncpClosingDateTimePtBr,
+  searchOpenPncpProcurements,
+  type PncpImportedProcurement,
+  type PncpSearchSummaryItem,
+} from '../erp/pncpClient';
+import {
+  DEFAULT_BROWSER_NOTIFICATION_SETTINGS,
+  dispatchBiddingAndCertificateNotifications,
+  evaluateBiddingAndCertificateAlerts,
+  getBrowserNotificationPermission,
+  requestBrowserNotificationPermission,
+  type BrowserNotificationSettings,
+} from '../erp/browserNotifications';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { CnpjLookupField } from './BrazilLookupInputs';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
@@ -69,9 +92,12 @@ export interface BiddingViewProps {
   onToggleCertificateActive: (certId: string) => Promise<void> | void;
   onDeleteCertificate: (certId: string) => Promise<void> | void;
   onSeedSuggestedCertificates: () => Promise<number> | number;
+  browserNotificationSettings?: BrowserNotificationSettings;
+  onUpdateBrowserNotificationSettings?: (next: BrowserNotificationSettings) => void;
 }
 
 type BiddingSubTab = 'bids' | 'certificates';
+type PncpModalTab = 'direct' | 'search';
 
 interface BidFormState {
   id: string;
@@ -248,6 +274,8 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
   onToggleCertificateActive,
   onDeleteCertificate,
   onSeedSuggestedCertificates,
+  browserNotificationSettings,
+  onUpdateBrowserNotificationSettings,
 }) => {
   const [subTab, setSubTab] = useState<BiddingSubTab>('bids');
 
@@ -282,6 +310,51 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
   const [certErrors, setCertErrors] = useState<Record<string, string>>({});
   const [savingCert, setSavingCert] = useState(false);
 
+  // Modal de Busca e Importação Automática do PNCP
+  const [pncpModalOpen, setPncpModalOpen] = useState(false);
+  const [pncpTab, setPncpTab] = useState<PncpModalTab>('search');
+  const [pncpDirectInput, setPncpDirectInput] = useState('');
+  const [pncpLoading, setPncpLoading] = useState(false);
+  const [pncpError, setPncpError] = useState<string | null>(null);
+  const [pncpImportedPreview, setPncpImportedPreview] =
+    useState<PncpImportedProcurement | null>(null);
+  const [pncpSearchUf, setPncpSearchUf] = useState('BA');
+  const [pncpSearchModality, setPncpSearchModality] =
+    useState<BidModality>('pregao_eletronico');
+  const [pncpSearchKeyword, setPncpSearchKeyword] = useState('');
+  const [pncpIncludeClosed, setPncpIncludeClosed] = useState(false);
+  const [pncpSearchResults, setPncpSearchResults] = useState<
+    PncpSearchSummaryItem[]
+  >([]);
+  const [pncpSearchExecuted, setPncpSearchExecuted] = useState(false);
+  const [pncpImportingCode, setPncpImportingCode] = useState<string | null>(null);
+
+  const pncpSearchStats = useMemo(() => {
+    let openCount = 0;
+    let closedCount = 0;
+    for (const item of pncpSearchResults) {
+      if (item.isOpen) openCount += 1;
+      else closedCount += 1;
+    }
+    const visible = pncpIncludeClosed
+      ? pncpSearchResults
+      : pncpSearchResults.filter((item) => item.isOpen);
+    return { openCount, closedCount, visible };
+  }, [pncpSearchResults, pncpIncludeClosed]);
+
+  // Alertas Nativos no Celular / PC
+  const [notifPermission, setNotifPermission] = useState(() =>
+    getBrowserNotificationPermission()
+  );
+  const [dispatchingAlerts, setDispatchingAlerts] = useState(false);
+  const effectiveNotifSettings =
+    browserNotificationSettings || DEFAULT_BROWSER_NOTIFICATION_SETTINGS;
+
+  const activeAlertsList = useMemo(
+    () => evaluateBiddingAndCertificateAlerts(bids, certificates),
+    [bids, certificates]
+  );
+
   const bidModalRef = useAccessibleDialog<HTMLDivElement>({
     isOpen: bidModalOpen,
     onClose: () => {
@@ -298,11 +371,186 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
     disableEscape: savingCert,
   });
 
+  const pncpModalRef = useAccessibleDialog<HTMLDivElement>({
+    isOpen: pncpModalOpen,
+    onClose: () => {
+      if (!pncpLoading && !pncpImportingCode) setPncpModalOpen(false);
+    },
+    disableEscape: pncpLoading || Boolean(pncpImportingCode),
+  });
+
   const showNotice = (type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
     window.setTimeout(() => {
       setFeedback((prev) => (prev?.message === message ? null : prev));
     }, 5500);
+  };
+
+  const openPncpModal = (initialTab: PncpModalTab = 'search') => {
+    setPncpTab(initialTab);
+    setPncpError(null);
+    setPncpModalOpen(true);
+  };
+
+  const applyPncpProcurementToBidForm = (imported: PncpImportedProcurement) => {
+    const empty = createEmptyBidForm();
+    // Se já houver órgão público salvo com o mesmo CNPJ, vincula automaticamente
+    const cleanDigits = imported.agencyCnpj.replace(/\D/g, '');
+    const matchingCustomer = cleanDigits
+      ? customers.find(
+          (c) => (c.document || '').replace(/\D/g, '') === cleanDigits
+        )
+      : undefined;
+
+    setBidForm({
+      ...empty,
+      processNumber: imported.processNumber,
+      modality: imported.modality,
+      status: 'captado',
+      uasgOrPortal: imported.uasgOrPortal,
+      objectSummary: imported.objectSummary,
+      customerId: matchingCustomer?.id || '',
+      agencyName: imported.agencyName,
+      agencyCnpj: imported.agencyCnpj,
+      agencyCityState:
+        imported.agencyCityState || matchingCustomer?.cityState || '',
+      agencyContact: matchingCustomer?.contactName || '',
+      agencyPhone: matchingCustomer?.phone || '',
+      sessionDate: imported.sessionDate,
+      items: imported.items,
+      notes: `Importado do PNCP (${imported.identifier.canonicalCode}) · Portal: ${imported.portalUrl}`,
+    });
+    setBidErrors({});
+    setEditingBidIsNew(true);
+    setShowCatalogPicker(false);
+    setPncpModalOpen(false);
+    setBidModalOpen(true);
+    showNotice(
+      'success',
+      `Edital ${imported.processNumber} carregado do PNCP com ${imported.items.length} item(ns) (${imported.matchedItemsCount} vinculado(s) automaticamente ao estoque). Revise e clique em Salvar Processo.`
+    );
+  };
+
+  const handleFetchPncpDirect = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!pncpDirectInput.trim()) {
+      setPncpError(
+        'Cole o link do edital no PNCP, o código PNCP (ex.: 00394460000141-1-000012/2026) ou CNPJ/ANO/SEQUENCIAL.'
+      );
+      return;
+    }
+    setPncpLoading(true);
+    setPncpError(null);
+    setPncpImportedPreview(null);
+    try {
+      const imported = await fetchPncpProcurementByIdentifier(
+        pncpDirectInput,
+        products,
+        services
+      );
+      setPncpImportedPreview(imported);
+    } catch (err) {
+      setPncpError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao consultar o edital no PNCP.'
+      );
+    } finally {
+      setPncpLoading(false);
+    }
+  };
+
+  const handleSearchPncpOpenBids = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setPncpLoading(true);
+    setPncpError(null);
+    setPncpSearchExecuted(true);
+    try {
+      // Carrega o lote completo (abertos ordenados por urgência + encerrados) para alternância instantânea
+      const list = await searchOpenPncpProcurements({
+        uf: pncpSearchUf,
+        modality: pncpSearchModality,
+        keyword: pncpSearchKeyword,
+        includeClosed: true,
+      });
+      setPncpSearchResults(list);
+    } catch (err) {
+      setPncpError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível consultar as propostas abertas no PNCP.'
+      );
+    } finally {
+      setPncpLoading(false);
+    }
+  };
+
+  const handleImportFromSearchResult = async (summary: PncpSearchSummaryItem) => {
+    setPncpImportingCode(summary.identifier.canonicalCode);
+    setPncpError(null);
+    try {
+      const imported = await fetchPncpItemsForSummary(
+        summary,
+        products,
+        services
+      );
+      applyPncpProcurementToBidForm(imported);
+    } catch {
+      // Caso a rota de itens do órgão oscile, carrega com os dados já obtidos do cabeçalho da busca
+      applyPncpProcurementToBidForm({
+        identifier: summary.identifier,
+        processNumber: summary.processNumber,
+        modality: summary.modality,
+        agencyName: summary.agencyName,
+        agencyCnpj: summary.agencyCnpj,
+        agencyCityState: summary.agencyCityState,
+        uasgOrPortal: summary.uasgCode
+          ? `PNCP ${summary.identifier.canonicalCode} · UASG ${summary.uasgCode}`
+          : `PNCP ${summary.identifier.canonicalCode}`,
+        objectSummary: summary.objectSummary,
+        sessionDate: summary.sessionDate,
+        estimatedTotal: summary.estimatedTotal,
+        portalUrl: summary.portalUrl,
+        items: [],
+        matchedItemsCount: 0,
+        itemMatches: {},
+      });
+    } finally {
+      setPncpImportingCode(null);
+    }
+  };
+
+  const handleEnableOrDispatchBrowserAlerts = async (forceTest: boolean) => {
+    setDispatchingAlerts(true);
+    try {
+      const permRes = await requestBrowserNotificationPermission();
+      setNotifPermission(permRes.permission);
+      if (!permRes.ok) {
+        showNotice('error', permRes.message);
+        return;
+      }
+      const nextSettings: BrowserNotificationSettings = {
+        ...effectiveNotifSettings,
+        enabled: true,
+      };
+      onUpdateBrowserNotificationSettings?.(nextSettings);
+
+      const dispatchRes = await dispatchBiddingAndCertificateNotifications({
+        bids,
+        certificates,
+        settings: nextSettings,
+        forceManual: forceTest,
+        onNavigateToBidding: (targetSub) => setSubTab(targetSub),
+      });
+      showNotice(
+        dispatchRes.dispatchedCount > 0 || dispatchRes.evaluatedCount === 0
+          ? 'success'
+          : 'error',
+        dispatchRes.message
+      );
+    } finally {
+      setDispatchingAlerts(false);
+    }
   };
 
   // KPIs consolidados
@@ -808,6 +1056,83 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
         </button>
       </div>
 
+      {/* Faixa de Automação: Alertas Nativos no Celular/PC + Integração PNCP */}
+      <div
+        data-testid="bidding-automation-bar"
+        className="bg-[#111827] border border-slate-800 rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+      >
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div
+            className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+              notifPermission === 'granted' && effectiveNotifSettings.enabled
+                ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-400'
+                : 'bg-amber-950/60 border-amber-500/40 text-amber-400'
+            }`}
+          >
+            {notifPermission === 'granted' && effectiveNotifSettings.enabled ? (
+              <BellRing className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <Bell className="w-4 h-4" aria-hidden="true" />
+            )}
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+              <span className="font-bold text-white">
+                Automação de Alertas (Celular &amp; PC) + PNCP
+              </span>
+              <span className="text-slate-600" aria-hidden="true">&middot;</span>
+              <span
+                className={`font-mono font-semibold ${
+                  notifPermission === 'granted' && effectiveNotifSettings.enabled
+                    ? 'text-emerald-400'
+                    : 'text-amber-400'
+                }`}
+              >
+                {notifPermission === 'granted' && effectiveNotifSettings.enabled
+                  ? 'Notificações Ativas'
+                  : 'Notificações Desativadas'}
+              </span>
+              <span className="text-slate-600" aria-hidden="true">&middot;</span>
+              <span className="font-mono text-slate-300 tabular-nums">
+                {activeAlertsList.length} alerta(s) ativo(s) hoje
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Monitora certidões a 15 ou 5 dias e vencidas, pregão no dia da sessão e entregas urgentes de empenho, além de importar editais e itens do PNCP vinculados ao seu estoque.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="bidding-enable-or-test-alerts-btn"
+            disabled={dispatchingAlerts}
+            onClick={() => void handleEnableOrDispatchBrowserAlerts(true)}
+            className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
+          >
+            <BellRing className="w-3.5 h-3.5 text-orange-400 shrink-0" aria-hidden="true" />
+            <span>
+              {dispatchingAlerts
+                ? 'Disparando...'
+                : notifPermission === 'granted' && effectiveNotifSettings.enabled
+                  ? `Disparar Alertas Agora (${activeAlertsList.length})`
+                  : 'Ativar Alertas no Celular / PC'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="open-pncp-modal-top-btn"
+            onClick={() => openPncpModal('search')}
+            className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Buscar Editais no PNCP</span>
+          </button>
+        </div>
+      </div>
+
       {/* Navegação Segmentada: Processos & Empenhos | Certidões (CNDs) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div
@@ -852,15 +1177,26 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
         </div>
 
         {subTab === 'bids' ? (
-          <button
-            type="button"
-            data-testid="new-bid-btn"
-            onClick={openCreateBid}
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
-          >
-            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Novo Processo / Licitação</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="open-pncp-modal-btn"
+              onClick={() => openPncpModal('direct')}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Importar por Link / Código PNCP</span>
+            </button>
+            <button
+              type="button"
+              data-testid="new-bid-btn"
+              onClick={openCreateBid}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Novo Processo / Licitação</span>
+            </button>
+          </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -2139,6 +2475,69 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                               </span>
                             </div>
                           </div>
+
+                          {/* Vínculo com o Estoque / Catálogo de Serviços */}
+                          <div className="pt-2 border-t border-slate-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Link2
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  item.catalogProductId || item.serviceId
+                                    ? 'text-emerald-400'
+                                    : 'text-slate-500'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              {item.catalogProductId ? (
+                                <span className="text-emerald-300 font-mono truncate">
+                                  Vinculado ao estoque: [{item.catalogSku || item.catalogProductId}]
+                                </span>
+                              ) : item.serviceId ? (
+                                <span className="text-cyan-300 font-mono truncate">
+                                  Vinculado ao catálogo de serviços: [{item.serviceId}]
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">
+                                  Item sem vínculo direto ao estoque (opcional: vincular abaixo)
+                                </span>
+                              )}
+                            </div>
+
+                            {products.length > 0 && item.itemType === 'part' && (
+                              <select
+                                aria-label={`Vincular item ${item.itemNumber} a peça do estoque`}
+                                value={item.catalogProductId || ''}
+                                onChange={(e) => {
+                                  const selectedId = e.target.value;
+                                  if (!selectedId) {
+                                    updateBidLine(item.id, {
+                                      catalogProductId: undefined,
+                                      catalogSku: undefined,
+                                    });
+                                    return;
+                                  }
+                                  const prod = products.find(
+                                    (p) => p.id === selectedId
+                                  );
+                                  if (!prod) return;
+                                  updateBidLine(item.id, {
+                                    catalogProductId: prod.id,
+                                    catalogSku: prod.sku,
+                                    brandModel: item.brandModel || prod.brand || '',
+                                    costUnitPrice:
+                                      Number(prod.costPrice) || item.costUnitPrice,
+                                  });
+                                }}
+                                className="bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1 text-[11px] text-slate-200 outline-none max-w-xs"
+                              >
+                                <option value="">— Vincular a peça do estoque —</option>
+                                {products.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    [{p.sku}] {p.name} (Est.: {p.stock})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -2413,6 +2812,612 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL: BUSCA E IMPORTAÇÃO AUTOMÁTICA DO PNCP (LEI 14.133/2021)        */}
+      {/* ===================================================================== */}
+      {pncpModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-xs overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pncp-modal-title"
+          data-testid="pncp-modal"
+        >
+          <div
+            ref={pncpModalRef}
+            tabIndex={-1}
+            className="w-full max-w-4xl max-h-[92vh] bg-[#111827] border border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Cabeçalho */}
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Globe className="w-5 h-5 text-cyan-400 shrink-0" aria-hidden="true" />
+                <div>
+                  <h3
+                    id="pncp-modal-title"
+                    className="text-base font-bold text-white"
+                  >
+                    Integração PNCP — Portal Nacional de Contratações Públicas
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Busque editais abertos por UF e palavra-chave ou importe direto por link / código PNCP puxando itens e vinculando ao seu estoque.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={pncpLoading || Boolean(pncpImportingCode)}
+                onClick={() => setPncpModalOpen(false)}
+                aria-label="Fechar modal do PNCP"
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Seletor de Abas do Modal PNCP */}
+            <div className="px-5 pt-3.5 border-b border-slate-800 bg-[#0B0F17] flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="pncp-tab-search"
+                onClick={() => {
+                  setPncpTab('search');
+                  setPncpError(null);
+                }}
+                className={`px-3.5 py-2 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                  pncpTab === 'search'
+                    ? 'border-cyan-400 text-cyan-300 bg-[#111827]'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                1. Buscar Editais Abertos por UF e Palavra-chave
+              </button>
+
+              <button
+                type="button"
+                data-testid="pncp-tab-direct"
+                onClick={() => {
+                  setPncpTab('direct');
+                  setPncpError(null);
+                }}
+                className={`px-3.5 py-2 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer ${
+                  pncpTab === 'direct'
+                    ? 'border-cyan-400 text-cyan-300 bg-[#111827]'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                2. Importar por Link ou Código PNCP
+              </button>
+            </div>
+
+            {/* Corpo do Modal PNCP */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {pncpError && (
+                <div
+                  role="alert"
+                  data-testid="pncp-error-banner"
+                  className="rounded-xl bg-rose-950/70 border border-rose-500/40 p-3.5 flex items-start gap-2.5 text-xs text-rose-100"
+                >
+                  <AlertTriangle
+                    className="w-4 h-4 text-rose-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>{pncpError}</span>
+                </div>
+              )}
+
+              {/* ABA 1: IMPORTAR POR LINK OU CÓDIGO PNCP */}
+              {pncpTab === 'direct' && (
+                <div className="space-y-4">
+                  <form
+                    onSubmit={(e) => void handleFetchPncpDirect(e)}
+                    className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-3"
+                  >
+                    <label
+                      htmlFor="pncp-direct-input"
+                      className="block text-xs font-bold text-white"
+                    >
+                      Cole o Link do Edital no PNCP ou o Número de Controle PNCP
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        id="pncp-direct-input"
+                        data-testid="pncp-direct-input"
+                        type="text"
+                        value={pncpDirectInput}
+                        onChange={(e) => setPncpDirectInput(e.target.value)}
+                        placeholder="Ex.: https://pncp.gov.br/app/editais/00394460000141/2026/1 ou 00394460000141-1-000001/2026"
+                        className="flex-1 bg-[#111827] border border-slate-700 focus:border-cyan-400 rounded-lg px-3.5 py-2.5 text-xs text-white font-mono outline-none"
+                      />
+                      <button
+                        type="submit"
+                        data-testid="pncp-fetch-direct-btn"
+                        disabled={pncpLoading}
+                        className="min-h-[40px] px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        {pncpLoading ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Consultando PNCP...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-4 h-4" />
+                            <span>Puxar Edital e Itens</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Formatos aceitos: link completo do portal (<code className="text-slate-300">pncp.gov.br/app/editais/CNPJ/ANO/SEQ</code>), código de controle (<code className="text-slate-300">CNPJ-1-SEQUENCIAL/ANO</code>) ou formato curto (<code className="text-slate-300">CNPJ/ANO/SEQUENCIAL</code>).
+                    </p>
+                  </form>
+
+                  {/* Pré-visualização do Edital Carregado */}
+                  {pncpImportedPreview && (
+                    <div
+                      data-testid="pncp-imported-preview"
+                      className="bg-[#0B0F17] border border-cyan-500/40 rounded-xl p-4 space-y-4"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-mono">
+                            <span className="font-bold text-cyan-400">
+                              {pncpImportedPreview.processNumber}
+                            </span>
+                            <span className="text-slate-600">&middot;</span>
+                            <span className="text-slate-200 font-sans font-semibold">
+                              {BID_MODALITY_LABELS[pncpImportedPreview.modality]}
+                            </span>
+                            <span className="text-slate-600">&middot;</span>
+                            <span className="text-slate-400">
+                              {pncpImportedPreview.identifier.canonicalCode}
+                            </span>
+                          </div>
+                          <h4 className="text-sm font-bold text-white break-words">
+                            {pncpImportedPreview.agencyName}
+                          </h4>
+                          <p className="text-xs text-slate-400 font-mono">
+                            CNPJ: {pncpImportedPreview.agencyCnpj}
+                            {pncpImportedPreview.agencyCityState
+                              ? ` · ${pncpImportedPreview.agencyCityState}`
+                              : ''}
+                            {pncpImportedPreview.sessionDate
+                              ? ` · Sessão: ${formatIsoDateToPtBr(
+                                  pncpImportedPreview.sessionDate
+                                )}`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid="pncp-confirm-import-btn"
+                          onClick={() =>
+                            applyPncpProcurementToBidForm(pncpImportedPreview)
+                          }
+                          className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Carregar no Formulário da Licitação</span>
+                        </button>
+                      </div>
+
+                      <p className="text-xs text-slate-300 break-words">
+                        <strong className="text-slate-400">Objeto: </strong>
+                        {pncpImportedPreview.objectSummary}
+                      </p>
+
+                      {/* Lista de Itens Puxados + Vínculo com Estoque */}
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                          <span className="text-slate-300 font-bold">
+                            Itens do Edital ({pncpImportedPreview.items.length})
+                          </span>
+                          <span className="text-emerald-400">
+                            {pncpImportedPreview.matchedItemsCount} item(ns) vinculado(s) automaticamente ao estoque
+                          </span>
+                        </div>
+
+                        {pncpImportedPreview.items.length === 0 ? (
+                          <p className="text-xs text-slate-400 bg-[#111827] border border-slate-800 rounded-lg p-3">
+                            O cabeçalho do edital foi localizado, mas o órgão não publicou itens detalhados na API ou a lista está vazia. Você poderá adicionar os itens no formulário a seguir.
+                          </p>
+                        ) : (
+                          <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
+                            {pncpImportedPreview.items.map((it) => {
+                              const matchLabel =
+                                pncpImportedPreview.itemMatches[it.id];
+                              return (
+                                <div
+                                  key={it.id}
+                                  className="bg-[#111827] border border-slate-800 rounded-lg p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono font-bold text-orange-400">
+                                        Item {it.itemNumber}
+                                      </span>
+                                      <span className="text-white font-semibold truncate">
+                                        {it.description}
+                                      </span>
+                                    </div>
+                                    {matchLabel ? (
+                                      <p className="text-[11px] text-emerald-400 font-mono">
+                                        Vinculado ao Estoque: {matchLabel} · Custo:{' '}
+                                        {formatCurrencyBRL(it.costUnitPrice)}
+                                      </p>
+                                    ) : (
+                                      <p className="text-[11px] text-slate-500">
+                                        Sem correspondência direta no estoque
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="font-mono text-right shrink-0 tabular-nums">
+                                    <span className="text-slate-300">
+                                      {it.quantity} {it.unit} &times; Ref.{' '}
+                                      <strong className="text-white">
+                                        {formatCurrencyBRL(it.referenceUnitPrice)}
+                                      </strong>
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ABA 2: BUSCAR EDITAIS ABERTOS POR UF E PALAVRA-CHAVE */}
+              {pncpTab === 'search' && (
+                <div className="space-y-4">
+                  <form
+                    onSubmit={(e) => void handleSearchPncpOpenBids(e)}
+                    className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-2 space-y-1">
+                        <label
+                          htmlFor="pncp-search-uf"
+                          className="block text-[11px] font-semibold text-slate-300"
+                        >
+                          Estado (UF)
+                        </label>
+                        <select
+                          id="pncp-search-uf"
+                          data-testid="pncp-search-uf"
+                          value={pncpSearchUf}
+                          onChange={(e) => setPncpSearchUf(e.target.value)}
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-cyan-400 rounded-lg px-2.5 py-2 text-xs text-white font-mono outline-none"
+                        >
+                          <option value="ALL">Brasil (Todas)</option>
+                          {BRAZIL_UF_LIST.map((uf) => (
+                            <option key={uf} value={uf}>
+                              {uf}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-4 space-y-1">
+                        <label
+                          htmlFor="pncp-search-modality"
+                          className="block text-[11px] font-semibold text-slate-300"
+                        >
+                          Modalidade no PNCP
+                        </label>
+                        <select
+                          id="pncp-search-modality"
+                          value={pncpSearchModality}
+                          onChange={(e) =>
+                            setPncpSearchModality(e.target.value as BidModality)
+                          }
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                        >
+                          <option value="pregao_eletronico">
+                            Pregão Eletrônico
+                          </option>
+                          <option value="dispensa_eletronica">
+                            Dispensa de Licitação
+                          </option>
+                          <option value="inexigibilidade">
+                            Inexigibilidade
+                          </option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-4 space-y-1">
+                        <label
+                          htmlFor="pncp-search-keyword"
+                          className="block text-[11px] font-semibold text-slate-300"
+                        >
+                          Palavra-chave no Objeto / Órgão
+                        </label>
+                        <input
+                          id="pncp-search-keyword"
+                          data-testid="pncp-search-keyword"
+                          type="text"
+                          value={pncpSearchKeyword}
+                          onChange={(e) => setPncpSearchKeyword(e.target.value)}
+                          placeholder="Opcional — ex.: peças, mangueira, hidráulica, filtro..."
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 flex items-end">
+                        <button
+                          type="submit"
+                          data-testid="pncp-search-submit-btn"
+                          disabled={pncpLoading}
+                          className="w-full min-h-[36px] px-3 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {pncpLoading ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Search className="w-4 h-4" />
+                          )}
+                          <span>Buscar</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Linha de atalhos de palavras-chave + controle segmentado Abertos / Encerrados */}
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-1 border-t border-slate-800/80">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-slate-400">Sugestões rápidas:</span>
+                        {[
+                          'mangueira',
+                          'hidráulica',
+                          'filtro',
+                          'óleo',
+                          'peças',
+                          'frota',
+                          'conexão',
+                        ].map((kw) => (
+                          <button
+                            key={kw}
+                            type="button"
+                            onClick={() => setPncpSearchKeyword(kw)}
+                            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono whitespace-nowrap cursor-pointer transition-colors"
+                          >
+                            {kw}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setPncpSearchKeyword('')}
+                          className="px-2 py-1 rounded bg-slate-800/60 hover:bg-slate-700 text-slate-400 whitespace-nowrap cursor-pointer transition-colors"
+                        >
+                          Todos os objetos
+                        </button>
+                      </div>
+
+                      <div
+                        className="inline-flex items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-lg self-start md:self-auto shrink-0"
+                        role="group"
+                        aria-label="Filtro de prazo dos editais"
+                      >
+                        <button
+                          type="button"
+                          data-testid="pncp-filter-open-only"
+                          aria-pressed={!pncpIncludeClosed}
+                          onClick={() => setPncpIncludeClosed(false)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                            !pncpIncludeClosed
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Somente abertos
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="pncp-filter-include-closed"
+                          aria-pressed={pncpIncludeClosed}
+                          onClick={() => setPncpIncludeClosed(true)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                            pncpIncludeClosed
+                              ? 'bg-slate-700 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Incluir encerrados
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+
+                  {/* Resultados da Busca no PNCP */}
+                  {pncpSearchExecuted && !pncpLoading && (
+                    <div className="space-y-2.5" data-testid="pncp-search-results">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                        <span className="font-mono tabular-nums">
+                          {!pncpIncludeClosed ? (
+                            <>
+                              <strong className="text-emerald-400">
+                                {pncpSearchStats.openCount}
+                              </strong>{' '}
+                              edital(is) aberto(s) · mais urgentes primeiro
+                              {pncpSearchStats.closedCount > 0 && (
+                                <span className="text-slate-500">
+                                  {' '}
+                                  · {pncpSearchStats.closedCount} encerrado(s)/inativo(s) oculto(s)
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <strong className="text-emerald-400">
+                                {pncpSearchStats.openCount}
+                              </strong>{' '}
+                              aberto(s) ·{' '}
+                              <strong className="text-slate-300">
+                                {pncpSearchStats.closedCount}
+                              </strong>{' '}
+                              encerrado(s)/inativo(s)
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      {pncpSearchStats.visible.length === 0 ? (
+                        <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-6 text-center space-y-2.5">
+                          <p className="text-xs font-bold text-white">
+                            {!pncpIncludeClosed && pncpSearchStats.closedCount > 0
+                              ? `Nenhum edital aberto encontrado agora com este filtro (${pncpSearchStats.closedCount} encerrado(s) recente(s) encontrado(s))`
+                              : 'Nenhum edital encontrado com este filtro na consulta atual do PNCP'}
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            {!pncpIncludeClosed && pncpSearchStats.closedCount > 0
+                              ? 'Você pode exibir os encerrados para consultar valores de referência, limpar a palavra-chave ou ampliar a UF para Brasil (Todas).'
+                              : 'Experimente limpar a palavra-chave clicando em "Todos os objetos", trocar a UF para "Brasil (Todas)" ou colar o código direto do edital na Aba 2.'}
+                          </p>
+                          {!pncpIncludeClosed && pncpSearchStats.closedCount > 0 && (
+                            <div className="pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setPncpIncludeClosed(true)}
+                                className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold cursor-pointer transition-colors"
+                              >
+                                Exibir {pncpSearchStats.closedCount} edital(is) encerrado(s)
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                          {pncpSearchStats.visible.map((item) => {
+                            const isImportingThis =
+                              pncpImportingCode === item.identifier.canonicalCode;
+                            const closingLabel = formatPncpClosingDateTimePtBr(
+                              item.closingDateTime,
+                              item.sessionDate
+                            );
+                            const urgencyTone = !item.isOpen
+                              ? 'text-slate-400'
+                              : item.daysUntilClose === 0
+                                ? 'text-rose-400'
+                                : item.daysUntilClose !== null && item.daysUntilClose <= 3
+                                  ? 'text-amber-400'
+                                  : 'text-emerald-400';
+                            const urgencyText = !item.isOpen
+                              ? item.statusLabel
+                              : item.daysUntilClose === 0
+                                ? 'Encerra hoje'
+                                : item.daysUntilClose === 1
+                                  ? 'Urgente (amanhã)'
+                                  : item.daysUntilClose !== null && item.daysUntilClose <= 3
+                                    ? `Urgente (${item.daysUntilClose}d)`
+                                    : item.daysUntilClose !== null
+                                      ? `Aberto (${item.daysUntilClose}d)`
+                                      : 'Aberto';
+
+                            return (
+                              <div
+                                key={item.identifier.canonicalCode}
+                                className={`bg-[#0B0F17] border rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                                  item.isOpen
+                                    ? 'border-slate-800 hover:border-cyan-500/40'
+                                    : 'border-slate-800/70 opacity-75 hover:opacity-100'
+                                }`}
+                              >
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-mono tabular-nums">
+                                    <span className="font-bold text-cyan-400">
+                                      {item.processNumber}
+                                    </span>
+                                    <span className="text-slate-600" aria-hidden="true">&middot;</span>
+                                    <span className="text-slate-300 font-sans">
+                                      {item.modalityLabel}
+                                    </span>
+                                    {item.agencyCityState && (
+                                      <>
+                                        <span className="text-slate-600" aria-hidden="true">&middot;</span>
+                                        <span className="text-slate-300 font-sans">
+                                          {item.agencyCityState}
+                                        </span>
+                                      </>
+                                    )}
+                                    <span className="text-slate-600" aria-hidden="true">&middot;</span>
+                                    <span className={`font-semibold ${urgencyTone}`}>
+                                      {urgencyText}
+                                      {closingLabel
+                                        ? item.isOpen
+                                          ? ` · Encerra ${closingLabel}`
+                                          : ` · ${closingLabel}`
+                                        : ''}
+                                    </span>
+                                  </div>
+
+                                  <h5 className="text-xs font-bold text-white break-words">
+                                    {item.agencyName}
+                                  </h5>
+
+                                  <p className="text-xs text-slate-300 break-words">
+                                    {item.objectSummary}
+                                  </p>
+
+                                  <div className="flex flex-wrap items-center gap-x-3 text-[11px] font-mono tabular-nums text-slate-400">
+                                    <span>PNCP: {item.identifier.canonicalCode}</span>
+                                    {item.estimatedTotal > 0 && (
+                                      <span className="text-emerald-400">
+                                        Estimado:{' '}
+                                        {formatCurrencyBRL(item.estimatedTotal)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <a
+                                    href={item.portalUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <span>Ver no PNCP</span>
+                                  </a>
+
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(pncpImportingCode)}
+                                    onClick={() =>
+                                      void handleImportFromSearchResult(item)
+                                    }
+                                    className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isImportingThis ? (
+                                      <>
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        <span>Puxando Itens...</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Download className="w-3.5 h-3.5" />
+                                        <span>Importar + Vincular Estoque</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

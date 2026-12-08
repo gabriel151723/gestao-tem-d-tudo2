@@ -106,6 +106,7 @@ import {
   buildMigrationInventory,
   detectDuplicateOrderLinks,
   generateCanonicalQuoteId,
+  getHighestSequentialQuoteNumber,
   normalizeRawToCanonicalQuote,
   type CanonicalItem,
   type CanonicalQuoteRecord,
@@ -114,6 +115,7 @@ import {
 import {
   allocateNextSequentialQuoteCode,
   createFirestoreCanonicalAdapter,
+  executeCanonicalApplyBatchCommercialTerms,
   executeCanonicalCreateQuote,
   executeCanonicalProposalSave,
   executeCanonicalStatusTransition,
@@ -121,9 +123,19 @@ import {
   executeMirrorRecovery,
   executeReversibleMigration,
   reconcileIncomingSnapshotWithActiveDraft,
+  reconcileQuoteCounterWithHighestKnown,
   type ActiveDraftState,
+  type BatchCommercialTermsPayload,
   type ConcurrencyConflictInfo,
 } from './erp/canonicalSyncEngine';
+import {
+  buildBatchIdFromBaseCode,
+  formatBatchVehicleProtocol,
+  formatBatchVehicleQuoteId,
+  getBatchSiblingOrders,
+  type QuoteBatchGroup,
+} from './erp/quoteBatchEngine';
+import type { ManualBatchSubmissionPayload } from './components/ManualBatchQuoteModal';
 import {
   createSecuritySettingsPayload,
   normalizeSecuritySettingsDoc,
@@ -221,8 +233,6 @@ import {
   CERTIFICATES_STORAGE_KEY,
   PUBLIC_BIDS_STORAGE_KEY,
   SUGGESTED_CERTIFICATES,
-  getCertificateExpiryStatus,
-  getDeliveryDeadlineStatus,
   isTerminalBidStatus,
   normalizeFirestoreCertificate,
   normalizeFirestorePublicBid,
@@ -235,6 +245,8 @@ import {
 import {
   BROWSER_NOTIFICATION_SETTINGS_STORAGE_KEY,
   DEFAULT_BROWSER_NOTIFICATION_SETTINGS,
+  dispatchBiddingAndCertificateNotifications,
+  evaluateBiddingAndCertificateAlerts,
   normalizeBrowserNotificationSettings,
   showIncomingQuoteBrowserNotification,
   type BrowserNotificationSettings,
@@ -770,6 +782,7 @@ export default function App() {
   });
 
   const [activeQuoteOrder, setActiveQuoteOrder] = useState<Order | null>(null);
+  const [quickNewQuoteNonce, setQuickNewQuoteNonce] = useState<number>(0);
   const [incomingOrderAlert, setIncomingOrderAlert] = useState<{
     visible: boolean;
     protocol: string;
@@ -931,6 +944,7 @@ export default function App() {
   const knownSolicitacaoIdsRef = useRef<Set<string>>(new Set());
   const initialSolicitacoesLoadedRef = useRef<boolean>(false);
   const initialProductsLoadedRef = useRef<boolean>(false);
+  const lastSyncedQuoteCounterRef = useRef<number>(-1);
   const cloudSnapshotsLoadedRef = useRef<boolean>(false);
   const dailyBackupAttemptedRef = useRef<boolean>(false);
   const latestFirestoreOrdersRef = useRef<Order[]>([]);
@@ -2402,6 +2416,57 @@ export default function App() {
     isUpdatingAuthCredential,
     appendEvent,
     reportFirestoreError,
+  ]);
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !currentUser ||
+      !currentUser.emailVerified ||
+      authAccessState !== 'authorized' ||
+      isUpdatingAuthCredential ||
+      !initialOrdersLoadedRef.current ||
+      !initialSolicitacoesLoadedRef.current
+    ) {
+      return;
+    }
+
+    const combinedQuotes = [
+      ...orders.map((o) => ({
+        id: o.id,
+        canonicalId: o.canonicalId,
+        protocol: o.protocol,
+      })),
+      ...solicitacoes.map((s) => ({
+        id: s.id,
+        protocolo: s.protocolo,
+      })),
+    ];
+    const highestLocal = getHighestSequentialQuoteNumber(combinedQuotes, 0);
+
+    if (
+      lastSyncedQuoteCounterRef.current >= 0 &&
+      highestLocal === lastSyncedQuoteCounterRef.current
+    ) {
+      return;
+    }
+
+    lastSyncedQuoteCounterRef.current = highestLocal;
+    void reconcileQuoteCounterWithHighestKnown(db, combinedQuotes)
+      .then((syncedCode) => {
+        lastSyncedQuoteCounterRef.current = syncedCode;
+      })
+      .catch(() => {
+        // Permite nova tentativa no próximo snapshot caso haja falha transitória de rede
+        lastSyncedQuoteCounterRef.current = -1;
+      });
+  }, [
+    authReady,
+    currentUser,
+    authAccessState,
+    isUpdatingAuthCredential,
+    orders,
+    solicitacoes,
   ]);
 
   const persistAndBroadcastOrders = (nextOrders: Order[]) => {
@@ -4120,6 +4185,392 @@ export default function App() {
     }
   };
 
+  const handleCreateManualBatch = async (
+    payload: ManualBatchSubmissionPayload
+  ): Promise<{
+    ok: boolean;
+    createdOrders?: Order[];
+    errorMessage?: string;
+  }> => {
+    if (!payload.vehicles || payload.vehicles.length === 0) {
+      return {
+        ok: false,
+        errorMessage: 'Adicione pelo menos 1 veículo ao orçamento.',
+      };
+    }
+
+    const isAppend = Boolean(payload.appendToBatch);
+    const isMultiBatch = isAppend || payload.vehicles.length > 1;
+
+    let baseCanonicalId: string;
+    let baseProtocol: string;
+    let batchId: string | undefined;
+    let batchCode: string | undefined;
+    let startIndex = 1;
+    let totalBatchCount = payload.vehicles.length;
+
+    if (payload.appendToBatch) {
+      batchId = payload.appendToBatch.batchId;
+      batchCode = payload.appendToBatch.batchCode;
+      baseCanonicalId = payload.appendToBatch.batchCode.replace(/^#/, '');
+      baseProtocol = payload.appendToBatch.batchCode.startsWith('#')
+        ? payload.appendToBatch.batchCode
+        : `#${payload.appendToBatch.batchCode}`;
+      startIndex = payload.appendToBatch.nextVehicleIndex;
+      totalBatchCount =
+        payload.appendToBatch.existingCount + payload.vehicles.length;
+    } else {
+      try {
+        const allocated = await allocateNextSequentialQuoteCode(db, [
+          ...orders.map((o) => ({
+            canonicalId: o.canonicalId || o.id,
+            protocol: o.protocol,
+          })),
+          ...solicitacoes.map((s) => ({
+            canonicalId: s.id,
+            protocol: s.protocolo,
+          })),
+        ]);
+        baseCanonicalId = allocated.canonicalId;
+        baseProtocol = allocated.protocol;
+      } catch {
+        baseCanonicalId = generateCanonicalQuoteId();
+        baseProtocol = `#${baseCanonicalId}`;
+      }
+      if (isMultiBatch) {
+        batchId = buildBatchIdFromBaseCode(baseCanonicalId);
+        batchCode = baseProtocol;
+      }
+    }
+
+    const createdOrders: Order[] = [];
+    const failedVehicles: string[] = [];
+
+    for (let i = 0; i < payload.vehicles.length; i += 1) {
+      const v = payload.vehicles[i];
+      const vehicleIndex = startIndex + i;
+      const canonicalId = isMultiBatch
+        ? formatBatchVehicleQuoteId(baseCanonicalId, vehicleIndex)
+        : baseCanonicalId;
+      const allocatedProtocol = isMultiBatch
+        ? formatBatchVehicleProtocol(baseProtocol, vehicleIndex)
+        : baseProtocol;
+
+      knownSolicitacaoIdsRef.current.add(canonicalId);
+      knownFirestoreOrderIdsRef.current.add(canonicalId);
+
+      const structuredItems: CanonicalItem[] | undefined =
+        v.items && v.items.length > 0
+          ? v.items.map((it, idx) => ({
+              lineId: it.lineId || `line-${idx + 1}`,
+              sku: it.sku,
+              name: it.name,
+              ...(it.description?.trim()
+                ? { description: it.description.trim() }
+                : {}),
+              quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+              unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
+              ...(typeof it.unitCost === 'number' &&
+              Number.isFinite(it.unitCost) &&
+              it.unitCost > 0
+                ? { unitCost: Number(it.unitCost.toFixed(2)) }
+                : {}),
+              ...(it.itemType ? { itemType: it.itemType } : {}),
+              ...(typeof it.madeToOrder === 'boolean'
+                ? { madeToOrder: it.madeToOrder }
+                : {}),
+              ...(it.brand ? { brand: it.brand } : {}),
+              ...(it.serviceId ? { serviceId: it.serviceId } : {}),
+              ...(it.catalogProductId
+                ? { catalogProductId: it.catalogProductId }
+                : {}),
+              ...(it.catalogSku ? { catalogSku: it.catalogSku } : {}),
+            }))
+          : undefined;
+
+      const summaryText =
+        v.rawPartsText.trim() ||
+        (structuredItems
+          ? structuredItems.map((it) => `${it.quantity}x ${it.name}`).join(' | ')
+          : '');
+
+      const resolvedPaymentTerms = v.overrideTerms
+        ? v.paymentTerms?.trim() || undefined
+        : payload.defaults.paymentTerms?.trim() || undefined;
+      const resolvedDeliveryLeadTime = v.overrideTerms
+        ? v.deliveryLeadTime?.trim() || undefined
+        : payload.defaults.deliveryLeadTime?.trim() || undefined;
+      const resolvedFreightCost = v.overrideTerms
+        ? Math.max(0, Number(v.freightCost ?? 0) || 0)
+        : Math.max(0, Number(payload.defaults.freightCost ?? 0) || 0);
+      const resolvedDiscountPercent = v.overrideTerms
+        ? Math.min(100, Math.max(0, Number(v.discountPercent ?? 0) || 0))
+        : Math.min(
+            100,
+            Math.max(0, Number(payload.defaults.discountPercent ?? 0) || 0)
+          );
+      const resolvedValidityDate = v.overrideTerms
+        ? v.validityDate?.trim() || undefined
+        : payload.defaults.validityDate?.trim() || undefined;
+
+      try {
+        const created = await executeCanonicalCreateQuote(
+          canonicalAdapter,
+          {
+            canonicalId,
+            protocol: allocatedProtocol,
+            origin: 'erp_manual',
+            ...(isMultiBatch
+              ? {
+                  batchId,
+                  batchCode,
+                  batchIndex: vehicleIndex,
+                  batchTotal: totalBatchCount,
+                  ...(payload.batchLabel?.trim()
+                    ? { batchLabel: payload.batchLabel.trim() }
+                    : {}),
+                }
+              : {}),
+            customerName: payload.customer.name.trim(),
+            customerPhone: payload.customer.whatsapp.trim(),
+            customerDocument: payload.customer.document?.trim() || undefined,
+            customerContact: payload.customer.contactName?.trim() || undefined,
+            customerAddress: payload.customer.address?.trim() || undefined,
+            customerNeighborhood:
+              payload.customer.neighborhood?.trim() || undefined,
+            customerZipCode: payload.customer.zipCode?.trim() || undefined,
+            cityState: payload.customer.cityState?.trim() || undefined,
+            sellerName: payload.defaults.sellerName?.trim() || undefined,
+            vehicleSummary: v.vehicleSummary.trim(),
+            vehicleModel: v.model.trim() || undefined,
+            vehicleEngine: v.engine?.trim() || undefined,
+            vehicleYear: v.year?.trim() || undefined,
+            licensePlate: v.licensePlate?.trim().toUpperCase() || undefined,
+            chassis: v.chassis?.trim().toUpperCase() || undefined,
+            rawPartsText: summaryText,
+            items: structuredItems,
+            notes: v.notes?.trim() || '',
+            paymentTerms: resolvedPaymentTerms,
+            deliveryLeadTime: resolvedDeliveryLeadTime,
+            freightCost: resolvedFreightCost,
+            discountPercent: resolvedDiscountPercent,
+            validityDate: resolvedValidityDate,
+          },
+          getBackupActor()
+        );
+
+        if (created.ok && created.record) {
+          createdOrders.push(canonicalQuoteToOrder(created.record));
+        } else {
+          knownSolicitacaoIdsRef.current.delete(canonicalId);
+          knownFirestoreOrderIdsRef.current.delete(canonicalId);
+          failedVehicles.push(
+            `${v.model || v.vehicleSummary} (${created.message || 'erro ao salvar'})`
+          );
+        }
+      } catch (error) {
+        knownSolicitacaoIdsRef.current.delete(canonicalId);
+        knownFirestoreOrderIdsRef.current.delete(canonicalId);
+        const friendly = reportFirestoreError(
+          error,
+          OperationType.CREATE,
+          `solicitacoes_orcamento/${canonicalId}`
+        );
+        failedVehicles.push(`${v.model || v.vehicleSummary} (${friendly})`);
+      }
+    }
+
+    if (createdOrders.length > 0) {
+      persistAndBroadcastOrders([...createdOrders, ...orders]);
+      appendEvent({
+        category: 'Orçamentos',
+        action: isMultiBatch
+          ? isAppend
+            ? 'Veículo(s) Adicionados ao Lote Multi-Veículo'
+            : 'Novo Lote Multi-Veículo Registrado Manualmente'
+          : 'Novo Orçamento Canônico Registrado Manualmente',
+        description: isMultiBatch
+          ? `${payload.customer.name.trim()} — ${createdOrders.length} veículo(s) vinculados ao lote ${batchCode || baseProtocol}.`
+          : `${createdOrders[0].customerName} solicitou itens para ${createdOrders[0].vehicleInfo}.`,
+        reference: isMultiBatch
+          ? batchCode || baseProtocol
+          : createdOrders[0].protocol,
+        delta: isMultiBatch
+          ? `${createdOrders.length} veículo(s) · schema v2`
+          : 'schema v2 · Espelho synced',
+      });
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+
+      if (payload.openFirstInPricingModal) {
+        activeDraftRef.current = null;
+        setActiveQuoteConflict(null);
+        setProposalSaveError(null);
+        setActiveQuoteOrder(createdOrders[0]);
+      }
+    }
+
+    if (failedVehicles.length > 0) {
+      return {
+        ok: createdOrders.length > 0,
+        createdOrders,
+        errorMessage: `Falha ao registrar ${failedVehicles.length} veículo(s): ${failedVehicles.join('; ')}`,
+      };
+    }
+
+    return { ok: true, createdOrders };
+  };
+
+  const handleSaveBatchVehiclesToFleet = async (
+    batch: QuoteBatchGroup
+  ): Promise<{ ok: boolean; message: string }> => {
+    const first = batch.orders[0];
+    if (!first) {
+      return { ok: false, message: 'Lote sem veículos para salvar na frota.' };
+    }
+
+    const existing = findMatchingCustomer(customers, {
+      document: first.customerDocument,
+      name: first.customerName,
+    });
+
+    let draft = buildCustomerDraftFromQuoteInput({
+      existing,
+      name: first.customerName,
+      document: first.customerDocument,
+      phone: first.customerPhone,
+      contactName: first.customerContact,
+      zipCode: first.customerZipCode,
+      address: first.customerAddress,
+      neighborhood: first.customerNeighborhood,
+      cityState: first.cityState,
+      vehicle:
+        first.vehicleModel || first.vehicleInfo
+          ? {
+              model: first.vehicleModel || first.vehicleInfo,
+              engine: first.vehicleEngine,
+              year: first.vehicleYear,
+              licensePlate: first.licensePlate,
+              chassis: first.chassis,
+            }
+          : undefined,
+    });
+
+    for (const ord of batch.orders.slice(1)) {
+      const simulatedExisting: CustomerItem = {
+        id: existing?.id || 'temp-batch-customer',
+        createdAt: existing?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        ...draft,
+      };
+      draft = buildCustomerDraftFromQuoteInput({
+        existing: simulatedExisting,
+        name: draft.name,
+        document: draft.document,
+        phone: draft.phone,
+        contactName: draft.contactName,
+        zipCode: draft.zipCode,
+        address: draft.address,
+        neighborhood: draft.neighborhood,
+        cityState: draft.cityState,
+        customerType: draft.customerType,
+        vehicle:
+          ord.vehicleModel || ord.vehicleInfo
+            ? {
+                model: ord.vehicleModel || ord.vehicleInfo,
+                engine: ord.vehicleEngine,
+                year: ord.vehicleYear,
+                licensePlate: ord.licensePlate,
+                chassis: ord.chassis,
+              }
+            : undefined,
+      });
+    }
+
+    const result = await handleSaveCustomer(draft, existing?.id);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+    const fleetCount = result.customer?.fleet.length ?? draft.fleet.length;
+    return {
+      ok: true,
+      message: `Veículos do lote salvos na frota de "${draft.name}" (${fleetCount} veículo(s) no cadastro).`,
+    };
+  };
+
+  const handleApplyBatchCommercialTerms = async (
+    batchId: string,
+    terms: BatchCommercialTermsPayload
+  ): Promise<{ ok: boolean; updatedCount: number; message: string }> => {
+    const siblings = deduplicatedOrders.filter(
+      (o) =>
+        o.batchId === batchId &&
+        getEffectiveCanonicalStatus(o) !== 'cancelado' &&
+        getEffectiveCanonicalStatus(o) !== 'venda_concluida'
+    );
+    if (siblings.length === 0) {
+      return {
+        ok: false,
+        updatedCount: 0,
+        message: 'Nenhum veículo em aberto neste lote para atualizar.',
+      };
+    }
+
+    const canonicalIds = siblings.map(
+      (o) => o.canonicalId || o.solicitacaoId || o.id
+    );
+    const result = await executeCanonicalApplyBatchCommercialTerms(
+      canonicalAdapter,
+      canonicalIds,
+      terms,
+      getBackupActor()
+    );
+
+    if (result.updatedRecords.length > 0) {
+      const updatedMap = new Map<string, Order>();
+      for (const rec of result.updatedRecords) {
+        const mapped = canonicalQuoteToOrder(rec);
+        updatedMap.set(mapped.canonicalId || mapped.id, mapped);
+      }
+
+      const nextOrders = orders.map((existingOrd) => {
+        const key = existingOrd.canonicalId || existingOrd.id;
+        return updatedMap.get(key) || existingOrd;
+      });
+      persistAndBroadcastOrders(nextOrders);
+
+      if (activeQuoteOrder) {
+        const activeKey = activeQuoteOrder.canonicalId || activeQuoteOrder.id;
+        const refreshed = updatedMap.get(activeKey);
+        if (refreshed) {
+          setActiveQuoteOrder(refreshed);
+        }
+      }
+
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Condições Comerciais Aplicadas ao Lote',
+        description: `Condições comerciais replicadas para ${result.updatedRecords.length} veículo(s) do lote ${siblings[0]?.batchCode || batchId}.`,
+        reference: siblings[0]?.batchCode || batchId,
+        delta: `${result.updatedRecords.length} veículo(s) atualizados`,
+      });
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+    }
+
+    if (!result.ok) {
+      return {
+        ok: result.updatedRecords.length > 0,
+        updatedCount: result.updatedRecords.length,
+        message: `Atualizados ${result.updatedRecords.length} veículo(s); falha em ${result.failedIds.length} veículo(s).`,
+      };
+    }
+
+    return {
+      ok: true,
+      updatedCount: result.updatedRecords.length,
+      message: `Condições comerciais aplicadas aos ${result.updatedRecords.length} veículos em aberto do lote.`,
+    };
+  };
+
   const handleDeleteOrder = async (
     orderId: string,
     deletePassword?: string
@@ -4580,23 +5031,33 @@ export default function App() {
     [publicBids]
   );
 
-  const biddingAlertsCount = useMemo(() => {
-    let alerts = 0;
-    for (const cert of certificates) {
-      if (!cert.active) continue;
-      const st = getCertificateExpiryStatus(cert.expiryDate);
-      if (st.status === 'expired' || st.status === 'expiring_soon') {
-        alerts += 1;
-      }
-    }
-    for (const bid of publicBids) {
-      const dl = getDeliveryDeadlineStatus(bid.deliveryDeadlineDate, bid.status);
-      if (dl.urgent || dl.overdue) {
-        alerts += 1;
-      }
-    }
-    return alerts;
-  }, [certificates, publicBids]);
+  const biddingAlertsCount = useMemo(
+    () => evaluateBiddingAndCertificateAlerts(publicBids, certificates).length,
+    [certificates, publicBids]
+  );
+
+  // Disparo automático diário (sem repetição) de alertas nativos de certidões (15d, 5d, vencidas),
+  // pregões no dia da sessão e entregas urgentes de empenho
+  useEffect(() => {
+    if (!authReady || !currentUser || authAccessState !== 'authorized') return;
+    if (!browserNotificationSettings.enabled) return;
+    if (publicBids.length === 0 && certificates.length === 0) return;
+
+    void dispatchBiddingAndCertificateNotifications({
+      bids: publicBids,
+      certificates,
+      settings: browserNotificationSettings,
+      forceManual: false,
+      onNavigateToBidding: () => navigateToTab('bidding'),
+    });
+  }, [
+    authReady,
+    currentUser,
+    authAccessState,
+    browserNotificationSettings,
+    publicBids,
+    certificates,
+  ]);
 
   const viewTitles: Record<ActiveTab, string> = {
     dashboard: 'Visão Geral / Dashboard Operacional',
@@ -4698,6 +5159,10 @@ export default function App() {
         onNavigateForward={navigateForward}
         onToggleMobileMenu={setIsMobileMenuOpen}
         onOpenNewProduct={handleOpenNewProduct}
+        onOpenQuickNewQuote={() => {
+          navigateToTab('orders');
+          setQuickNewQuoteNonce((n) => n + 1);
+        }}
         onToggleSound={() => {
           const nextEnabled = !soundSettings.enabled;
           const nextSettings = {
@@ -4824,6 +5289,9 @@ export default function App() {
             onExportOrdersCsv={handleExportOrdersCsv}
             onDeleteOrder={handleDeleteOrder}
             onCreateCustomSolicitacao={handleCreateCustomSolicitacao}
+            onCreateManualBatch={handleCreateManualBatch}
+            onSaveBatchVehiclesToFleet={handleSaveBatchVehiclesToFleet}
+            openManualModalNonce={quickNewQuoteNonce}
             onSwitchToHistoryTab={() => navigateToTab('history')}
             companyProfile={companyProfile}
             sellers={sellers}
@@ -4858,6 +5326,7 @@ export default function App() {
             }}
             onExportOrdersCsv={handleExportOrdersCsv}
             onDeleteOrder={handleDeleteOrder}
+            onSaveBatchVehiclesToFleet={handleSaveBatchVehiclesToFleet}
             onSwitchToActiveTab={() => navigateToTab('orders')}
             companyProfile={companyProfile}
           />
@@ -4880,42 +5349,56 @@ export default function App() {
             onToggleCertificateActive={handleToggleCertificateActive}
             onDeleteCertificate={handleDeleteCertificate}
             onSeedSuggestedCertificates={handleSeedSuggestedCertificates}
-          />
-        )}
-
-        {activeTab === 'catalog' && (
-          <CatalogView
-            products={products}
-            filteredProducts={filteredProducts}
-            filters={catalogFilters}
-            onFilterChange={(next) =>
-              setCatalogFilters((prev) => ({ ...prev, ...next }))
+            browserNotificationSettings={browserNotificationSettings}
+            onUpdateBrowserNotificationSettings={
+              handleUpdateBrowserNotificationSettings
             }
-            onResetFilters={() =>
-              setCatalogFilters({ ...DEFAULT_CATALOG_FILTERS })
-            }
-            onEditProduct={handleEditProduct}
-            onDeleteProduct={handleDeleteProduct}
-            onBatchDeleteProducts={handleBatchDeleteProducts}
-            onBatchUpdateCategory={handleBatchUpdateCategory}
-            onQuickStockChange={handleQuickStockChange}
-            onOpenNewProduct={handleOpenNewProduct}
-            onExportCatalogCsv={handleExportCatalogCsv}
           />
         )}
 
-        {activeTab === 'services' && (
-          <ServicesView
-            services={services}
-            onSaveService={handleSaveService}
-            onToggleServiceActive={handleToggleServiceActive}
-            onDeleteService={handleDeleteService}
-            onSeedSuggestedServices={handleSeedSuggestedServices}
-          />
-        )}
-
-        {activeTab === 'cadastros' && (
+        {(activeTab === 'cadastros' ||
+          activeTab === 'catalog' ||
+          activeTab === 'services') && (
           <CadastrosView
+            initialSubTab={
+              activeTab === 'services'
+                ? 'services'
+                : activeTab === 'catalog'
+                  ? 'products'
+                  : undefined
+            }
+            productsCount={products.length}
+            servicesCount={services.length}
+            onOpenNewProduct={handleOpenNewProduct}
+            productsContent={
+              <CatalogView
+                products={products}
+                filteredProducts={filteredProducts}
+                filters={catalogFilters}
+                onFilterChange={(next) =>
+                  setCatalogFilters((prev) => ({ ...prev, ...next }))
+                }
+                onResetFilters={() =>
+                  setCatalogFilters({ ...DEFAULT_CATALOG_FILTERS })
+                }
+                onEditProduct={handleEditProduct}
+                onDeleteProduct={handleDeleteProduct}
+                onBatchDeleteProducts={handleBatchDeleteProducts}
+                onBatchUpdateCategory={handleBatchUpdateCategory}
+                onQuickStockChange={handleQuickStockChange}
+                onOpenNewProduct={handleOpenNewProduct}
+                onExportCatalogCsv={handleExportCatalogCsv}
+              />
+            }
+            servicesContent={
+              <ServicesView
+                services={services}
+                onSaveService={handleSaveService}
+                onToggleServiceActive={handleToggleServiceActive}
+                onDeleteService={handleDeleteService}
+                onSeedSuggestedServices={handleSeedSuggestedServices}
+              />
+            }
             customers={customers}
             suppliers={suppliers}
             sellers={sellers}
@@ -5046,6 +5529,17 @@ export default function App() {
             }}
             onSaveCanonicalProposal={handleSaveCanonicalProposal}
             onSaveQuoteAndReply={handleSaveQuoteAndReply}
+            batchSiblingOrders={getBatchSiblingOrders(
+              deduplicatedOrders,
+              activeQuoteOrder
+            )}
+            onSelectBatchSibling={(siblingOrder) => {
+              activeDraftRef.current = null;
+              setActiveQuoteConflict(null);
+              setProposalSaveError(null);
+              setActiveQuoteOrder(siblingOrder);
+            }}
+            onApplyBatchCommercialTerms={handleApplyBatchCommercialTerms}
           />
         </Suspense>
       )}

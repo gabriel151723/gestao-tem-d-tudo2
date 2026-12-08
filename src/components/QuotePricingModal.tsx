@@ -27,6 +27,8 @@ import {
   Wrench,
   FileDown,
   Receipt,
+  Truck,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { getNextAdhocItemCode } from '../erp/canonicalContract';
 import {
@@ -52,6 +54,7 @@ import {
 } from '../erp/pricingAndWhatsApp';
 import type {
   ActiveDraftState,
+  BatchCommercialTermsPayload,
   ConcurrencyConflictInfo,
 } from '../erp/canonicalSyncEngine';
 import {
@@ -193,6 +196,12 @@ interface QuotePricingModalProps {
     deliveryLeadTime: string,
     updatedItems?: OrderItem[]
   ) => void;
+  batchSiblingOrders?: Order[];
+  onSelectBatchSibling?: (siblingOrder: Order) => void;
+  onApplyBatchCommercialTerms?: (
+    batchId: string,
+    terms: BatchCommercialTermsPayload
+  ) => Promise<{ ok: boolean; updatedCount: number; message: string }>;
 }
 
 export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
@@ -214,6 +223,9 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   onClose,
   onSaveCanonicalProposal,
   onSaveQuoteAndReply,
+  batchSiblingOrders = [],
+  onSelectBatchSibling,
+  onApplyBatchCommercialTerms,
 }) => {
   const [editableItems, setEditableItems] = useState<OrderItem[]>([]);
   // Todos os mapas de edição são indexados EXCLUSIVAMENTE por `lineId` (zero colisão por SKU)
@@ -238,8 +250,12 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   const [adhocItemQty, setAdhocItemQty] = useState<string>('1');
   const [adhocItemPrice, setAdhocItemPrice] = useState<string>('');
 
-  // Metadados do Cliente, Veículo e NF-e (Cliente/Veículo/Vendedor vão no PDF; Natureza de Operação é exclusiva da NF-e)
-  const [showPdfNfeFields, setShowPdfNfeFields] = useState<boolean>(true);
+  // Metadados do Cliente, Veículo e NF-e (recolhidos por padrão — 1 clique para abrir)
+  const [showPdfNfeFields, setShowPdfNfeFields] = useState<boolean>(false);
+  const [showNfeSection, setShowNfeSection] = useState<boolean>(false);
+  const [showInternalCostMargin, setShowInternalCostMargin] =
+    useState<boolean>(false);
+  const [showWhatsappPreview, setShowWhatsappPreview] = useState<boolean>(false);
   const [vehicleModel, setVehicleModel] = useState<string>('');
   const [vehicleEngine, setVehicleEngine] = useState<string>('');
   const [vehicleYear, setVehicleYear] = useState<string>('');
@@ -282,6 +298,12 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     useState<OperationNatureType | undefined>(undefined);
 
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [isApplyingBatchTerms, setIsApplyingBatchTerms] =
+    useState<boolean>(false);
+  const [batchTermsFeedback, setBatchTermsFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [whatsappOpenedLocally, setWhatsappOpenedLocally] = useState<boolean>(false);
   const [postSaveSummary, setPostSaveSummary] =
     useState<CommercialProposalSummaryView | null>(null);
@@ -1454,9 +1476,57 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     );
   };
 
+  const handleApplyCommercialTermsToBatch = async () => {
+    if (
+      !order.batchId ||
+      !onApplyBatchCommercialTerms ||
+      isApplyingBatchTerms
+    ) {
+      return;
+    }
+    setIsApplyingBatchTerms(true);
+    setBatchTermsFeedback(null);
+    try {
+      const res = await onApplyBatchCommercialTerms(order.batchId, {
+        sellerName: sellerName.trim() || undefined,
+        paymentTerms: paymentTerms.trim() || undefined,
+        deliveryLeadTime: deliveryLeadTime.trim() || undefined,
+        validityDate: validityDate.trim() || undefined,
+        freightCost: financials.freightCost,
+        discountPercent: financials.discountPercent,
+        invoicePaymentType: effectivePaymentTypeForDetails || undefined,
+        paymentInstallments: effectiveInstallmentsToPersist,
+        paymentCardBrand: effectiveCardBrandToPersist,
+        invoiceDescription: invoiceDescription.trim() || undefined,
+        operationNatureId: operationNatureId.trim() || undefined,
+        operationNatureDescription:
+          operationNatureDescription.trim() || undefined,
+        operationCfop: operationCfop.trim() || undefined,
+        operationNatureType,
+      });
+      setBatchTermsFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: res.message,
+      });
+    } catch (err) {
+      setBatchTermsFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao replicar condições comerciais ao lote.',
+      });
+    } finally {
+      setIsApplyingBatchTerms(false);
+    }
+  };
+
+  const hasMultiVehicleBatch =
+    Boolean(order.batchId) && batchSiblingOrders.length > 1;
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 flex items-start justify-center p-3 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-quote-title"
@@ -1465,8 +1535,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       <div
         ref={modalDialogRef}
         tabIndex={-1}
-        className="bg-[#111827] border border-slate-700 rounded-xl max-w-6xl w-full p-4 sm:p-6 space-y-5 my-4 sm:my-6 shadow-2xl outline-none"
+        className="bg-[#111827] border border-slate-700 rounded-xl max-w-6xl w-full max-h-[94vh] flex flex-col overflow-hidden shadow-2xl outline-none"
       >
+        {/* Corpo rolável */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
         {/* Cabeçalho */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
@@ -1534,6 +1606,144 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Barra de Navegação entre Veículos do Lote + Replicação de Condições Comerciais */}
+        {hasMultiVehicleBatch && (
+          <div
+            data-testid="pricing-modal-batch-bar"
+            className="rounded-xl border border-slate-800 bg-[#0B0F17] px-3.5 py-3 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-orange-400">
+                  <Truck className="w-3.5 h-3.5" />
+                  <span>
+                    Lote {order.batchCode || order.protocol.replace(/-V\d+$/i, '')}
+                  </span>
+                </span>
+                <span className="text-slate-600">&middot;</span>
+                <span className="text-slate-300 tabular-nums">
+                  {batchSiblingOrders.length} veículos neste atendimento
+                </span>
+                {order.batchLabel && (
+                  <>
+                    <span className="text-slate-600">&middot;</span>
+                    <span className="text-slate-400">{order.batchLabel}</span>
+                  </>
+                )}
+              </div>
+
+              {onApplyBatchCommercialTerms && (
+                <button
+                  type="button"
+                  data-testid="apply-batch-commercial-terms-btn"
+                  disabled={isApplyingBatchTerms}
+                  onClick={() => void handleApplyCommercialTermsToBatch()}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800/90 hover:bg-slate-700 disabled:opacity-50 text-slate-100 text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Replica vendedor, pagamento, prazo, validade, frete, desconto e natureza de operação para todos os veículos em aberto deste lote"
+                >
+                  {isApplyingBatchTerms ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
+                  ) : (
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-orange-400" />
+                  )}
+                  <span>
+                    {isApplyingBatchTerms
+                      ? 'Aplicando ao lote...'
+                      : 'Aplicar condições comerciais a todo o lote'}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {batchSiblingOrders.map((sibling, idx) => {
+                const siblingKey = sibling.canonicalId || sibling.id;
+                const isActiveSibling =
+                  siblingKey === (order.canonicalId || order.id);
+                const siblingStatus = getEffectiveCanonicalStatus(sibling);
+                const vIdx = sibling.batchIndex ?? idx + 1;
+                const shortTitle =
+                  sibling.vehicleModel ||
+                  sibling.vehicleInfo ||
+                  `Veículo ${vIdx}`;
+                const plateHint = sibling.licensePlate
+                  ? ` · ${sibling.licensePlate}`
+                  : '';
+
+                return (
+                  <button
+                    key={siblingKey}
+                    type="button"
+                    data-testid={`batch-sibling-tab-${vIdx}`}
+                    disabled={isActiveSibling || !onSelectBatchSibling}
+                    onClick={() => {
+                      if (!isActiveSibling && onSelectBatchSibling) {
+                        setBatchTermsFeedback(null);
+                        onSelectBatchSibling(sibling);
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-2 border ${
+                      isActiveSibling
+                        ? 'bg-orange-500 border-orange-400 text-slate-950 font-bold cursor-default'
+                        : 'bg-[#111827] border-slate-800 hover:border-slate-600 text-slate-200 hover:text-white cursor-pointer'
+                    }`}
+                  >
+                    <span className="font-mono text-[11px] tabular-nums">
+                      V{vIdx}
+                    </span>
+                    <span className="truncate max-w-[190px]">
+                      {shortTitle}
+                      {plateHint}
+                    </span>
+                    <span
+                      className={`text-[10px] ${
+                        isActiveSibling
+                          ? 'text-slate-900/80'
+                          : siblingStatus === 'venda_concluida'
+                          ? 'text-emerald-400'
+                          : siblingStatus === 'cancelado'
+                          ? 'text-rose-400'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {CANONICAL_STATUS_METADATA[siblingStatus].shortLabel}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {batchTermsFeedback && (
+              <div
+                role="status"
+                data-testid="batch-terms-feedback"
+                className={`rounded-lg px-3 py-2 text-[11px] border flex items-center justify-between gap-2 ${
+                  batchTermsFeedback.type === 'success'
+                    ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                    : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {batchTermsFeedback.type === 'success' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  )}
+                  <span>{batchTermsFeedback.message}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBatchTermsFeedback(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Fechar aviso do lote"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Faixa de Rascunho Local Restaurado */}
         {restoredDraftSavedAt && (
@@ -1733,11 +1943,22 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-xs font-semibold text-slate-300">
               1. Linhas do Orçamento ({editableItems.length}{' '}
-              {editableItems.length === 1 ? 'linha' : 'linhas'} &middot; cálculo em centavos inteiros):
+              {editableItems.length === 1 ? 'linha' : 'linhas'}):
             </h4>
-            <span className="text-[11px] text-slate-400">
-              Itens marcados como &ldquo;Sob Encomenda&rdquo; concluem sem baixar estoque físico
-            </span>
+            <button
+              type="button"
+              data-testid="toggle-internal-cost-margin-btn"
+              onClick={() => setShowInternalCostMargin((prev) => !prev)}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                showInternalCostMargin
+                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                  : 'bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {showInternalCostMargin
+                ? 'Ocultar custo e margem'
+                : 'Mostrar custo e margem'}
+            </button>
           </div>
 
           <div className="space-y-3">
@@ -1894,7 +2115,13 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
+                    <div
+                      className={`grid gap-3 items-end ${
+                        showInternalCostMargin
+                          ? 'grid-cols-2 md:grid-cols-4'
+                          : 'grid-cols-2 sm:grid-cols-3'
+                      }`}
+                    >
                       <div className="min-w-0">
                         <label
                           htmlFor={`qty-${lineId}`}
@@ -1916,27 +2143,29 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         />
                       </div>
 
-                      <div className="min-w-0">
-                        <label
-                          htmlFor={`unit-cost-${lineId}`}
-                          className="block text-[11px] text-slate-400 mb-1"
-                        >
-                          Custo Int. (R$)
-                        </label>
-                        <input
-                          id={`unit-cost-${lineId}`}
-                          data-testid={`modal-unit-cost-${lineId}`}
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          placeholder="0,00"
-                          value={costInputsByLine[lineId] ?? ''}
-                          onChange={(e) =>
-                            handleCostInputChange(lineId, e.target.value)
-                          }
-                          className="w-full bg-[#111827] border border-slate-700 focus:border-cyan-500 rounded-md px-2.5 py-1.5 text-sm font-mono text-slate-200 outline-none tabular-nums"
-                        />
-                      </div>
+                      {showInternalCostMargin && (
+                        <div className="min-w-0">
+                          <label
+                            htmlFor={`unit-cost-${lineId}`}
+                            className="block text-[11px] text-slate-400 mb-1"
+                          >
+                            Custo Int. (R$)
+                          </label>
+                          <input
+                            id={`unit-cost-${lineId}`}
+                            data-testid={`modal-unit-cost-${lineId}`}
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="0,00"
+                            value={costInputsByLine[lineId] ?? ''}
+                            onChange={(e) =>
+                              handleCostInputChange(lineId, e.target.value)
+                            }
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-cyan-500 rounded-md px-2.5 py-1.5 text-sm font-mono text-slate-200 outline-none tabular-nums"
+                          />
+                        </div>
+                      )}
 
                       <div className="min-w-0">
                         <label
@@ -1960,27 +2189,29 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         />
                       </div>
 
-                      <div className="min-w-0 bg-[#111827]/90 border border-slate-800 rounded-md px-3 py-1.5 text-right">
+                      <div className="col-span-2 sm:col-span-1 min-w-0 bg-[#111827]/90 border border-slate-800 rounded-md px-3 py-1.5 text-right">
                         <span className="block text-[11px] text-slate-400">
                           Subtotal Linha
                         </span>
                         <span className="block text-sm font-mono font-bold text-emerald-400 tabular-nums whitespace-nowrap">
                           {formatCurrencyBRL(computedLine?.lineSubtotal ?? 0)}
                         </span>
-                        {computedLine && computedLine.lineCost > 0 && (
-                          <span
-                            className={`block text-[10px] font-mono tabular-nums whitespace-nowrap ${
-                              computedLine.isLineBelowCost
-                                ? 'text-rose-400 font-semibold'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            Lucro:{' '}
-                            {formatCurrencyBRL(
-                              computedLine.lineProfitBeforeDiscount
-                            )}
-                          </span>
-                        )}
+                        {showInternalCostMargin &&
+                          computedLine &&
+                          computedLine.lineCost > 0 && (
+                            <span
+                              className={`block text-[10px] font-mono tabular-nums whitespace-nowrap ${
+                                computedLine.isLineBelowCost
+                                  ? 'text-rose-400 font-semibold'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              Lucro:{' '}
+                              {formatCurrencyBRL(
+                                computedLine.lineProfitBeforeDiscount
+                              )}
+                            </span>
+                          )}
                       </div>
                     </div>
                   </div>
@@ -2571,30 +2802,29 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           </div>
         </div>
 
-        {/* Dados do Cliente, Veículo & Emissão de NF-e (Impressos no PDF) */}
+        {/* Bloco Recolhível 1: Dados Completos do Cliente, Endereço & Veículo (PDF) */}
         <div className="border border-slate-800 rounded-xl bg-[#0B0F17]">
           <button
             type="button"
             data-testid="toggle-pdf-nfe-section-btn"
             onClick={() => setShowPdfNfeFields((prev) => !prev)}
-            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-900/70 transition-colors rounded-t-xl cursor-pointer"
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-900/70 transition-colors rounded-xl cursor-pointer"
           >
             <span className="inline-flex flex-wrap items-center gap-2 text-left">
               <Receipt className="w-4 h-4 text-orange-400 shrink-0" />
-              <span>
-                Dados do Cliente, Veículo &amp; Emissão de NF-e (Cabeçalho do PDF)
+              <span>Dados completos do cliente, endereço &amp; veículo (PDF)</span>
+              <span className="text-[11px] font-normal text-slate-400">
+                &middot;{' '}
+                {[
+                  effectiveCustomerName,
+                  vehicleModel || order.vehicleInfo,
+                  licensePlate ? `Placa ${licensePlate}` : '',
+                  customerCityState || '',
+                ]
+                  .filter(Boolean)
+                  .slice(0, 3)
+                  .join(' · ')}
               </span>
-              {(licensePlate || customerDocument || nfeNumber) && (
-                <span className="text-[11px] font-mono text-emerald-400 font-normal">
-                  &middot;{' '}
-                  {[
-                    licensePlate ? `Placa ${licensePlate}` : '',
-                    nfeNumber ? `NF-e ${nfeNumber}` : NFE_STATUS_LABELS[nfeStatus],
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-              )}
             </span>
             {showPdfNfeFields ? (
               <ChevronUp className="w-4 h-4 shrink-0" />
@@ -3016,12 +3246,43 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                       placeholder="9BD119..."
                       className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none uppercase"
                     />
+                    </div>
                   </div>
                 </div>
-              </div>
+            </div>
+          )}
+        </div>
 
-              {/* Sub-bloco 2: Emissão de Nota Fiscal (NF-e / NFS-e — NÃO aparece no PDF) */}
-              <div className="pt-3 border-t border-slate-800 space-y-3">
+        {/* Bloco Recolhível 2: NF-e & Natureza de Operação (Independente — 1 clique) */}
+        <div className="border border-slate-800 rounded-xl bg-[#0B0F17]">
+          <button
+            type="button"
+            data-testid="toggle-nfe-only-section-btn"
+            onClick={() => setShowNfeSection((prev) => !prev)}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-200 hover:text-white hover:bg-slate-900/70 transition-colors rounded-xl cursor-pointer"
+          >
+            <span className="inline-flex flex-wrap items-center gap-2 text-left">
+              <FileCheck2 className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>NF-e &amp; Natureza de Operação (Fiscal)</span>
+              <span className="text-[11px] font-mono text-slate-400 font-normal">
+                &middot;{' '}
+                {[
+                  nfeNumber ? `NF-e ${nfeNumber}` : NFE_STATUS_LABELS[nfeStatus],
+                  operationCfop ? `CFOP ${operationCfop}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </span>
+            {showNfeSection ? (
+              <ChevronUp className="w-4 h-4 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 shrink-0" />
+            )}
+          </button>
+
+          {showNfeSection && (
+            <div className="p-4 border-t border-slate-800 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wide text-sky-300">
                     Emissão de Nota Fiscal (NF-e / NFS-e)
@@ -3159,7 +3420,6 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                     </span>
                   </div>
                 </div>
-              </div>
             </div>
           )}
         </div>
@@ -3169,7 +3429,13 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-3"
           data-testid="quote-financial-breakdown"
         >
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div
+            className={`grid grid-cols-2 gap-3 ${
+              showInternalCostMargin || financials.isBelowCost
+                ? 'sm:grid-cols-3 lg:grid-cols-6'
+                : 'sm:grid-cols-4'
+            }`}
+          >
             <div className="min-w-0">
               <span className="block text-[11px] text-slate-400">
                 Total de Peças
@@ -3186,14 +3452,16 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 {formatCurrencyBRL(financials.servicesSubtotal)}
               </span>
             </div>
-            <div className="min-w-0">
-              <span className="block text-[11px] text-slate-400">
-                Custo Interno
-              </span>
-              <span className="block text-sm font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
-                {formatCurrencyBRL(financials.internalCostTotal)}
-              </span>
-            </div>
+            {(showInternalCostMargin || financials.isBelowCost) && (
+              <div className="min-w-0">
+                <span className="block text-[11px] text-slate-400">
+                  Custo Interno
+                </span>
+                <span className="block text-sm font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                  {formatCurrencyBRL(financials.internalCostTotal)}
+                </span>
+              </div>
+            )}
             <div className="min-w-0">
               <span className="block text-[11px] text-slate-400">
                 Desconto ({financials.discountPercent}%)
@@ -3208,24 +3476,26 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 {formatCurrencyBRL(financials.freightCost)}
               </span>
             </div>
-            <div className="min-w-0">
-              <span className="block text-[11px] text-slate-400">
-                Lucro / Margem
-              </span>
-              <span
-                className={`block text-sm font-mono font-bold tabular-nums break-words ${
-                  financials.isBelowCost
-                    ? 'text-rose-400'
-                    : financials.hasAnyCostInformed
-                      ? 'text-emerald-400'
-                      : 'text-slate-400'
-                }`}
-              >
-                {financials.hasAnyCostInformed
-                  ? `${formatCurrencyBRL(financials.grossProfit)} (${financials.effectiveMarginPercent.toFixed(1)}%)`
-                  : 'Informe custo'}
-              </span>
-            </div>
+            {(showInternalCostMargin || financials.isBelowCost) && (
+              <div className="min-w-0">
+                <span className="block text-[11px] text-slate-400">
+                  Lucro / Margem
+                </span>
+                <span
+                  className={`block text-sm font-mono font-bold tabular-nums break-words ${
+                    financials.isBelowCost
+                      ? 'text-rose-400'
+                      : financials.hasAnyCostInformed
+                        ? 'text-emerald-400'
+                        : 'text-slate-400'
+                  }`}
+                >
+                  {financials.hasAnyCostInformed
+                    ? `${formatCurrencyBRL(financials.grossProfit)} (${financials.effectiveMarginPercent.toFixed(1)}%)`
+                    : 'Informe custo'}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -3322,23 +3592,35 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           </div>
         )}
 
-        {/* 2. Prévia da Mensagem Comercial Formatada */}
-        <div className="space-y-2">
-          <label
-            htmlFor="whatsapp-quote-textarea"
-            className="text-xs font-semibold text-emerald-400 inline-flex items-center gap-1.5"
+        {/* 2. Prévia da Mensagem Comercial Formatada (recolhida por padrão) */}
+        <div className="border border-slate-800 rounded-xl bg-[#0B0F17] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowWhatsappPreview((prev) => !prev)}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-emerald-400 hover:bg-slate-900/60 transition-colors cursor-pointer"
           >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>2. Prévia da Proposta Formatada para o Cliente:</span>
-          </label>
-          <textarea
-            id="whatsapp-quote-textarea"
-            data-testid="whatsapp-quote-textarea"
-            rows={8}
-            readOnly
-            value={whatsappMessage}
-            className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg p-3.5 text-xs font-mono text-slate-200 leading-relaxed outline-none"
-          />
+            <span className="inline-flex items-center gap-2">
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              <span>Prévia da mensagem do WhatsApp</span>
+            </span>
+            {showWhatsappPreview ? (
+              <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+          {showWhatsappPreview && (
+            <div className="p-3 border-t border-slate-800">
+              <textarea
+                id="whatsapp-quote-textarea"
+                data-testid="whatsapp-quote-textarea"
+                rows={7}
+                readOnly
+                value={whatsappMessage}
+                className="w-full bg-[#111827] border border-slate-700 rounded-lg p-3 text-xs font-mono text-slate-200 leading-relaxed outline-none"
+              />
+            </div>
+          )}
         </div>
 
         {/* Histórico de Versões da Proposta */}
@@ -3405,19 +3687,34 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             <span>{actionFeedback}</span>
           </div>
         )}
+        </div>
 
-        {/* Rodapé com 4 Ações Estritamente Separadas (Zero Confirmação Falsa de Envio) */}
-        <div className="pt-3 border-t border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="text-xs text-slate-400">
-            Fluxo seguro: 1) Salve a proposta &rarr; 2) Copie ou abra o WhatsApp
-            &rarr; 3) Confirme o envio somente após disparar.
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
+        {/* Rodapé Fixo com Total e Ações Principais */}
+        <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-slate-800 bg-[#0B0F17]/95 backdrop-blur-md flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex items-center justify-between lg:justify-start gap-3">
+            <div>
+              <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                Total Geral · {editableItems.length}{' '}
+                {editableItems.length === 1 ? 'item' : 'itens'}
+              </span>
+              <span className="text-base sm:text-lg font-mono font-bold text-white tabular-nums">
+                {formatCurrencyBRL(financials.finalTotal)}
+              </span>
+            </div>
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-2 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="lg:hidden px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="hidden lg:inline-flex px-3 py-2 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Fechar
             </button>
@@ -3428,14 +3725,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               disabled={isSaving || !financials.valid}
               data-testid="save-prepared-quote-btn"
               onClick={() => persistProposal('proposta_preparada')}
-              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 border border-slate-600 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 border border-slate-600 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {isSaving ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <FileCheck2 className="w-3.5 h-3.5 text-orange-400" />
               )}
-              <span>Salvar proposta</span>
+              <span>Salvar</span>
             </button>
 
             {/* Gerar PDF Oficial do Orçamento (Download Direto A4) */}
@@ -3444,10 +3741,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               disabled={!financials.valid}
               data-testid="generate-quote-pdf-btn"
               onClick={handleGeneratePdf}
-              className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FileDown className="w-3.5 h-3.5 shrink-0" />
-              <span>Gerar PDF</span>
+              <span>PDF</span>
             </button>
 
             {/* 2. Copiar Proposta (ação puramente local — não marca enviada) */}
@@ -3455,10 +3752,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               type="button"
               data-testid="copy-only-quote-btn"
               onClick={handleCopyProposalOnly}
-              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Copiar proposta</span>
+              <span className="hidden sm:inline">Copiar</span>
             </button>
 
             {/* 3. Abrir WhatsApp (somente com telefone BR válido — não marca enviada) */}
@@ -3469,11 +3766,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 rel="noopener noreferrer"
                 data-testid="open-whatsapp-only-btn"
                 onClick={handleOpenWhatsAppOnly}
-                className="px-3.5 py-2 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                <span>Abrir WhatsApp</span>
-                <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                <span>WhatsApp</span>
+                <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
               </a>
             ) : (
               <button
@@ -3481,10 +3778,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 disabled
                 data-testid="open-whatsapp-disabled-btn"
                 title={phoneValidation.errorMessage}
-                className="px-3.5 py-2 rounded-lg bg-slate-800/60 border border-rose-500/30 text-slate-500 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-not-allowed"
+                className="px-3 py-2 rounded-lg bg-slate-800/60 border border-rose-500/30 text-slate-500 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-not-allowed"
               >
                 <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                <span>Abrir WhatsApp (tel. inválido)</span>
+                <span>WhatsApp</span>
               </button>
             )}
 
@@ -3494,14 +3791,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               disabled={isSaving || !financials.valid}
               data-testid="confirm-whatsapp-sent-btn"
               onClick={() => persistProposal('proposta_enviada_confirmada')}
-              className="px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-45 text-slate-950 text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-45 text-slate-950 text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {isSaving ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
               )}
-              <span>Confirmar envio realizado</span>
+              <span>Confirmar envio</span>
             </button>
           </div>
         </div>

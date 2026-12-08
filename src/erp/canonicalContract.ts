@@ -795,6 +795,11 @@ export interface CanonicalQuoteRecord {
   id: string;
   canonicalId: string;
   protocol: string;
+  batchId?: string;
+  batchCode?: string;
+  batchIndex?: number;
+  batchTotal?: number;
+  batchLabel?: string;
   schemaVersion: number;
   version: number;
   lastMutationId?: string;
@@ -841,7 +846,7 @@ export function normalizeCanonicalDocId(raw: string): string {
 
 export function parseSequentialQuoteNumber(codeOrId?: string | null): number | null {
   const cleaned = String(codeOrId || '').trim().toUpperCase();
-  const match = cleaned.match(/^#?COT-(\d{1,7})$/);
+  const match = cleaned.match(/^#?COT-(\d{1,7})(?:-V\d{1,3})?$/);
   if (!match) return null;
   const parsed = Number.parseInt(match[1], 10);
   if (!Number.isFinite(parsed) || parsed < 1) return null;
@@ -1779,10 +1784,40 @@ export function normalizeRawToCanonicalQuote(
         }))
     : [];
 
+  const rawBatchId =
+    typeof raw.batchId === 'string' && raw.batchId.trim()
+      ? normalizeCanonicalDocId(raw.batchId).slice(0, 128)
+      : undefined;
+  const rawBatchCode =
+    typeof raw.batchCode === 'string' && raw.batchCode.trim()
+      ? raw.batchCode.trim().slice(0, 64)
+      : undefined;
+  const rawBatchIndex =
+    typeof raw.batchIndex === 'number' &&
+    Number.isFinite(raw.batchIndex) &&
+    raw.batchIndex >= 1
+      ? Math.min(500, Math.floor(raw.batchIndex))
+      : undefined;
+  const rawBatchTotal =
+    typeof raw.batchTotal === 'number' &&
+    Number.isFinite(raw.batchTotal) &&
+    raw.batchTotal >= 1
+      ? Math.min(500, Math.floor(raw.batchTotal))
+      : undefined;
+  const rawBatchLabel =
+    typeof raw.batchLabel === 'string' && raw.batchLabel.trim()
+      ? raw.batchLabel.trim().slice(0, 160)
+      : undefined;
+
   return {
     id: canonicalId,
     canonicalId,
     protocol,
+    ...(rawBatchId ? { batchId: rawBatchId } : {}),
+    ...(rawBatchCode ? { batchCode: rawBatchCode } : {}),
+    ...(rawBatchIndex ? { batchIndex: rawBatchIndex } : {}),
+    ...(rawBatchTotal ? { batchTotal: rawBatchTotal } : {}),
+    ...(rawBatchLabel ? { batchLabel: rawBatchLabel } : {}),
     schemaVersion,
     version,
     ...(typeof raw.lastMutationId === 'string' && raw.lastMutationId.trim()
@@ -2244,6 +2279,21 @@ export function serializeCanonicalToSolicitacaoDoc(
   if (record.proposal.notes) {
     payload.observacoes = record.proposal.notes.slice(0, 1000);
   }
+  if (record.batchId) {
+    payload.batchId = normalizeCanonicalDocId(record.batchId).slice(0, 128);
+  }
+  if (record.batchCode) {
+    payload.batchCode = record.batchCode.trim().slice(0, 64);
+  }
+  if (typeof record.batchIndex === 'number' && record.batchIndex >= 1) {
+    payload.batchIndex = Math.min(500, Math.floor(record.batchIndex));
+  }
+  if (typeof record.batchTotal === 'number' && record.batchTotal >= 1) {
+    payload.batchTotal = Math.min(500, Math.floor(record.batchTotal));
+  }
+  if (record.batchLabel) {
+    payload.batchLabel = record.batchLabel.trim().slice(0, 160);
+  }
   if (record.migrationMeta) {
     payload.migrationMeta = record.migrationMeta;
   }
@@ -2297,6 +2347,21 @@ export function serializeCanonicalToOrderMirrorDoc(
       ? { lastMutationId: record.lastMutationId.slice(0, 128) }
       : {}),
     protocol: record.protocol.slice(0, 64),
+    ...(record.batchId
+      ? { batchId: normalizeCanonicalDocId(record.batchId).slice(0, 128) }
+      : {}),
+    ...(record.batchCode
+      ? { batchCode: record.batchCode.trim().slice(0, 64) }
+      : {}),
+    ...(typeof record.batchIndex === 'number' && record.batchIndex >= 1
+      ? { batchIndex: Math.min(500, Math.floor(record.batchIndex)) }
+      : {}),
+    ...(typeof record.batchTotal === 'number' && record.batchTotal >= 1
+      ? { batchTotal: Math.min(500, Math.floor(record.batchTotal)) }
+      : {}),
+    ...(record.batchLabel
+      ? { batchLabel: record.batchLabel.trim().slice(0, 160) }
+      : {}),
     origin: record.origin,
     createdAt: record.createdAt.slice(0, 80),
     timestamp_ms: Math.floor(record.createdAtMs),
@@ -2306,6 +2371,16 @@ export function serializeCanonicalToOrderMirrorDoc(
     customerPhone: record.customer.phone.slice(0, 40),
     cityState: record.customer.cityState.slice(0, 120),
     vehicleInfo: record.vehicle.summary.slice(0, 500),
+    vehicle: {
+      summary: record.vehicle.summary.slice(0, 500),
+      ...(record.vehicle.model ? { model: record.vehicle.model.slice(0, 160) } : {}),
+      ...(record.vehicle.engine ? { engine: record.vehicle.engine.slice(0, 80) } : {}),
+      ...(record.vehicle.year ? { year: record.vehicle.year.slice(0, 40) } : {}),
+      ...(record.vehicle.licensePlate
+        ? { licensePlate: record.vehicle.licensePlate.slice(0, 40) }
+        : {}),
+      ...(record.vehicle.chassis ? { chassis: record.vehicle.chassis.slice(0, 80) } : {}),
+    },
     itemsCount: Math.min(10000, Math.max(1, record.itemsCount)),
     items: safeItems,
     catalogLinks: deriveCatalogLinks(safeItems),

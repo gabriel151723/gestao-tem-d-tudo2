@@ -14,6 +14,8 @@ import {
   Landmark,
   Factory,
   User,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   CUSTOMER_TYPE_LABELS,
@@ -94,6 +96,8 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
   const [fleetError, setFleetError] = useState<string | null>(null);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [showCustomerExtra, setShowCustomerExtra] = useState(false);
+  const [showCustomerFleet, setShowCustomerFleet] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<CustomerItem | null>(null);
@@ -123,6 +127,8 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
     setVehChassis('');
     setVehFleetCode('');
     setFleetError(null);
+    setShowCustomerExtra(false);
+    setShowCustomerFleet(false);
     setErrors({});
     setIsModalOpen(true);
   };
@@ -160,6 +166,8 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
     setVehChassis('');
     setVehFleetCode('');
     setFleetError(null);
+    setShowCustomerExtra(false);
+    setShowCustomerFleet((customer.fleet?.length || 0) > 0);
     setErrors({});
     setIsModalOpen(true);
   };
@@ -304,6 +312,9 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
 
     const validation = validateCustomerDraft(draft);
     if (!validation.valid) {
+      if (validation.errors.email) {
+        setShowCustomerExtra(true);
+      }
       setErrors(validation.errors);
       return;
     }
@@ -586,399 +597,437 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
 
             <form
               onSubmit={handleSubmit}
-              className="p-5 space-y-5 overflow-y-auto flex-1"
+              className="flex flex-col flex-1 overflow-hidden"
               noValidate
             >
-              {/* Perfil + CNPJ/CPF */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <div className="sm:col-span-4">
-                  <label
-                    htmlFor="cust-type-select"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Perfil do Cliente *
-                  </label>
-                  <select
-                    id="cust-type-select"
-                    value={customerType}
-                    onChange={(e) => {
-                      const next = e.target.value as CustomerType;
-                      setCustomerType(next);
-                      if (next === 'orgao_publico' && !stateRegistration.trim()) {
-                        setStateRegistration('ISENTO');
-                      }
-                    }}
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
-                  >
-                    <option value="orgao_publico">Órgão Público (Estado / Prefeitura)</option>
-                    <option value="empresa_privada">Empresa Privada (PJ)</option>
-                    <option value="consumidor_pf">Consumidor (Pessoa Física)</option>
-                  </select>
-                </div>
-
-                <div className="sm:col-span-8">
-                  <label
-                    htmlFor="cust-doc-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    CPF ou CNPJ (Busca automática na Receita)
-                  </label>
-                  <CnpjLookupField
-                    id="cust-doc-input"
-                    value={document}
-                    onChange={setDocument}
-                    onCnpjFound={handleCnpjFound}
-                    dataTestId="customer-cnpj-input"
-                  />
-                </div>
-              </div>
-
-              {/* Nome / Fantasia / IE */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <div className="sm:col-span-6">
-                  <label
-                    htmlFor="cust-name-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Razão Social / Nome Completo *
-                  </label>
-                  <input
-                    id="cust-name-input"
-                    type="text"
-                    maxLength={160}
-                    value={name}
-                    onChange={(e) => {
-                      setName(e.target.value);
-                      if (errors.name) setErrors((p) => ({ ...p, name: '' }));
-                    }}
-                    placeholder="Ex: MUNICÍPIO DE SALVADOR ou TRANSPORTADORA SILVA LTDA"
-                    data-testid="customer-name-input"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                  {errors.name && (
-                    <p className="text-xs text-rose-400 mt-1">{errors.name}</p>
-                  )}
-                </div>
-
-                <div className="sm:col-span-4">
-                  <label
-                    htmlFor="cust-trade-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Nome Fantasia / Secretaria (Opcional)
-                  </label>
-                  <input
-                    id="cust-trade-input"
-                    type="text"
-                    maxLength={160}
-                    value={tradeName}
-                    onChange={(e) => setTradeName(e.target.value)}
-                    placeholder="Ex: Secretaria de Infraestrutura"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label
-                    htmlFor="cust-ie-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Inscr. Estadual
-                  </label>
-                  <input
-                    id="cust-ie-input"
-                    type="text"
-                    maxLength={40}
-                    value={stateRegistration}
-                    onChange={(e) => setStateRegistration(e.target.value)}
-                    placeholder="ISENTO"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Contato */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label
-                    htmlFor="cust-phone-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Telefone / WhatsApp
-                  </label>
-                  <input
-                    id="cust-phone-input"
-                    type="text"
-                    maxLength={40}
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="(71) 99999-0000"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="cust-contact-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Responsável / Setor de Compras
-                  </label>
-                  <input
-                    id="cust-contact-input"
-                    type="text"
-                    maxLength={120}
-                    value={contactName}
-                    onChange={(e) => setContactName(e.target.value)}
-                    placeholder="Ex: João — Setor de Licitações"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="cust-email-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    E-mail
-                  </label>
-                  <input
-                    id="cust-email-input"
-                    type="email"
-                    maxLength={200}
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (errors.email) setErrors((p) => ({ ...p, email: '' }));
-                    }}
-                    placeholder="compras@orgao.gov.br"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                  {errors.email && (
-                    <p className="text-xs text-rose-400 mt-1">{errors.email}</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Endereço com CEP automático */}
-              <div className="pt-3 border-t border-slate-800 space-y-3">
-                <p className="text-xs font-semibold text-slate-200">
-                  Localização e Endereço
-                </p>
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+                {/* Essencial: Perfil, CNPJ (auto-preenchimento), Nome e Telefone */}
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                  <div className="sm:col-span-4">
+                  <div className="sm:col-span-5">
                     <label
-                      htmlFor="cust-cep-input"
+                      htmlFor="cust-type-select"
                       className="block text-xs font-medium text-slate-300 mb-1.5"
                     >
-                      CEP (Auto-preenchimento)
+                      Perfil *
                     </label>
-                    <CepLookupField
-                      id="cust-cep-input"
-                      value={zipCode}
-                      onChange={setZipCode}
-                      onAddressFound={handleCepFound}
-                      dataTestId="customer-cep-input"
+                    <select
+                      id="cust-type-select"
+                      value={customerType}
+                      onChange={(e) => {
+                        const next = e.target.value as CustomerType;
+                        setCustomerType(next);
+                        if (next === 'orgao_publico' && !stateRegistration.trim()) {
+                          setStateRegistration('ISENTO');
+                        }
+                      }}
+                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="orgao_publico">Órgão Público (Estado / Prefeitura)</option>
+                      <option value="empresa_privada">Empresa Privada (PJ)</option>
+                      <option value="consumidor_pf">Consumidor (Pessoa Física)</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-7">
+                    <label
+                      htmlFor="cust-doc-input"
+                      className="block text-xs font-medium text-slate-300 mb-1.5"
+                    >
+                      CPF / CNPJ (Busca automática)
+                    </label>
+                    <CnpjLookupField
+                      id="cust-doc-input"
+                      value={document}
+                      onChange={setDocument}
+                      onCnpjFound={handleCnpjFound}
+                      dataTestId="customer-cnpj-input"
                     />
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                   <div className="sm:col-span-8">
                     <label
-                      htmlFor="cust-address-input"
+                      htmlFor="cust-name-input"
                       className="block text-xs font-medium text-slate-300 mb-1.5"
                     >
-                      Logradouro, Número e Complemento
+                      Razão Social / Nome Completo *
                     </label>
                     <input
-                      id="cust-address-input"
+                      id="cust-name-input"
                       type="text"
-                      maxLength={200}
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Rua, Avenida, Número..."
+                      maxLength={160}
+                      value={name}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        if (errors.name) setErrors((p) => ({ ...p, name: '' }));
+                      }}
+                      placeholder="Ex: TRANSPORTADORA SILVA LTDA"
+                      data-testid="customer-name-input"
                       className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
                     />
+                    {errors.name && (
+                      <p className="text-xs text-rose-400 mt-1">{errors.name}</p>
+                    )}
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
+                  <div className="sm:col-span-4">
                     <label
-                      htmlFor="cust-neighborhood-input"
+                      htmlFor="cust-phone-input"
                       className="block text-xs font-medium text-slate-300 mb-1.5"
                     >
-                      Bairro
+                      WhatsApp / Telefone
                     </label>
                     <input
-                      id="cust-neighborhood-input"
+                      id="cust-phone-input"
                       type="text"
-                      maxLength={120}
-                      value={neighborhood}
-                      onChange={(e) => setNeighborhood(e.target.value)}
-                      placeholder="Bairro"
-                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="cust-citystate-input"
-                      className="block text-xs font-medium text-slate-300 mb-1.5"
-                    >
-                      Cidade / UF
-                    </label>
-                    <input
-                      id="cust-citystate-input"
-                      type="text"
-                      maxLength={120}
-                      value={cityState}
-                      onChange={(e) => setCityState(e.target.value)}
-                      placeholder="Ex: Salvador - BA"
-                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                      maxLength={40}
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="(71) 99999-0000"
+                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
                     />
                   </div>
                 </div>
-              </div>
 
-              {/* Frota / Máquinas do Cliente */}
-              <div className="pt-3 border-t border-slate-800 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Truck className="w-4 h-4 text-orange-400" aria-hidden="true" />
-                    <p className="text-xs font-semibold text-slate-200">
-                      Frota de Veículos e Máquinas do Cliente
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                    {fleet.length}/{MAX_CUSTOMER_FLEET_ITEMS}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <input
-                    type="text"
-                    maxLength={140}
-                    value={vehModel}
-                    onChange={(e) => {
-                      setVehModel(e.target.value);
-                      if (fleetError) setFleetError(null);
-                    }}
-                    placeholder="Modelo / Máquina (ex: Retroescavadeira JCB 3CX)"
-                    data-testid="fleet-model-input"
-                    className="sm:col-span-4 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                  <input
-                    type="text"
-                    maxLength={24}
-                    value={vehPlate}
-                    onChange={(e) => setVehPlate(e.target.value.toUpperCase())}
-                    placeholder="Placa"
-                    data-testid="fleet-plate-input"
-                    className="sm:col-span-2 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
-                  />
-                  <input
-                    type="text"
-                    maxLength={60}
-                    value={vehChassis}
-                    onChange={(e) => setVehChassis(e.target.value.toUpperCase())}
-                    placeholder="Chassi / Série"
-                    className="sm:col-span-2 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
-                  />
-                  <input
-                    type="text"
-                    maxLength={80}
-                    value={vehEngine}
-                    onChange={(e) => setVehEngine(e.target.value)}
-                    placeholder="Motor"
-                    className="sm:col-span-2 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                  <input
-                    type="text"
-                    maxLength={20}
-                    value={vehYear}
-                    onChange={(e) => setVehYear(e.target.value)}
-                    placeholder="Ano"
-                    className="sm:col-span-1 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
-                  />
+                {/* Bloco 1-clique: Endereço, Contato, IE e Observações */}
+                <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/60 px-3.5 py-2.5 space-y-3">
                   <button
                     type="button"
-                    onClick={handleAddFleetVehicle}
-                    data-testid="add-fleet-vehicle-btn"
-                    className="sm:col-span-1 px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-orange-500 text-slate-200 hover:text-slate-950 border border-slate-700 hover:border-orange-500 font-bold text-xs inline-flex items-center justify-center cursor-pointer transition-colors"
-                    title="Adicionar veículo/máquina à frota"
-                    aria-label="Adicionar veículo à frota"
+                    data-testid="toggle-customer-extra-btn"
+                    onClick={() => setShowCustomerExtra((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
                   >
-                    <Plus className="w-4 h-4" />
+                    <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      <span className="font-semibold text-slate-200 shrink-0">
+                        Endereço, Contato, Fantasia e Obs.
+                      </span>
+                      {!showCustomerExtra &&
+                        [cityState, contactName, email].filter((x) => x.trim()).length > 0 && (
+                          <span className="text-[11px] text-orange-300 truncate">
+                            · {[cityState, contactName, email].filter((x) => x.trim()).join(' · ')}
+                          </span>
+                        )}
+                    </div>
+                    {showCustomerExtra ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
                   </button>
+
+                  {showCustomerExtra && (
+                    <div className="space-y-3 pt-2.5 border-t border-slate-800">
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="sm:col-span-7">
+                          <label
+                            htmlFor="cust-trade-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Nome Fantasia / Secretaria
+                          </label>
+                          <input
+                            id="cust-trade-input"
+                            type="text"
+                            maxLength={160}
+                            value={tradeName}
+                            onChange={(e) => setTradeName(e.target.value)}
+                            placeholder="Ex: Secretaria de Infraestrutura"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label
+                            htmlFor="cust-ie-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Inscrição Estadual
+                          </label>
+                          <input
+                            id="cust-ie-input"
+                            type="text"
+                            maxLength={40}
+                            value={stateRegistration}
+                            onChange={(e) => setStateRegistration(e.target.value)}
+                            placeholder="ISENTO"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="cust-contact-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Responsável / Compras
+                          </label>
+                          <input
+                            id="cust-contact-input"
+                            type="text"
+                            maxLength={120}
+                            value={contactName}
+                            onChange={(e) => setContactName(e.target.value)}
+                            placeholder="Ex: João — Setor de Compras"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="cust-email-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            E-mail
+                          </label>
+                          <input
+                            id="cust-email-input"
+                            type="email"
+                            maxLength={200}
+                            value={email}
+                            onChange={(e) => {
+                              setEmail(e.target.value);
+                              if (errors.email) setErrors((p) => ({ ...p, email: '' }));
+                            }}
+                            placeholder="compras@empresa.com.br"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                          {errors.email && (
+                            <p className="text-xs text-rose-400 mt-1">{errors.email}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="sm:col-span-4">
+                          <label
+                            htmlFor="cust-cep-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            CEP (Auto)
+                          </label>
+                          <CepLookupField
+                            id="cust-cep-input"
+                            value={zipCode}
+                            onChange={setZipCode}
+                            onAddressFound={handleCepFound}
+                            dataTestId="customer-cep-input"
+                          />
+                        </div>
+                        <div className="sm:col-span-8">
+                          <label
+                            htmlFor="cust-address-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Logradouro, Número e Complemento
+                          </label>
+                          <input
+                            id="cust-address-input"
+                            type="text"
+                            maxLength={200}
+                            value={address}
+                            onChange={(e) => setAddress(e.target.value)}
+                            placeholder="Rua, Avenida, Número..."
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="cust-neighborhood-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Bairro
+                          </label>
+                          <input
+                            id="cust-neighborhood-input"
+                            type="text"
+                            maxLength={120}
+                            value={neighborhood}
+                            onChange={(e) => setNeighborhood(e.target.value)}
+                            placeholder="Bairro"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="cust-citystate-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Cidade / UF
+                          </label>
+                          <input
+                            id="cust-citystate-input"
+                            type="text"
+                            maxLength={120}
+                            value={cityState}
+                            onChange={(e) => setCityState(e.target.value)}
+                            placeholder="Ex: Salvador - BA"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="cust-notes-input"
+                          className="block text-xs font-medium text-slate-300 mb-1"
+                        >
+                          Observações Internas
+                        </label>
+                        <textarea
+                          id="cust-notes-input"
+                          rows={2}
+                          maxLength={600}
+                          value={notes}
+                          onChange={(e) => setNotes(e.target.value)}
+                          placeholder="Condições de entrega, setor responsável, horários..."
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none resize-none"
+                        />
+                      </div>
+
+                      <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={active}
+                          onChange={(e) => setActive(e.target.checked)}
+                          className="w-4 h-4 rounded border-slate-600 bg-[#0B0F17] accent-orange-500 cursor-pointer"
+                        />
+                        <span>Cliente ativo para busca rápida nos orçamentos</span>
+                      </label>
+                    </div>
+                  )}
                 </div>
 
-                {fleetError && (
-                  <p className="text-[11px] text-amber-400">{fleetError}</p>
-                )}
+                {/* Bloco 1-clique: Frota de Veículos e Máquinas */}
+                <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/60 px-3.5 py-2.5 space-y-3">
+                  <button
+                    type="button"
+                    data-testid="toggle-customer-fleet-btn"
+                    onClick={() => setShowCustomerFleet((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 text-xs">
+                      <Truck className="w-4 h-4 text-orange-400 shrink-0" aria-hidden="true" />
+                      <span className="font-semibold text-slate-200">
+                        Frota de Veículos e Máquinas
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        · {fleet.length}/{MAX_CUSTOMER_FLEET_ITEMS}
+                      </span>
+                    </div>
+                    {showCustomerFleet ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
 
-                {fleet.length > 0 ? (
-                  <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 bg-[#0B0F17]">
-                    {fleet.map((vehicle) => (
-                      <div
-                        key={vehicle.id}
-                        className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-semibold text-white truncate">
-                            {vehicle.model}
-                          </p>
-                          <p className="text-[11px] text-slate-400 font-mono tabular-nums truncate">
-                            {formatFleetVehicleSummary(vehicle)}
-                            {vehicle.engine ? ` · Motor ${vehicle.engine}` : ''}
-                          </p>
-                        </div>
+                  {showCustomerFleet && (
+                    <div className="space-y-3 pt-2.5 border-t border-slate-800">
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          maxLength={140}
+                          value={vehModel}
+                          onChange={(e) => {
+                            setVehModel(e.target.value);
+                            if (fleetError) setFleetError(null);
+                          }}
+                          placeholder="Modelo / Máquina (ex: JCB 3CX)"
+                          data-testid="fleet-model-input"
+                          className="sm:col-span-4 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                        />
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={vehEngine}
+                          onChange={(e) => setVehEngine(e.target.value)}
+                          placeholder="Motor"
+                          className="sm:col-span-2 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                        />
+                        <input
+                          type="text"
+                          maxLength={24}
+                          value={vehPlate}
+                          onChange={(e) => setVehPlate(e.target.value.toUpperCase())}
+                          placeholder="Placa"
+                          data-testid="fleet-plate-input"
+                          className="sm:col-span-2 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
+                        />
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={vehChassis}
+                          onChange={(e) => setVehChassis(e.target.value.toUpperCase())}
+                          placeholder="Chassi / Série"
+                          className="sm:col-span-2 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
+                        />
+                        <input
+                          type="text"
+                          maxLength={20}
+                          value={vehYear}
+                          onChange={(e) => setVehYear(e.target.value)}
+                          placeholder="Ano"
+                          className="sm:col-span-1 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
+                        />
                         <button
                           type="button"
-                          onClick={() => handleRemoveFleetVehicle(vehicle.id)}
-                          className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer shrink-0"
-                          title="Remover da frota"
-                          aria-label={`Remover ${vehicle.model} da frota`}
+                          onClick={handleAddFleetVehicle}
+                          data-testid="add-fleet-vehicle-btn"
+                          className="sm:col-span-1 px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-orange-500 text-slate-200 hover:text-slate-950 border border-slate-700 hover:border-orange-500 font-bold text-xs inline-flex items-center justify-center cursor-pointer transition-colors"
+                          title="Adicionar veículo/máquina à frota"
+                          aria-label="Adicionar veículo à frota"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Plus className="w-4 h-4" />
                         </button>
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-slate-500">
-                    Nenhum veículo ou máquina adicionado ainda. Você também pode cadastrar máquinas automaticamente ao emitir um orçamento.
-                  </p>
-                )}
-              </div>
 
-              {/* Observações & Ativo */}
-              <div className="space-y-3 pt-2 border-t border-slate-800">
-                <div>
-                  <label
-                    htmlFor="cust-notes-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Observações Internas (Opcional)
-                  </label>
-                  <textarea
-                    id="cust-notes-input"
-                    rows={2}
-                    maxLength={600}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Condições de entrega, setor responsável, horários de recebimento..."
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none resize-none"
-                  />
+                      {fleetError && (
+                        <p className="text-[11px] text-amber-400">{fleetError}</p>
+                      )}
+
+                      {fleet.length > 0 ? (
+                        <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 bg-[#111827]">
+                          {fleet.map((vehicle) => (
+                            <div
+                              key={vehicle.id}
+                              className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-semibold text-white truncate">
+                                  {vehicle.model}
+                                </p>
+                                <p className="text-[11px] text-slate-400 font-mono tabular-nums truncate">
+                                  {formatFleetVehicleSummary(vehicle)}
+                                  {vehicle.engine ? ` · Motor ${vehicle.engine}` : ''}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFleetVehicle(vehicle.id)}
+                                className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer shrink-0"
+                                title="Remover da frota"
+                                aria-label={`Remover ${vehicle.model} da frota`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          Nenhum veículo adicionado. Você também pode salvar veículos direto pelo orçamento.
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
-
-                <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={active}
-                    onChange={(e) => setActive(e.target.checked)}
-                    className="w-4 h-4 rounded border-slate-600 bg-[#0B0F17] accent-orange-500 cursor-pointer"
-                  />
-                  <span>Cliente ativo para busca rápida nos orçamentos</span>
-                </label>
               </div>
 
-              <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-2">
+              <div className="shrink-0 px-4 sm:px-5 py-3 border-t border-slate-800 bg-[#0B0F17]/95 backdrop-blur-md flex items-center justify-end gap-2">
                 <button
                   type="button"
                   disabled={isSaving}
@@ -1104,6 +1153,7 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
   const [active, setActive] = useState(true);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [showSupplierExtra, setShowSupplierExtra] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<SupplierItem | null>(null);
@@ -1127,6 +1177,7 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
     setPaymentTerms('');
     setNotes('');
     setActive(true);
+    setShowSupplierExtra(false);
     setErrors({});
     setIsModalOpen(true);
   };
@@ -1157,6 +1208,7 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
     setPaymentTerms(supplier.paymentTerms || '');
     setNotes(supplier.notes || '');
     setActive(supplier.active);
+    setShowSupplierExtra(false);
     setErrors({});
     setIsModalOpen(true);
   };
@@ -1227,6 +1279,9 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
 
     const validation = validateSupplierDraft(draft);
     if (!validation.valid) {
+      if (validation.errors.email) {
+        setShowSupplierExtra(true);
+      }
       setErrors(validation.errors);
       return;
     }
@@ -1452,11 +1507,12 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
 
             <form
               onSubmit={handleSubmit}
-              className="p-5 space-y-4 overflow-y-auto flex-1"
+              className="flex flex-col flex-1 overflow-hidden"
               noValidate
             >
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <div className="sm:col-span-8">
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+                {/* Essencial: CNPJ (auto), Razão Social, Telefone e Linhas/Marcas */}
+                <div>
                   <label
                     htmlFor="sup-doc-input"
                     className="block text-xs font-medium text-slate-300 mb-1.5"
@@ -1471,206 +1527,52 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
                     dataTestId="supplier-cnpj-input"
                   />
                 </div>
-                <div className="sm:col-span-4">
-                  <label
-                    htmlFor="sup-ie-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Inscrição Estadual
-                  </label>
-                  <input
-                    id="sup-ie-input"
-                    type="text"
-                    maxLength={40}
-                    value={stateRegistration}
-                    onChange={(e) => setStateRegistration(e.target.value)}
-                    placeholder="Opcional"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="sup-name-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Razão Social / Nome *
-                  </label>
-                  <input
-                    id="sup-name-input"
-                    type="text"
-                    maxLength={160}
-                    value={name}
-                    onChange={(e) => {
-                      setName(e.target.value);
-                      if (errors.name) setErrors((p) => ({ ...p, name: '' }));
-                    }}
-                    placeholder="Ex: DISTRIBUIDORA HIDRÁULICA BRASIL LTDA"
-                    data-testid="supplier-name-input"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                  {errors.name && (
-                    <p className="text-xs text-rose-400 mt-1">{errors.name}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="sup-trade-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Nome Fantasia
-                  </label>
-                  <input
-                    id="sup-trade-input"
-                    type="text"
-                    maxLength={160}
-                    value={tradeName}
-                    onChange={(e) => setTradeName(e.target.value)}
-                    placeholder="Nome comercial"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label
-                    htmlFor="sup-phone-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Telefone / WhatsApp
-                  </label>
-                  <input
-                    id="sup-phone-input"
-                    type="text"
-                    maxLength={40}
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="(11) 99999-0000"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="sup-contact-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Vendedor / Representante
-                  </label>
-                  <input
-                    id="sup-contact-input"
-                    type="text"
-                    maxLength={120}
-                    value={contactName}
-                    onChange={(e) => setContactName(e.target.value)}
-                    placeholder="Nome do contato"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="sup-email-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    E-mail Comercial
-                  </label>
-                  <input
-                    id="sup-email-input"
-                    type="email"
-                    maxLength={200}
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (errors.email) setErrors((p) => ({ ...p, email: '' }));
-                    }}
-                    placeholder="vendas@fornecedor.com.br"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                  {errors.email && (
-                    <p className="text-xs text-rose-400 mt-1">{errors.email}</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Endereço com CEP automático */}
-              <div className="pt-2 border-t border-slate-800 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                  <div className="sm:col-span-5">
+                  <div className="sm:col-span-8">
                     <label
-                      htmlFor="sup-cep-input"
+                      htmlFor="sup-name-input"
                       className="block text-xs font-medium text-slate-300 mb-1.5"
                     >
-                      CEP (Auto-preenchimento)
-                    </label>
-                    <CepLookupField
-                      id="sup-cep-input"
-                      value={zipCode}
-                      onChange={setZipCode}
-                      onAddressFound={handleCepFound}
-                      dataTestId="supplier-cep-input"
-                    />
-                  </div>
-                  <div className="sm:col-span-7">
-                    <label
-                      htmlFor="sup-address-input"
-                      className="block text-xs font-medium text-slate-300 mb-1.5"
-                    >
-                      Endereço
+                      Razão Social / Nome *
                     </label>
                     <input
-                      id="sup-address-input"
+                      id="sup-name-input"
                       type="text"
-                      maxLength={200}
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Rua, Avenida, Número"
+                      maxLength={160}
+                      value={name}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        if (errors.name) setErrors((p) => ({ ...p, name: '' }));
+                      }}
+                      placeholder="Ex: DISTRIBUIDORA HIDRÁULICA BRASIL LTDA"
+                      data-testid="supplier-name-input"
                       className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
                     />
+                    {errors.name && (
+                      <p className="text-xs text-rose-400 mt-1">{errors.name}</p>
+                    )}
                   </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="sup-neighborhood-input"
-                      className="block text-xs font-medium text-slate-300 mb-1.5"
-                    >
-                      Bairro
-                    </label>
-                    <input
-                      id="sup-neighborhood-input"
-                      type="text"
-                      maxLength={120}
-                      value={neighborhood}
-                      onChange={(e) => setNeighborhood(e.target.value)}
-                      placeholder="Bairro"
-                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="sup-citystate-input"
-                      className="block text-xs font-medium text-slate-300 mb-1.5"
-                    >
-                      Cidade / UF
-                    </label>
-                    <input
-                      id="sup-citystate-input"
-                      type="text"
-                      maxLength={120}
-                      value={cityState}
-                      onChange={(e) => setCityState(e.target.value)}
-                      placeholder="Ex: São Paulo - SP"
-                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
 
-              {/* Condições Comerciais */}
-              <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="sup-phone-input"
+                      className="block text-xs font-medium text-slate-300 mb-1.5"
+                    >
+                      Telefone / WhatsApp
+                    </label>
+                    <input
+                      id="sup-phone-input"
+                      type="text"
+                      maxLength={40}
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="(11) 99999-0000"
+                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label
                     htmlFor="sup-categories-input"
@@ -1688,71 +1590,261 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
                     className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
                   />
                 </div>
-                <div>
-                  <label
-                    htmlFor="sup-leadtime-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
+
+                {/* Bloco 1-clique: Endereço, Contato, Condições Comerciais e Obs. */}
+                <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/60 px-3.5 py-2.5 space-y-3">
+                  <button
+                    type="button"
+                    data-testid="toggle-supplier-extra-btn"
+                    onClick={() => setShowSupplierExtra((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
                   >
-                    Prazo Médio de Entrega
-                  </label>
-                  <input
-                    id="sup-leadtime-input"
-                    type="text"
-                    maxLength={120}
-                    value={deliveryLeadTime}
-                    onChange={(e) => setDeliveryLeadTime(e.target.value)}
-                    placeholder="Ex: 2 a 4 dias úteis"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="sup-payment-input"
-                    className="block text-xs font-medium text-slate-300 mb-1.5"
-                  >
-                    Condição Usual de Compra
-                  </label>
-                  <input
-                    id="sup-payment-input"
-                    type="text"
-                    maxLength={160}
-                    value={paymentTerms}
-                    onChange={(e) => setPaymentTerms(e.target.value)}
-                    placeholder="Ex: Boleto 28/56 dias"
-                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                  />
+                    <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      <span className="font-semibold text-slate-200 shrink-0">
+                        Fantasia, Endereço, Contato e Condições de Compra
+                      </span>
+                      {!showSupplierExtra &&
+                        [cityState, deliveryLeadTime, paymentTerms].filter((x) => x.trim())
+                          .length > 0 && (
+                          <span className="text-[11px] text-orange-300 truncate">
+                            ·{' '}
+                            {[cityState, deliveryLeadTime, paymentTerms]
+                              .filter((x) => x.trim())
+                              .join(' · ')}
+                          </span>
+                        )}
+                    </div>
+                    {showSupplierExtra ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {showSupplierExtra && (
+                    <div className="space-y-3 pt-2.5 border-t border-slate-800">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="sup-trade-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Nome Fantasia
+                          </label>
+                          <input
+                            id="sup-trade-input"
+                            type="text"
+                            maxLength={160}
+                            value={tradeName}
+                            onChange={(e) => setTradeName(e.target.value)}
+                            placeholder="Nome comercial"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="sup-ie-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Inscrição Estadual
+                          </label>
+                          <input
+                            id="sup-ie-input"
+                            type="text"
+                            maxLength={40}
+                            value={stateRegistration}
+                            onChange={(e) => setStateRegistration(e.target.value)}
+                            placeholder="Opcional"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="sup-contact-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Vendedor / Representante
+                          </label>
+                          <input
+                            id="sup-contact-input"
+                            type="text"
+                            maxLength={120}
+                            value={contactName}
+                            onChange={(e) => setContactName(e.target.value)}
+                            placeholder="Nome do contato"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="sup-email-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            E-mail Comercial
+                          </label>
+                          <input
+                            id="sup-email-input"
+                            type="email"
+                            maxLength={200}
+                            value={email}
+                            onChange={(e) => {
+                              setEmail(e.target.value);
+                              if (errors.email) setErrors((p) => ({ ...p, email: '' }));
+                            }}
+                            placeholder="vendas@fornecedor.com.br"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                          {errors.email && (
+                            <p className="text-xs text-rose-400 mt-1">{errors.email}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="sm:col-span-5">
+                          <label
+                            htmlFor="sup-cep-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            CEP (Auto)
+                          </label>
+                          <CepLookupField
+                            id="sup-cep-input"
+                            value={zipCode}
+                            onChange={setZipCode}
+                            onAddressFound={handleCepFound}
+                            dataTestId="supplier-cep-input"
+                          />
+                        </div>
+                        <div className="sm:col-span-7">
+                          <label
+                            htmlFor="sup-address-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Endereço
+                          </label>
+                          <input
+                            id="sup-address-input"
+                            type="text"
+                            maxLength={200}
+                            value={address}
+                            onChange={(e) => setAddress(e.target.value)}
+                            placeholder="Rua, Avenida, Número"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="sup-neighborhood-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Bairro
+                          </label>
+                          <input
+                            id="sup-neighborhood-input"
+                            type="text"
+                            maxLength={120}
+                            value={neighborhood}
+                            onChange={(e) => setNeighborhood(e.target.value)}
+                            placeholder="Bairro"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="sup-citystate-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Cidade / UF
+                          </label>
+                          <input
+                            id="sup-citystate-input"
+                            type="text"
+                            maxLength={120}
+                            value={cityState}
+                            onChange={(e) => setCityState(e.target.value)}
+                            placeholder="Ex: São Paulo - SP"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="sup-leadtime-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Prazo Médio de Entrega
+                          </label>
+                          <input
+                            id="sup-leadtime-input"
+                            type="text"
+                            maxLength={120}
+                            value={deliveryLeadTime}
+                            onChange={(e) => setDeliveryLeadTime(e.target.value)}
+                            placeholder="Ex: 2 a 4 dias úteis"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="sup-payment-input"
+                            className="block text-xs font-medium text-slate-300 mb-1"
+                          >
+                            Condição Usual de Compra
+                          </label>
+                          <input
+                            id="sup-payment-input"
+                            type="text"
+                            maxLength={160}
+                            value={paymentTerms}
+                            onChange={(e) => setPaymentTerms(e.target.value)}
+                            placeholder="Ex: Boleto 28/56 dias"
+                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="sup-notes-input"
+                          className="block text-xs font-medium text-slate-300 mb-1"
+                        >
+                          Observações
+                        </label>
+                        <textarea
+                          id="sup-notes-input"
+                          rows={2}
+                          maxLength={600}
+                          value={notes}
+                          onChange={(e) => setNotes(e.target.value)}
+                          placeholder="Pedido mínimo, transportadora preferencial..."
+                          className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none resize-none"
+                        />
+                      </div>
+
+                      <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={active}
+                          onChange={(e) => setActive(e.target.checked)}
+                          className="w-4 h-4 rounded border-slate-600 bg-[#0B0F17] accent-orange-500 cursor-pointer"
+                        />
+                        <span>Fornecedor ativo</span>
+                      </label>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="sup-notes-input"
-                  className="block text-xs font-medium text-slate-300 mb-1.5"
-                >
-                  Observações (Opcional)
-                </label>
-                <textarea
-                  id="sup-notes-input"
-                  rows={2}
-                  maxLength={600}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Pedido mínimo, transportadora preferencial, política de troca..."
-                  className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none resize-none"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={active}
-                  onChange={(e) => setActive(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-600 bg-[#0B0F17] accent-orange-500 cursor-pointer"
-                />
-                <span>Fornecedor ativo</span>
-              </label>
-
-              <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-2">
+              <div className="shrink-0 px-4 sm:px-5 py-3 border-t border-slate-800 bg-[#0B0F17]/95 backdrop-blur-md flex items-center justify-end gap-2">
                 <button
                   type="button"
                   disabled={isSaving}

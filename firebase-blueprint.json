@@ -121,8 +121,35 @@
         },
         "protocol": {
           "type": "string",
-          "description": "Protocolo comercial do orçamento (#COT-YYYYMMDD-XXXXXX)",
+          "description": "Protocolo comercial do orçamento (#COT-0001 ou #COT-0001-V1 em lote multi-veículo)",
           "maxLength": 64
+        },
+        "batchId": {
+          "type": "string",
+          "description": "Identificador compartilhado do lote multi-veículo do cliente",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "batchCode": {
+          "type": "string",
+          "description": "Código legível base do lote (ex: #COT-0042)",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "batchIndex": {
+          "type": "number",
+          "description": "Posição sequencial do veículo dentro do lote (1..500)"
+        },
+        "batchTotal": {
+          "type": "number",
+          "description": "Quantidade total de veículos vinculados ao lote (1..500)"
+        },
+        "batchLabel": {
+          "type": "string",
+          "description": "Rótulo opcional descritivo do atendimento em lote",
+          "minLength": 1,
+          "maxLength": 160
         },
         "origin": {
           "type": "string",
@@ -268,6 +295,33 @@
           "type": "string",
           "description": "Alias legado do código de protocolo.",
           "maxLength": 64
+        },
+        "batchId": {
+          "type": "string",
+          "description": "Identificador compartilhado do lote multi-veículo do cliente.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "batchCode": {
+          "type": "string",
+          "description": "Código legível base do lote (ex: #COT-0042).",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "batchIndex": {
+          "type": "number",
+          "description": "Posição sequencial do veículo dentro do lote (1..500)."
+        },
+        "batchTotal": {
+          "type": "number",
+          "description": "Quantidade total de veículos vinculados ao lote (1..500)."
+        },
+        "batchLabel": {
+          "type": "string",
+          "description": "Rótulo opcional descritivo do atendimento em lote.",
+          "minLength": 1,
+          "maxLength": 160
         },
         "schemaVersion": {
           "type": "number",
@@ -539,6 +593,17 @@
         "lastCode",
         "updatedAt"
       ]
+    },
+    "TestConnection": {
+      "title": "TestConnection",
+      "description": "Documento sentinela somente leitura (/test/connection) usado para verificar conectividade inicial com o Firestore.",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "Indicador opcional de status do healthcheck."
+        }
+      }
     },
     "StockOperation": {
       "title": "StockOperation",
@@ -1449,7 +1514,13 @@
       "schema": {
         "$ref": "#/entities/ErpProductCounter"
       },
-      "description": "Metadados internos do ERP: product_counter, quote_counter, company_profile e security_settings."
+      "description": "Metadados internos do ERP: product_counter, quote_counter (leitura e incremento monotônico estrito compartilhado com a Landing Page), company_profile e security_settings."
+    },
+    "/test/{docId}": {
+      "schema": {
+        "$ref": "#/entities/TestConnection"
+      },
+      "description": "Documento sentinela de healthcheck de conectividade (/test/connection) somente leitura."
     },
     "/stock_operations/{operationId}": {
       "schema": {

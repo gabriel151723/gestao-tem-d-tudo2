@@ -131,10 +131,15 @@ describe('Firestore Security Rules — Real Firebase Emulator Audit (Missão 08/
     });
   });
 
-  it('permite leitura pública de catálogo (/products) mas bloqueia mutação anônima e bloqueia custos internos (/product_internal_costs)', async () => {
+  it('permite leitura pública de catálogo (/products com ou sem filtro) e healthcheck (/test/connection), mas bloqueia mutação anônima e custos internos (/product_internal_costs)', async () => {
     const anonDb = testEnv.unauthenticatedContext().firestore();
 
+    await assertSucceeds(getDoc(doc(anonDb, 'test', 'connection')));
+    await assertFails(getDoc(doc(anonDb, 'test', 'other')));
+    await assertFails(setDoc(doc(anonDb, 'test', 'connection'), { ok: true }));
+
     await assertSucceeds(getDoc(doc(anonDb, 'products', 'MNG-AUD-001')));
+    await assertSucceeds(getDocs(collection(anonDb, 'products')));
     await assertSucceeds(
       getDocs(query(collection(anonDb, 'products'), where('stock', '>=', 0)))
     );
@@ -151,6 +156,63 @@ describe('Firestore Security Rules — Real Firebase Emulator Audit (Missão 08/
         query(collection(anonDb, 'product_internal_costs'), where('costPrice', '>=', 0))
       )
     );
+  });
+
+  it('permite leitura e incremento monotônico estrito em erp_metadata/quote_counter para a Landing Page, mantendo product_counter/security_settings/company_profile privados', async () => {
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+
+    // Criação inicial pública de quote_counter dentro do limite seguro (1..1000)
+    await assertSucceeds(
+      setDoc(doc(anonDb, 'erp_metadata', 'quote_counter'), {
+        lastCode: 1,
+        updatedAt: '2026-12-07T12:00:00.000Z',
+        source: 'site_landing',
+      })
+    );
+    await assertSucceeds(getDoc(doc(anonDb, 'erp_metadata', 'quote_counter')));
+
+    // Incremento monotônico +1 e lote multi-veículo (+3) com metadados opcionais permitidos
+    await assertSucceeds(
+      updateDoc(doc(anonDb, 'erp_metadata', 'quote_counter'), {
+        lastCode: 2,
+        updatedAt: '2026-12-07T12:01:00.000Z',
+        lastProtocol: '#COT-0002',
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(anonDb, 'erp_metadata', 'quote_counter'), {
+        lastCode: 5,
+        updatedAt: '2026-12-07T12:02:00.000Z',
+        updatedAtMs: Date.now(),
+      })
+    );
+
+    // Regressão, repetição, salto abusivo (> +50) e exclusão bloqueados
+    await assertFails(
+      updateDoc(doc(anonDb, 'erp_metadata', 'quote_counter'), {
+        lastCode: 4,
+        updatedAt: '2026-12-07T12:03:00.000Z',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(anonDb, 'erp_metadata', 'quote_counter'), {
+        lastCode: 5,
+        updatedAt: '2026-12-07T12:03:00.000Z',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(anonDb, 'erp_metadata', 'quote_counter'), {
+        lastCode: 500,
+        updatedAt: '2026-12-07T12:03:00.000Z',
+      })
+    );
+    await assertFails(deleteDoc(doc(anonDb, 'erp_metadata', 'quote_counter')));
+
+    // Outros metadados do ERP continuam estritamente privados
+    await assertFails(getDoc(doc(anonDb, 'erp_metadata', 'product_counter')));
+    await assertFails(getDoc(doc(anonDb, 'erp_metadata', 'company_profile')));
+    await assertFails(getDoc(doc(anonDb, 'erp_metadata', 'security_settings')));
+    await assertFails(getDocs(collection(anonDb, 'erp_metadata')));
   });
 
   it('bloqueia qualquer leitura, listagem, atualização ou exclusão anônima de PII (solicitacoes_orcamento, orders, backups, stock_operations)', async () => {
@@ -188,6 +250,31 @@ describe('Firestore Security Rules — Real Firebase Emulator Audit (Missão 08/
         doc(anonDb, 'solicitacoes_orcamento', 'COT-20261201-SITE01'),
         makeValidPublicQuoteV2('COT-20261201-SITE01')
       )
+    );
+
+    // 1b. Payload canônico v2 multi-veículo com version: 1, motor, segmento e batch metadata
+    await assertSucceeds(
+      setDoc(doc(anonDb, 'solicitacoes_orcamento', 'COT-0042-V1'), {
+        ...makeValidPublicQuoteV2('COT-0042-V1'),
+        version: 1,
+        protocol: '#COT-0042-V1',
+        protocolo: '#COT-0042-V1',
+        batchId: 'BATCH-COT-0042',
+        batchCode: '#COT-0042',
+        batchIndex: 1,
+        batchTotal: 2,
+        batchLabel: 'Frota Transportadora Alfa',
+        segmento: 'Máquinas Agrícolas & Linha Amarela',
+        isBatch: true,
+        vehiclesCount: 2,
+        motor: 'DC13 450cv',
+        vehicle: {
+          summary: 'Scania R450 · Motor DC13 450cv · Ano 2021',
+          model: 'Scania R450',
+          engine: 'DC13 450cv',
+          year: '2021',
+        },
+      })
     );
 
     // 2. Payload legado v1 mínimo legítimo do site

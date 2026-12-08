@@ -1032,3 +1032,421 @@ export function buildNfeSummaryText(input: NfeSummaryInput): string {
 
   return lines.join('\n');
 }
+
+export interface BatchSummaryPdfVehicleInput {
+  index: number;
+  protocol: string;
+  vehicleModel?: string;
+  vehicleEngine?: string;
+  vehicleYear?: string;
+  licensePlate?: string;
+  chassis?: string;
+  vehicleInfo: string;
+  itemsCount: number;
+  partsSubtotal: number;
+  servicesSubtotal: number;
+  freightCost: number;
+  discountAmount: number;
+  finalTotal: number;
+  statusLabel: string;
+  isCanceled?: boolean;
+}
+
+export interface BatchSummaryPdfInput {
+  batchCode: string;
+  batchLabel?: string;
+  createdAt?: string;
+  customerName: string;
+  customerDocument?: string;
+  customerContact?: string;
+  customerPhone?: string;
+  cityState?: string;
+  sellerName?: string;
+  vehicles: BatchSummaryPdfVehicleInput[];
+  companyProfile?: CompanyProfile;
+}
+
+export interface BatchSummaryPdfModel {
+  filename: string;
+  company: CompanyProfile;
+  batchCode: string;
+  batchLabel: string;
+  dateTimeLabel: string;
+  customerName: string;
+  customerDocument: string;
+  customerContact: string;
+  customerPhone: string;
+  cityState: string;
+  sellerName: string;
+  vehiclesCount: number;
+  activeVehiclesCount: number;
+  partsGrandTotal: number;
+  servicesGrandTotal: number;
+  grandTotal: number;
+  rows: Array<{
+    indexLabel: string;
+    protocol: string;
+    vehicleDescription: string;
+    itemsCountLabel: string;
+    statusLabel: string;
+    totalFormatted: string;
+    isCanceled: boolean;
+  }>;
+}
+
+export function buildBatchSummaryPdfModel(
+  input: BatchSummaryPdfInput
+): BatchSummaryPdfModel {
+  const company: CompanyProfile = {
+    ...DEFAULT_COMPANY_PROFILE,
+    ...(input.companyProfile || {}),
+  };
+
+  const batchCodeClean = toPdfUpper(
+    String(input.batchCode || '#LOTE').trim() || '#LOTE'
+  );
+  const batchLabelClean = toPdfUpper(String(input.batchLabel || '').trim());
+  const dateTimeLabel = toPdfUpper(
+    String(input.createdAt || '').trim() ||
+      new Date().toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+  );
+
+  let partsGrandTotalCents = 0;
+  let servicesGrandTotalCents = 0;
+  let grandTotalCents = 0;
+  let activeVehiclesCount = 0;
+
+  const rows = input.vehicles.map((v, idx) => {
+    const isCanceled = Boolean(v.isCanceled);
+    if (!isCanceled) {
+      activeVehiclesCount += 1;
+      partsGrandTotalCents += toCents(v.partsSubtotal || 0);
+      servicesGrandTotalCents += toCents(v.servicesSubtotal || 0);
+      grandTotalCents += toCents(v.finalTotal || 0);
+    }
+
+    const structured = resolveStructuredVehicleFields({
+      vehicleInfo: v.vehicleInfo,
+      vehicleModel: v.vehicleModel,
+      vehicleEngine: v.vehicleEngine,
+      vehicleYear: v.vehicleYear,
+      licensePlate: v.licensePlate,
+      chassis: v.chassis,
+    });
+
+    const vehicleDescription = toPdfUpper(
+      [
+        structured.model || v.vehicleInfo || `VEÍCULO ${v.index || idx + 1}`,
+        structured.engine ? `MOTOR ${structured.engine}` : '',
+        structured.year ? `ANO ${structured.year}` : '',
+        structured.licensePlate ? `PLACA ${structured.licensePlate}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    );
+
+    return {
+      indexLabel: `V${v.index || idx + 1}`,
+      protocol: toPdfUpper(v.protocol || `V${v.index || idx + 1}`),
+      vehicleDescription,
+      itemsCountLabel: String(Math.max(1, Math.floor(v.itemsCount || 1))),
+      statusLabel: toPdfUpper(v.statusLabel || 'EM ANÁLISE'),
+      totalFormatted: isCanceled
+        ? 'CANCELADO'
+        : v.finalTotal > 0
+          ? formatMoney(v.finalTotal)
+          : 'A COTAR',
+      isCanceled,
+    };
+  });
+
+  const sanitizeFileSlug = (raw: string): string =>
+    raw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+  const codeSlug = sanitizeFileSlug(batchCodeClean.replace(/^#/, '')) || 'LOTE';
+  const clientSlug = sanitizeFileSlug(input.customerName || 'CLIENTE').slice(0, 32);
+  const filename = `Resumo_Lote_${codeSlug}_${clientSlug || 'CLIENTE'}.pdf`;
+
+  return {
+    filename,
+    company,
+    batchCode: batchCodeClean,
+    batchLabel: batchLabelClean,
+    dateTimeLabel,
+    customerName: toPdfUpper(input.customerName || 'CLIENTE'),
+    customerDocument: toPdfUpper(input.customerDocument || ''),
+    customerContact: toPdfUpper(input.customerContact || ''),
+    customerPhone: toPdfUpper(input.customerPhone || ''),
+    cityState: toPdfUpper(input.cityState || ''),
+    sellerName: toPdfUpper(input.sellerName || ''),
+    vehiclesCount: input.vehicles.length,
+    activeVehiclesCount,
+    partsGrandTotal: fromCents(partsGrandTotalCents),
+    servicesGrandTotal: fromCents(servicesGrandTotalCents),
+    grandTotal: fromCents(grandTotalCents),
+    rows,
+  };
+}
+
+/**
+ * Gera o PDF opcional de Resumo Geral / Folha de Rosto do Lote Multi-Veículo,
+ * consolidando todos os veículos e o total geral para acompanhar os PDFs individuais.
+ */
+export function generateBatchSummaryPdf(input: BatchSummaryPdfInput): {
+  filename: string;
+  vehiclesCount: number;
+  grandTotal: number;
+} {
+  const model = buildBatchSummaryPdfModel(input);
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 12;
+  const contentWidth = pageWidth - marginX * 2;
+  const centerX = pageWidth / 2;
+
+  let cursorY = 10;
+
+  // 1. Cabeçalho Corporativo
+  const titleBoxHeight = 9.5;
+  doc.setDrawColor(70, 70, 70);
+  doc.setLineWidth(0.3);
+  doc.rect(marginX, cursorY, contentWidth, titleBoxHeight);
+  doc.setTextColor(0, 0, 0);
+  doc.setFont('times', 'normal');
+  doc.setFontSize(15.5);
+  doc.text(toPdfUpper(model.company.companyName), centerX, cursorY + 6.6, {
+    align: 'center',
+  });
+  cursorY += titleBoxHeight + 4.3;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.setTextColor(15, 23, 42);
+
+  const taxLine = [
+    model.company.cnpj ? `CNPJ: ${model.company.cnpj}` : '',
+    model.company.stateRegistration
+      ? `INSCR. EST.: ${model.company.stateRegistration}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' - ');
+  if (taxLine) {
+    doc.text(toPdfUpper(taxLine), marginX, cursorY);
+    cursorY += 4.1;
+  }
+  if (model.company.addressLine1) {
+    doc.text(toPdfUpper(model.company.addressLine1), marginX, cursorY);
+    cursorY += 4.1;
+  }
+  if (model.company.phones) {
+    doc.text(toPdfUpper(`FONE: ${model.company.phones}`), marginX, cursorY);
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(0, 0, 0);
+  doc.text(
+    toPdfUpper(`RESUMO DO LOTE ${model.batchCode}`),
+    pageWidth - marginX,
+    cursorY,
+    { align: 'right' }
+  );
+  cursorY += 2.2;
+
+  doc.setDrawColor(40, 40, 40);
+  doc.setLineWidth(0.35);
+  doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
+  cursorY += 5;
+
+  // 2. Identificação do Atendimento / Cliente
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(
+    toPdfUpper(
+      `FOLHA DE ROSTO — ATENDIMENTO MULTI-VEÍCULO (${model.vehiclesCount} VEÍCULO${
+        model.vehiclesCount === 1 ? '' : 'S'
+      })`
+    ),
+    marginX,
+    cursorY
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.4);
+  doc.text(`EMISSÃO: ${model.dateTimeLabel}`, pageWidth - marginX, cursorY, {
+    align: 'right',
+  });
+  cursorY += 3;
+
+  const clientRows: Array<Array<string | { content: string; colSpan?: number }>> = [
+    [`CLIENTE: ${model.customerName}`, `CPF/CNPJ: ${model.customerDocument}`],
+    [`CONTATO: ${model.customerContact}`, `WHATSAPP / FONE: ${model.customerPhone}`],
+    [`CIDADE/UF: ${model.cityState}`, `VENDEDOR: ${model.sellerName}`],
+    ...(model.batchLabel
+      ? [[{ content: `REFERÊNCIA DO LOTE: ${model.batchLabel}`, colSpan: 2 }]]
+      : []),
+  ];
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX, right: marginX },
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.2,
+      cellPadding: { top: 1.6, right: 2.2, bottom: 1.6, left: 2.2 },
+      textColor: [15, 23, 42],
+      lineColor: [148, 163, 184],
+      lineWidth: 0.2,
+    },
+    columnStyles: {
+      0: { cellWidth: contentWidth * 0.56 },
+      1: { cellWidth: contentWidth * 0.44 },
+    },
+    body: clientRows,
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cursorY = ((doc as any).lastAutoTable?.finalY ?? cursorY + 20) + 5;
+
+  // 3. Tabela Consolidada de Veículos do Lote
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX, right: marginX },
+    theme: 'grid',
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8.2,
+      halign: 'left',
+    },
+    styles: {
+      font: 'helvetica',
+      fontSize: 8,
+      cellPadding: { top: 2, right: 2.2, bottom: 2, left: 2.2 },
+      textColor: [15, 23, 42],
+      lineColor: [148, 163, 184],
+      lineWidth: 0.2,
+    },
+    columnStyles: {
+      0: { cellWidth: 12, halign: 'center', fontStyle: 'bold' },
+      1: { cellWidth: 28, fontStyle: 'bold' },
+      2: { cellWidth: 74 },
+      3: { cellWidth: 14, halign: 'center' },
+      4: { cellWidth: 28 },
+      5: { cellWidth: 30, halign: 'right', fontStyle: 'bold' },
+    },
+    head: [['VEÍC.', 'PROTOCOLO', 'VEÍCULO / MOTOR / PLACA', 'ITENS', 'STATUS', 'TOTAL']],
+    body: model.rows.map((r) => [
+      r.indexLabel,
+      r.protocol,
+      r.vehicleDescription,
+      r.itemsCountLabel,
+      r.statusLabel,
+      r.totalFormatted,
+    ]),
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cursorY = ((doc as any).lastAutoTable?.finalY ?? cursorY + 30) + 5;
+
+  // 4. Totais Consolidados
+  const summaryRows = [
+    ['TOTAL PEÇAS (VEÍCULOS ATIVOS)', formatMoney(model.partsGrandTotal)],
+    ['TOTAL SERVIÇOS (VEÍCULOS ATIVOS)', formatMoney(model.servicesGrandTotal)],
+    ['TOTAL GERAL CONSOLIDADO DO LOTE', formatMoney(model.grandTotal)],
+  ];
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX + contentWidth * 0.42, right: marginX },
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.8,
+      cellPadding: { top: 2, right: 2.5, bottom: 2, left: 2.5 },
+      textColor: [15, 23, 42],
+      lineColor: [148, 163, 184],
+      lineWidth: 0.25,
+    },
+    columnStyles: {
+      0: { cellWidth: contentWidth * 0.36 },
+      1: { cellWidth: contentWidth * 0.22, halign: 'right', fontStyle: 'bold' },
+    },
+    body: summaryRows,
+    didParseCell(hookData) {
+      if (hookData.section === 'body' && hookData.row.index === summaryRows.length - 1) {
+        hookData.cell.styles.fontStyle = 'bold';
+        hookData.cell.styles.fontSize = 10;
+        hookData.cell.styles.fillColor = [241, 245, 249];
+      }
+    },
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cursorY = ((doc as any).lastAutoTable?.finalY ?? cursorY + 22) + 8;
+
+  // 5. Observação informativa sobre os PDFs individuais
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8.2);
+  doc.setTextColor(71, 85, 105);
+  const noteText =
+    'ESTE DOCUMENTO APRESENTA O RESUMO CONSOLIDADO DO ATENDIMENTO. AS ESPECIFICAÇÕES TÉCNICAS, PEÇAS, SERVIÇOS E CONDIÇÕES DETALHADAS DE CADA VEÍCULO SEGUEM EM SEUS RESPECTIVOS PDFS INDIVIDUAIS.';
+  const wrappedNote = doc.splitTextToSize(noteText, contentWidth);
+  doc.text(wrappedNote, marginX, Math.min(cursorY, pageHeight - 24));
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(120, 120, 120);
+    doc.text(`PÁGINA ${p} DE ${totalPages}`, pageWidth - marginX, pageHeight - 6, {
+      align: 'right',
+    });
+  }
+
+  doc.save(model.filename);
+
+  return {
+    filename: model.filename,
+    vehiclesCount: model.vehiclesCount,
+    grandTotal: model.grandTotal,
+  };
+}
+
+/**
+ * Emite sequencialmente 1 PDF individual para cada veículo do lote, respeitando
+ * um pequeno intervalo entre downloads para compatibilidade com navegadores.
+ */
+export async function generateBatchIndividualPdfs(
+  inputs: QuotePdfInput[],
+  delayMs = 240
+): Promise<Array<{ filename: string; finalTotal: number }>> {
+  const results: Array<{ filename: string; finalTotal: number }> = [];
+  for (let i = 0; i < inputs.length; i += 1) {
+    const res = generateQuoteClientPdf(inputs[i]);
+    results.push({ filename: res.filename, finalTotal: res.finalTotal });
+    if (i < inputs.length - 1 && delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return results;
+}
+

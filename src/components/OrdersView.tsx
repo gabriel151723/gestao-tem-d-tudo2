@@ -98,6 +98,15 @@ import {
   hasQuotePricingDraft,
   QUOTE_PRICING_DRAFT_EVENT,
 } from '../erp/quoteDraftStorage';
+import {
+  groupOrdersForDisplay,
+  type QuoteBatchGroup,
+} from '../erp/quoteBatchEngine';
+import { BatchOrderCard } from './BatchOrderCard';
+import {
+  ManualBatchQuoteModal,
+  type ManualBatchSubmissionPayload,
+} from './ManualBatchQuoteModal';
 
 interface OrdersViewProps {
   orders: Order[];
@@ -145,6 +154,17 @@ interface OrdersViewProps {
     items?: OrderItem[];
     observacoes?: string;
   }) => Promise<{ ok: boolean; createdOrder?: Order; errorMessage?: string } | void> | void;
+  onCreateManualBatch?: (
+    payload: ManualBatchSubmissionPayload
+  ) => Promise<{
+    ok: boolean;
+    createdOrders?: Order[];
+    errorMessage?: string;
+  }>;
+  onSaveBatchVehiclesToFleet?: (
+    batch: QuoteBatchGroup
+  ) => Promise<{ ok: boolean; message: string }>;
+  openManualModalNonce?: number;
   onSwitchToHistoryTab?: () => void;
   onSwitchToActiveTab?: () => void;
   companyProfile?: CompanyProfile;
@@ -189,6 +209,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onExportOrdersCsv,
   onDeleteOrder,
   onCreateCustomSolicitacao,
+  onCreateManualBatch,
+  onSaveBatchVehiclesToFleet,
+  openManualModalNonce = 0,
   onSwitchToHistoryTab,
   onSwitchToActiveTab,
   companyProfile = DEFAULT_COMPANY_PROFILE,
@@ -279,8 +302,26 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [privilegedSubmitting, setPrivilegedSubmitting] =
     useState<boolean>(false);
 
-  // Modal de Registro Manual de Orçamento
+  // Modal de Registro Manual de Orçamento (legado + novo multi-veículo)
   const [isNewModalOpen, setIsNewModalOpen] = useState<boolean>(false);
+  const [isManualBatchModalOpen, setIsManualBatchModalOpen] =
+    useState<boolean>(false);
+  const [appendTargetBatch, setAppendTargetBatch] =
+    useState<QuoteBatchGroup | null>(null);
+  const [expandedBatchIds, setExpandedBatchIds] = useState<
+    Record<string, boolean>
+  >({});
+
+  useEffect(() => {
+    if (!isHistoryMode && openManualModalNonce > 0) {
+      if (onCreateManualBatch) {
+        setAppendTargetBatch(null);
+        setIsManualBatchModalOpen(true);
+      } else if (onCreateCustomSolicitacao) {
+        setIsNewModalOpen(true);
+      }
+    }
+  }, [openManualModalNonce, isHistoryMode, onCreateManualBatch, onCreateCustomSolicitacao]);
   const [selectedManualCustomerId, setSelectedManualCustomerId] = useState<string>('');
   const [manualCustomerTypeHint, setManualCustomerTypeHint] = useState<
     CustomerType | undefined
@@ -712,6 +753,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       (o.chassis || '').toLowerCase().includes(q) ||
       o.protocol.toLowerCase().includes(q) ||
       (o.canonicalId || '').toLowerCase().includes(q) ||
+      (o.batchCode || '').toLowerCase().includes(q) ||
+      (o.batchLabel || '').toLowerCase().includes(q) ||
       itemsText.includes(q)
     );
   });
@@ -723,6 +766,37 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           (parseOrderTimestampMs(b) ?? 0) - (parseOrderTimestampMs(a) ?? 0)
       )
     : sortActiveOrdersWithOverdueFirst(matchingOrders, nowMs);
+
+  const draftIds = React.useMemo(() => {
+    const set = new Set<string>();
+    if (draftSyncTick >= 0) {
+      for (const ord of orders) {
+        const canonicalDocId = ord.canonicalId || ord.solicitacaoId || ord.id;
+        if (hasQuotePricingDraft(canonicalDocId)) {
+          set.add(canonicalDocId);
+        }
+      }
+    }
+    return set;
+  }, [orders, draftSyncTick]);
+
+  const displayEntries = React.useMemo(
+    () =>
+      groupOrdersForDisplay(filteredOrders, {
+        draftIds,
+        allOrdersForContext: orders,
+        includeContextSiblings:
+          !isHistoryMode && effectiveStatusFilter === 'ALL' && !overdueOnly,
+      }),
+    [
+      filteredOrders,
+      draftIds,
+      orders,
+      isHistoryMode,
+      effectiveStatusFilter,
+      overdueOnly,
+    ]
+  );
 
   // Métricas exclusivas para o cabeçalho da aba de Concluídos & Cancelados
   const completedOrdersList = scopedOrders.filter(
@@ -1273,13 +1347,18 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               </button>
             )}
 
-            {!isHistoryMode && onCreateCustomSolicitacao && (
+            {!isHistoryMode && (onCreateManualBatch || onCreateCustomSolicitacao) && (
               <button
                 type="button"
                 data-testid="open-new-custom-quote-modal-btn"
                 onClick={() => {
-                  setNewFormError('');
-                  setIsNewModalOpen(true);
+                  if (onCreateManualBatch) {
+                    setAppendTargetBatch(null);
+                    setIsManualBatchModalOpen(true);
+                  } else {
+                    setNewFormError('');
+                    setIsNewModalOpen(true);
+                  }
                 }}
                 className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -1550,7 +1629,55 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
-          {filteredOrders.map((order) => {
+          {displayEntries.map((entry) => {
+            if (entry.kind === 'batch') {
+              const batch = entry.batch;
+              const isExpanded = expandedBatchIds[batch.batchId] ?? true;
+              return (
+                <BatchOrderCard
+                  key={entry.key}
+                  batch={batch}
+                  isExpanded={isExpanded}
+                  onToggleExpand={() =>
+                    setExpandedBatchIds((prev) => ({
+                      ...prev,
+                      [batch.batchId]: !(prev[batch.batchId] ?? true),
+                    }))
+                  }
+                  companyProfile={companyProfile}
+                  isHistoryMode={isHistoryMode}
+                  onOpenQuoteModal={onOpenQuoteModal}
+                  onAddVehicleToBatch={
+                    !isHistoryMode && onCreateManualBatch
+                      ? (target) => {
+                          setAppendTargetBatch(target);
+                          setIsManualBatchModalOpen(true);
+                        }
+                      : undefined
+                  }
+                  onRequestTransitionStatus={(ord, targetStatus) => {
+                    const current = getEffectiveCanonicalStatus(ord);
+                    const rule = getAllowedTransitionsForStatus(current).find(
+                      (r) => r.to === targetStatus
+                    );
+                    handleTransitionButtonClick(
+                      ord,
+                      targetStatus,
+                      Boolean(rule?.requiresAuthorization),
+                      rule?.description ||
+                        'Transição de status em lote multi-veículo'
+                    );
+                  }}
+                  onRequestDeleteOrder={
+                    onDeleteOrder ? (ord) => setOrderToDelete(ord) : undefined
+                  }
+                  onSaveBatchVehiclesToFleet={onSaveBatchVehiclesToFleet}
+                  draftIds={draftIds}
+                />
+              );
+            }
+
+            const order = entry.order;
             const effectiveItems: OrderItem[] =
               order.items.length === 1 && order.items[0].name.includes('|')
                 ? parseSolicitacaoItems(
@@ -3641,6 +3768,41 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {/* Modal de Registro Manual Multi-Veículo (1 ou N veículos no mesmo atendimento) */}
+      {onCreateManualBatch && (
+        <ManualBatchQuoteModal
+          isOpen={isManualBatchModalOpen}
+          onClose={() => {
+            setIsManualBatchModalOpen(false);
+            setAppendTargetBatch(null);
+          }}
+          targetBatch={appendTargetBatch}
+          sellers={sellers}
+          customers={customers}
+          catalogProducts={catalogProducts}
+          catalogServices={catalogServices}
+          onQuickSaveCustomer={onQuickSaveCustomer}
+          onSubmitBatch={async (payload) => {
+            const res = await onCreateManualBatch(payload);
+            if (res.ok && res.createdOrders && res.createdOrders.length > 0) {
+              const first = res.createdOrders[0];
+              if (first.batchId) {
+                setExpandedBatchIds((prev) => ({
+                  ...prev,
+                  [first.batchId!]: true,
+                }));
+              }
+              setManualCreatedFeedback(
+                res.createdOrders.length > 1 || payload.appendToBatch
+                  ? `Lote ${first.batchCode || first.protocol} atualizado com ${res.createdOrders.length} veículo(s) para ${first.customerName}.`
+                  : `Orçamento ${first.protocol} registrado para ${first.customerName}.`
+              );
+            }
+            return res;
+          }}
+        />
       )}
     </div>
   );

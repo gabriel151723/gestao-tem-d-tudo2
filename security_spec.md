@@ -5,15 +5,19 @@
 1. **Default Deny**: All unmatched paths are denied (`allow read, write: if false;`).
 2. **Verified Admin Gate**: Only verified admins (`request.auth != null && request.auth.token.email_verified == true` matching bootstrapped admin email `gabriel.gold1709@gmail.com` or an existing `/admins/{uid}` document) may read/update/delete customer PII in `orders` and `solicitacoes_orcamento`, mutate catalog inventory in `products`, manage `product_internal_costs`, create immutable `stock_operations`, or manage `erp_backups`.
 3. **Public Storefront Compatibility (`Tem-d-tudo`) & Abuse Prevention**:
-   - `products` is publicly readable (`get` with valid ID, `list` with `stock >= 0`) so the commercial storefront can display available parts.
+   - `products` is publicly readable (`get` with valid ID, `list` on public catalog items with zero PII) so the commercial storefront (`Tem-d-tudo`) can display available parts with or without stock query filters.
+   - `test/connection` allows read-only `get` exclusively for the `connection` sentinel document (`list`, `create`, `update`, `delete` strictly denied) for startup connectivity verification.
+   - `erp_metadata/quote_counter` allows public `get` and bounded strictly monotonic `create`/`update` (`lastCode` integer `1..1000` on create, `existing.lastCode < incoming.lastCode <= existing.lastCode + 50` on update, `updatedAt` ISO string or server `timestamp`, plus optional `updatedAtMs`, `lastProtocol`, `source`) so the shared Landing Page can allocate sequential `#COT-XXXX` / `#COT-XXXX-V1..Vn` protocols directly from the browser SDK. All other `erp_metadata` docs (`product_counter`, `company_profile`, `security_settings`) and `list` remain strictly admin-only.
    - Confidential supplier costs are isolated into the admin-only Split Collection `/product_internal_costs/{productId}` (zero unauthenticated access).
    - Public storefront visitors may `create` new quote requests in `solicitacoes_orcamento` strictly with:
      - `status == 'pendente'`
      - `(!('canonicalStatus' in incoming()) || incoming().canonicalStatus == 'novo_pedido')`
-     - `(!('origin' in incoming()) || incoming().origin == 'site_landing')`
+     - `(!('version' in incoming()) || incoming().version == 1)`
+     - `(!('origin' in incoming()) || incoming().origin in ['site_landing', 'landing_page', 'site', 'tem-d-tudo', 'tem_d_tudo', 'web_storefront'])`
      - Matching path ID (`!('id' in data) || data.id == solicitacaoId`, `!('canonicalId' in data) || data.canonicalId == solicitacaoId`)
-     - At least one requested part descriptor (`peca_solicitada`, `items`, `itens`, `peca`, or `descricao`) to block empty spam documents
-     - **Strict rejection** of all commercial/internal fields (`custo_fornecedor`, `margem_lucro`, `preco_final`, `proposal`, `proposalVersions`, `frete`, `freightCost`, `desconto`, `desconto_percentual`, `discountPercent`, `precos_itens`, `itens_proposta`, `condicoes_pagamento`, `paymentTerms`, `prazo_entrega`, `deliveryLeadTime`, `estoque_baixado`, `stockDeducted`, `activeStockOperationId`, `lastStockReversalOperationId`, `isSimulation`, `linkedOrderId`, `version`, `lastMutationId`, `changeHistory`, `migrationMeta`, `syncMeta`, `recognizedDuplicateIds`).
+     - At least one requested part/vehicle descriptor (`peca_solicitada`, `items`, `itens`, `peca`, `descricao`, `itemsText`, `itemsSummary`, or `vehicles`) to block empty spam documents
+     - Multi-vehicle batch metadata (`batchId`, `batchCode`, `batchIndex`, `batchTotal`, `batchLabel`, `isBatch`, `vehiclesCount`, `vehicles`, `services`/`servicos`) and separated vehicle/engine/segment fields (`vehicle`, `motor`, `modelo`, `ano`, `placa`, `chassi`, `segment`/`segmento`/`linha`, `brand`/`marca`) strictly bounded in length/size
+     - **Strict rejection** of all commercial/internal fields (`custo_fornecedor`, `margem_lucro`, `preco_final`, `proposal`, `proposalVersions`, `frete`, `freightCost`, `desconto`, `desconto_percentual`, `discountPercent`, `precos_itens`, `itens_proposta`, `condicoes_pagamento`, `paymentTerms`, `prazo_entrega`, `deliveryLeadTime`, `estoque_baixado`, `stockDeducted`, `activeStockOperationId`, `lastStockReversalOperationId`, `isSimulation`, `linkedOrderId`, `lastMutationId`, `changeHistory`, `migrationMeta`, `syncMeta`, `recognizedDuplicateIds`).
    - Public storefront visitors creating legacy records in `orders` must supply at least one customer identifier, cannot spoof `origin`, cannot inject commercial/internal fields, and must match the path ID if `id`/`canonicalId` is provided.
    - Public visitors can NEVER `get`, `list`, `update`, or `delete` any customer's `orders`, `solicitacoes_orcamento`, `stock_operations`, `erp_backups`, or `product_internal_costs`.
 4. **Canonical State Machine, Bounded Collections & Map Size Caps**:
@@ -39,7 +43,7 @@
 8. **Self-Assigned Admin Escalation**: `create /admins/attacker` as `uid = 'attacker'` with `{ uid: 'attacker', email: 'attacker@example.com', role: 'admin' }` -> DENIED.
 9. **Shadow Field Injection on `products`**: Admin `create /products/p1` with extra ghost field `{ ..., isVerified: true }` -> DENIED by `hasOnly`.
 10. **State Shortcutting on Public Quote Create**: Unauthenticated `create /solicitacoes_orcamento/COT-20261129-ABC123` with `canonicalStatus: 'venda_concluida'` or `status: 'fechado'` -> DENIED.
-11. **Financial & Commercial Field Forgery on Public Quote Create**: Unauthenticated `create /solicitacoes_orcamento/COT-20261129-ABC123` containing `preco_final`, `proposal`, `precos_itens`, `itens_proposta`, `condicoes_pagamento`, `origin: 'erp_manual'`, or `linkedOrderId` -> DENIED.
+11. **Financial & Commercial Field Forgery on Public Quote Create**: Unauthenticated `create /solicitacoes_orcamento/COT-20261129-ABC123` containing `preco_final`, `proposal`, `precos_itens`, `itens_proposta`, `condicoes_pagamento`, `origin: 'erp_manual'`, `version: 99`, or `linkedOrderId` -> DENIED.
 12. **Empty Spam Order Create on `orders`**: Unauthenticated `create /orders/spam-1` with only `{ itemsCount: 1 }` (no customer info) -> DENIED.
 13. **Path ID Poisoning**: `create /solicitacoes_orcamento/invalid..id$$$` -> DENIED by `isValidId()`.
 14. **ID / Path Mismatch on Public Create**: Unauthenticated `create /solicitacoes_orcamento/COT-A` with `canonicalId: 'COT-B'` -> DENIED.
@@ -47,3 +51,5 @@
 16. **Map Key Bloat DoS**: Public create with `cliente` map containing > 20 arbitrary keys -> DENIED.
 17. **Operator Identity Spoofing on Audit Ledger & Backups**: Admin creating `stock_operations/{id}` or `erp_backups/{id}` with `actorUid: 'someone-else'` -> DENIED.
 18. **Immutable `canonicalId` Mutation on Update**: Admin updating an existing quote to change its `canonicalId` -> DENIED.
+19. **Quote Counter Regression / Exhaustion & Unauthorized Metadata Access**: Unauthenticated `update /erp_metadata/quote_counter` with `lastCode <= existing` or `lastCode > existing + 25`, or any unauthenticated `get/write` on `product_counter`/`security_settings`/`company_profile` or `write` on `test/connection` -> DENIED.
+

@@ -15,6 +15,8 @@ import {
   Loader2,
   AlertTriangle,
   Info,
+  PackageSearch,
+  Wrench,
 } from 'lucide-react';
 import {
   OPERATION_NATURE_TYPE_LABELS,
@@ -82,9 +84,21 @@ export interface CadastrosViewProps {
     nature: OperationNatureItem
   ) => Promise<{ ok: boolean; message: string }>;
   onSeedSuggestedOperationNatures: () => Promise<{ ok: boolean; message: string }>;
+  initialSubTab?: CadastroSubTab;
+  productsCount?: number;
+  servicesCount?: number;
+  productsContent?: React.ReactNode;
+  servicesContent?: React.ReactNode;
+  onOpenNewProduct?: () => void;
 }
 
-type CadastroSubTab = 'customers' | 'suppliers' | 'sellers' | 'operation_natures';
+export type CadastroSubTab =
+  | 'products'
+  | 'services'
+  | 'customers'
+  | 'suppliers'
+  | 'sellers'
+  | 'operation_natures';
 
 export const CadastrosView: React.FC<CadastrosViewProps> = ({
   customers,
@@ -104,8 +118,22 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
   onToggleOperationNatureActive,
   onDeleteOperationNature,
   onSeedSuggestedOperationNatures,
+  initialSubTab,
+  productsCount = 0,
+  servicesCount = 0,
+  productsContent,
+  servicesContent,
+  onOpenNewProduct,
 }) => {
-  const [subTab, setSubTab] = useState<CadastroSubTab>('customers');
+  const defaultSubTab: CadastroSubTab =
+    initialSubTab || (productsContent ? 'products' : 'customers');
+  const [subTab, setSubTab] = useState<CadastroSubTab>(defaultSubTab);
+
+  React.useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [customerCreateNonce, setCustomerCreateNonce] = useState(0);
   const [supplierCreateNonce, setSupplierCreateNonce] = useState(0);
   const [feedback, setFeedback] = useState<{
@@ -374,16 +402,27 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-base sm:text-lg font-bold text-white">
-              Cadastros Comerciais e Fiscais
+              Central de Cadastros
             </h3>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Gerencie <strong>Clientes &amp; Órgãos Públicos</strong> (com frota de veículos/máquinas e busca automática de CNPJ/CEP),{' '}
-              <strong>Fornecedores</strong>, <strong>Vendedores</strong> e <strong>Naturezas de Operação (CFOP)</strong>.
+              Produtos, Serviços, Clientes, Fornecedores, Vendedores e Fiscal (CFOP) reunidos em um só lugar.
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {subTab === 'customers' ? (
+            {subTab === 'products' ? (
+              onOpenNewProduct ? (
+                <button
+                  type="button"
+                  onClick={onOpenNewProduct}
+                  data-testid="new-product-from-cadastros-btn"
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Novo Produto</span>
+                </button>
+              ) : null
+            ) : subTab === 'services' ? null : subTab === 'customers' ? (
               <button
                 type="button"
                 onClick={() => setCustomerCreateNonce((n) => n + 1)}
@@ -447,12 +486,68 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
           </div>
         </div>
 
-        {/* Sub-abas Segmentadas */}
+        {/* Sub-abas Segmentadas (rolagem horizontal suave no celular) */}
         <div
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800"
+          className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800 overflow-x-auto max-w-full"
           role="tablist"
           aria-label="Seções de cadastros"
         >
+          {productsContent && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'products'}
+              data-testid="tab-cadastros-products"
+              onClick={() => {
+                setSubTab('products');
+                setFeedback(null);
+              }}
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'products'
+                  ? 'bg-orange-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              }`}
+            >
+              <PackageSearch className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Produtos</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  subTab === 'products' ? 'text-slate-950' : 'text-slate-400'
+                }`}
+              >
+                ({productsCount})
+              </span>
+            </button>
+          )}
+
+          {servicesContent && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'services'}
+              data-testid="tab-cadastros-services"
+              onClick={() => {
+                setSubTab('services');
+                setFeedback(null);
+              }}
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'services'
+                  ? 'bg-orange-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              }`}
+            >
+              <Wrench className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Serviços</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  subTab === 'services' ? 'text-slate-950' : 'text-slate-400'
+                }`}
+              >
+                ({servicesCount})
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             role="tab"
@@ -462,7 +557,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
               setSubTab('customers');
               setFeedback(null);
             }}
-            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === 'customers'
                 ? 'bg-orange-500 text-slate-950 font-bold'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
@@ -587,6 +682,16 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
           </button>
         </div>
       )}
+
+      {/* =================================================================== */}
+      {/* SUB-ABA: PRODUTOS & ESTOQUE                                         */}
+      {/* =================================================================== */}
+      {subTab === 'products' && productsContent}
+
+      {/* =================================================================== */}
+      {/* SUB-ABA: SERVIÇOS                                                   */}
+      {/* =================================================================== */}
+      {subTab === 'services' && servicesContent}
 
       {/* =================================================================== */}
       {/* SUB-ABA: CLIENTES (+ FROTA)                                         */}

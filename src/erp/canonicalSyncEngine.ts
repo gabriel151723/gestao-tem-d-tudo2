@@ -156,6 +156,57 @@ export async function allocateNextSequentialQuoteCode(
 }
 
 /**
+ * Alinha o contador `/erp_metadata/quote_counter` ao maior código `#COT-XXXX`
+ * realmente existente nas coleções do ERP (`orders` e `solicitacoes_orcamento`),
+ * evitando tanto colisões quanto saltos de numeração causados por testes não concluídos.
+ */
+export async function reconcileQuoteCounterWithHighestKnown(
+  db: Firestore,
+  knownQuotes: ReadonlyArray<{
+    id?: string;
+    canonicalId?: string;
+    protocol?: string;
+    protocolo?: string;
+  }> = []
+): Promise<number> {
+  const highestKnown = getHighestSequentialQuoteNumber(knownQuotes, 0);
+  const counterRef = doc(db, 'erp_metadata', 'quote_counter');
+  const currentSnap = await getDoc(counterRef);
+  const currentLast = currentSnap.exists()
+    ? Math.max(
+        0,
+        Math.floor(
+          Number((currentSnap.data() as { lastCode?: unknown })?.lastCode ?? 0) || 0
+        )
+      )
+    : -1;
+
+  if (currentSnap.exists() && currentLast === highestKnown) {
+    return currentLast;
+  }
+
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(counterRef);
+    const remoteLast = snap.exists()
+      ? Math.max(
+          0,
+          Math.floor(
+            Number((snap.data() as { lastCode?: unknown })?.lastCode ?? 0) || 0
+          )
+        )
+      : -1;
+    if (!snap.exists() || remoteLast !== highestKnown) {
+      tx.set(counterRef, {
+        lastCode: highestKnown,
+        updatedAt: new Date().toISOString().slice(0, 80),
+        source: 'erp_reconcile',
+      });
+    }
+    return highestKnown;
+  });
+}
+
+/**
  * Adaptador em memória fiel às semânticas transacionais do Firestore para testes de integração:
  * - Isolamento otimista por revisão de documento (com retry automático até 5x em caso de corrida)
  * - Simulação de falhas parciais de espelhamento (`failNextMirrorWrite`)
@@ -426,6 +477,11 @@ async function commitPendingMirrorRecoveryFallback(
 export interface CreateCanonicalQuoteInput {
   canonicalId?: string;
   protocol?: string;
+  batchId?: string;
+  batchCode?: string;
+  batchIndex?: number;
+  batchTotal?: number;
+  batchLabel?: string;
   origin: CanonicalOrigin;
   customerName: string;
   customerPhone: string;
@@ -437,6 +493,19 @@ export interface CreateCanonicalQuoteInput {
   customerZipCode?: string;
   cityState?: string;
   sellerName?: string;
+  paymentTerms?: string;
+  deliveryLeadTime?: string;
+  freightCost?: number;
+  discountPercent?: number;
+  validityDate?: string;
+  invoicePaymentType?: string;
+  paymentInstallments?: number;
+  paymentCardBrand?: string;
+  invoiceDescription?: string;
+  operationNatureId?: string;
+  operationNatureDescription?: string;
+  operationCfop?: string;
+  operationNatureType?: 'peca' | 'servico' | 'ambos';
   vehicleSummary: string;
   vehicleModel?: string;
   vehicleEngine?: string;
@@ -535,7 +604,15 @@ export async function executeCanonicalCreateQuote(
         ];
 
   const itemsCount = safeItems.reduce((acc, it) => acc + it.quantity, 0);
-  const totals = computeCanonicalProposalTotals(safeItems, 0, 0, 0, 35);
+  const initialDiscount = Math.min(100, Math.max(0, Number(input.discountPercent ?? 0) || 0));
+  const initialFreight = Math.min(10000000, Math.max(0, Number(input.freightCost ?? 0) || 0));
+  const totals = computeCanonicalProposalTotals(
+    safeItems,
+    initialDiscount,
+    initialFreight,
+    0,
+    35
+  );
 
   const historyEntry: CanonicalChangeHistoryEntry = {
     id: `hist-${nowMs}`,
@@ -546,7 +623,9 @@ export async function executeCanonicalCreateQuote(
       ? 'Simulação de pedido criada no ERP (sem impacto em estoque)'
       : input.origin === 'site_landing'
         ? 'Solicitação criada no site'
-        : 'Orçamento criado manualmente no ERP',
+        : input.batchId
+          ? `Orçamento multi-veículo criado no ERP (${input.batchCode || input.batchId})`
+          : 'Orçamento criado manualmente no ERP',
     fromStatus: null,
     toStatus: 'novo_pedido',
     requiresAuthorization: false,
@@ -554,10 +633,31 @@ export async function executeCanonicalCreateQuote(
     mutationId,
   };
 
+  const normalizedBatchId = input.batchId?.trim()
+    ? normalizeCanonicalDocId(input.batchId).slice(0, 128)
+    : undefined;
+
   const record: CanonicalQuoteRecord = {
     id: canonicalId,
     canonicalId,
     protocol,
+    ...(normalizedBatchId ? { batchId: normalizedBatchId } : {}),
+    ...(input.batchCode?.trim()
+      ? { batchCode: input.batchCode.trim().slice(0, 64) }
+      : {}),
+    ...(typeof input.batchIndex === 'number' &&
+    Number.isFinite(input.batchIndex) &&
+    input.batchIndex >= 1
+      ? { batchIndex: Math.min(500, Math.floor(input.batchIndex)) }
+      : {}),
+    ...(typeof input.batchTotal === 'number' &&
+    Number.isFinite(input.batchTotal) &&
+    input.batchTotal >= 1
+      ? { batchTotal: Math.min(500, Math.floor(input.batchTotal)) }
+      : {}),
+    ...(input.batchLabel?.trim()
+      ? { batchLabel: input.batchLabel.trim().slice(0, 160) }
+      : {}),
     schemaVersion: CANONICAL_SCHEMA_VERSION,
     version: 1,
     lastMutationId: mutationId,
@@ -627,6 +727,46 @@ export async function executeCanonicalCreateQuote(
       ...totals,
       ...(input.sellerName?.trim()
         ? { sellerName: input.sellerName.trim().slice(0, 80) }
+        : {}),
+      ...(input.paymentTerms?.trim()
+        ? { paymentTerms: input.paymentTerms.trim().slice(0, 240) }
+        : {}),
+      ...(input.deliveryLeadTime?.trim()
+        ? { deliveryLeadTime: input.deliveryLeadTime.trim().slice(0, 240) }
+        : {}),
+      ...(input.validityDate?.trim()
+        ? { validityDate: input.validityDate.trim().slice(0, 40) }
+        : {}),
+      ...(input.invoicePaymentType?.trim()
+        ? { invoicePaymentType: input.invoicePaymentType.trim().slice(0, 120) }
+        : {}),
+      ...(typeof input.paymentInstallments === 'number' &&
+      Number.isFinite(input.paymentInstallments) &&
+      input.paymentInstallments >= 1 &&
+      input.paymentInstallments <= 12
+        ? { paymentInstallments: Math.floor(input.paymentInstallments) }
+        : {}),
+      ...(input.paymentCardBrand?.trim()
+        ? { paymentCardBrand: input.paymentCardBrand.trim().slice(0, 60) }
+        : {}),
+      ...(input.invoiceDescription?.trim()
+        ? { invoiceDescription: input.invoiceDescription.trim().slice(0, 160) }
+        : {}),
+      ...(input.operationNatureId?.trim()
+        ? { operationNatureId: input.operationNatureId.trim().slice(0, 128) }
+        : {}),
+      ...(input.operationNatureDescription?.trim()
+        ? {
+            operationNatureDescription: input.operationNatureDescription
+              .trim()
+              .slice(0, 200),
+          }
+        : {}),
+      ...(input.operationCfop?.trim()
+        ? { operationCfop: input.operationCfop.trim().slice(0, 10) }
+        : {}),
+      ...(input.operationNatureType
+        ? { operationNatureType: input.operationNatureType }
         : {}),
       ...(input.notes?.trim() ? { notes: input.notes.trim().slice(0, 1000) } : {}),
     },
@@ -701,6 +841,185 @@ export async function executeCanonicalCreateQuote(
       message: `Falha ao persistir solicitação: ${msg}`,
     };
   }
+}
+
+export interface BatchCommercialTermsPayload {
+  sellerName?: string;
+  paymentTerms?: string;
+  deliveryLeadTime?: string;
+  validityDate?: string;
+  freightCost?: number;
+  discountPercent?: number;
+  invoicePaymentType?: string;
+  paymentInstallments?: number;
+  paymentCardBrand?: string;
+  invoiceDescription?: string;
+  operationNatureId?: string;
+  operationNatureDescription?: string;
+  operationCfop?: string;
+  operationNatureType?: 'peca' | 'servico' | 'ambos';
+}
+
+/**
+ * Aplica condições comerciais padrão (vendedor, pagamento, prazo, validade, frete/desconto, natureza)
+ * a todos os veículos ativos de um lote multi-veículo de forma segura e auditável.
+ */
+export async function executeCanonicalApplyBatchCommercialTerms(
+  adapter: CanonicalStoreAdapter,
+  canonicalIds: string[],
+  terms: BatchCommercialTermsPayload,
+  actor: { uid: string; email: string }
+): Promise<{
+  ok: boolean;
+  updatedRecords: CanonicalQuoteRecord[];
+  failedIds: string[];
+}> {
+  const updatedRecords: CanonicalQuoteRecord[] = [];
+  const failedIds: string[] = [];
+
+  for (const rawId of canonicalIds) {
+    const canonicalId = normalizeCanonicalDocId(rawId);
+    try {
+      const outcome = await adapter.runTransaction(async (tx) => {
+        let raw = await tx.get('solicitacoes_orcamento', canonicalId);
+        let sourceCol: 'solicitacoes_orcamento' | 'orders' = 'solicitacoes_orcamento';
+        if (!raw) {
+          raw = await tx.get('orders', canonicalId);
+          sourceCol = 'orders';
+        }
+        if (!raw) return null;
+
+        const current = normalizeRawToCanonicalQuote(canonicalId, raw, sourceCol);
+        const now = new Date();
+        const nowIso = now.toISOString();
+        const nowMs = now.getTime();
+        const nextVersion = current.version + 1;
+        const mutationId = generateMutationId('batch-terms');
+
+        const nextDiscount =
+          typeof terms.discountPercent === 'number' && Number.isFinite(terms.discountPercent)
+            ? Math.min(100, Math.max(0, terms.discountPercent))
+            : current.proposal.discountPercent;
+        const nextFreight =
+          typeof terms.freightCost === 'number' && Number.isFinite(terms.freightCost)
+            ? Math.min(10000000, Math.max(0, terms.freightCost))
+            : current.proposal.freightCost;
+
+        const recomputed = computeCanonicalProposalTotals(
+          current.items,
+          nextDiscount,
+          nextFreight,
+          current.proposal.supplierCost,
+          current.proposal.profitMarginPercent
+        );
+
+        const nextProposal = {
+          ...current.proposal,
+          ...recomputed,
+          ...(terms.sellerName?.trim()
+            ? { sellerName: terms.sellerName.trim().slice(0, 80) }
+            : {}),
+          ...(terms.paymentTerms?.trim()
+            ? { paymentTerms: terms.paymentTerms.trim().slice(0, 240) }
+            : {}),
+          ...(terms.deliveryLeadTime?.trim()
+            ? { deliveryLeadTime: terms.deliveryLeadTime.trim().slice(0, 240) }
+            : {}),
+          ...(terms.validityDate?.trim()
+            ? { validityDate: terms.validityDate.trim().slice(0, 40) }
+            : {}),
+          ...(terms.invoicePaymentType?.trim()
+            ? { invoicePaymentType: terms.invoicePaymentType.trim().slice(0, 120) }
+            : {}),
+          ...(typeof terms.paymentInstallments === 'number' &&
+          Number.isFinite(terms.paymentInstallments) &&
+          terms.paymentInstallments >= 1 &&
+          terms.paymentInstallments <= 12
+            ? { paymentInstallments: Math.floor(terms.paymentInstallments) }
+            : {}),
+          ...(terms.paymentCardBrand?.trim()
+            ? { paymentCardBrand: terms.paymentCardBrand.trim().slice(0, 60) }
+            : {}),
+          ...(terms.invoiceDescription?.trim()
+            ? { invoiceDescription: terms.invoiceDescription.trim().slice(0, 160) }
+            : {}),
+          ...(terms.operationNatureId?.trim()
+            ? { operationNatureId: terms.operationNatureId.trim().slice(0, 128) }
+            : {}),
+          ...(terms.operationNatureDescription?.trim()
+            ? {
+                operationNatureDescription: terms.operationNatureDescription
+                  .trim()
+                  .slice(0, 200),
+              }
+            : {}),
+          ...(terms.operationCfop?.trim()
+            ? { operationCfop: terms.operationCfop.trim().slice(0, 10) }
+            : {}),
+          ...(terms.operationNatureType
+            ? { operationNatureType: terms.operationNatureType }
+            : {}),
+        };
+
+        const historyEntry: CanonicalChangeHistoryEntry = {
+          id: `hist-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          actorUid: actor.uid,
+          actorEmail: actor.email,
+          action: 'Condições comerciais aplicadas em lote ao atendimento multi-veículo',
+          fromStatus: current.canonicalStatus,
+          toStatus: current.canonicalStatus,
+          requiresAuthorization: false,
+          version: nextVersion,
+          mutationId,
+        };
+
+        const updated: CanonicalQuoteRecord = {
+          ...current,
+          version: nextVersion,
+          lastMutationId: mutationId,
+          proposal: nextProposal,
+          updatedAt: nowIso,
+          updatedAtMs: nowMs,
+          changeHistory: [...current.changeHistory, historyEntry].slice(
+            -MAX_CHANGE_HISTORY_ENTRIES
+          ),
+          syncMeta: {
+            ...current.syncMeta,
+            mirrorStatus: 'synced',
+            lastMirroredVersion: nextVersion,
+            lastMirroredAt: nowIso,
+          },
+        };
+
+        tx.set(
+          'solicitacoes_orcamento',
+          canonicalId,
+          serializeCanonicalToSolicitacaoDoc(updated)
+        );
+        tx.set(
+          'orders',
+          canonicalId,
+          serializeCanonicalToOrderMirrorDoc(updated)
+        );
+        return updated;
+      });
+
+      if (outcome) {
+        updatedRecords.push(outcome);
+      } else {
+        failedIds.push(canonicalId);
+      }
+    } catch {
+      failedIds.push(canonicalId);
+    }
+  }
+
+  return {
+    ok: failedIds.length === 0,
+    updatedRecords,
+    failedIds,
+  };
 }
 
 // =============================================================================
