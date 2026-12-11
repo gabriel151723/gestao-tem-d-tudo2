@@ -72,6 +72,37 @@
           "type": "string",
           "description": "Marca ou fabricante opcional da peça (preenche automaticamente o orçamento e PDF).",
           "maxLength": 80
+        },
+        "ncm": {
+          "type": "string",
+          "description": "Código fiscal NCM opcional da peça (8 dígitos, preenchido manualmente ou via importação de XML NF-e).",
+          "maxLength": 16
+        },
+        "cest": {
+          "type": "string",
+          "description": "Código Especificador da Substituição Tributária (CEST, 7 dígitos) para emissão de NF-e.",
+          "pattern": "^[0-9]{7}$"
+        },
+        "fiscalOrigin": {
+          "type": "string",
+          "description": "Origem da mercadoria SEFAZ (0=Nacional, 1..8=Importada/Conteúdo de importação).",
+          "pattern": "^[0-8]$"
+        },
+        "defaultCsosn": {
+          "type": "string",
+          "description": "CSOSN (Simples Nacional, 3 dígitos) ou CST ICMS (2 dígitos) padrão na venda da peça.",
+          "pattern": "^[0-9]{2,3}$"
+        },
+        "defaultCfop": {
+          "type": "string",
+          "description": "CFOP de venda interna padrão da peça (ex.: 5102 tributada ou 5405 ST).",
+          "pattern": "^[0-9]{4}$"
+        },
+        "fiscalUnit": {
+          "type": "string",
+          "description": "Unidade comercial/tributável NF-e (UN, PC, JG, KT, LT, CX, MT, PR).",
+          "minLength": 1,
+          "maxLength": 8
         }
       },
       "required": [
@@ -1048,6 +1079,42 @@
             "ambos"
           ]
         },
+        "direction": {
+          "type": "string",
+          "description": "Direção fiscal da operação (saida ou entrada).",
+          "enum": [
+            "saida",
+            "entrada"
+          ]
+        },
+        "nfePurpose": {
+          "type": "string",
+          "description": "Finalidade NF-e SEFAZ (normal, complementar, ajuste ou devolucao).",
+          "enum": [
+            "normal",
+            "complementar",
+            "ajuste",
+            "devolucao"
+          ]
+        },
+        "defaultCsosn": {
+          "type": "string",
+          "description": "CSOSN ou CST ICMS padrão sugerido para esta natureza de operação.",
+          "pattern": "^[0-9]{2,3}$"
+        },
+        "movesStock": {
+          "type": "boolean",
+          "description": "Indica se operações com esta natureza movimentam estoque físico."
+        },
+        "generatesFinancial": {
+          "type": "boolean",
+          "description": "Indica se operações com esta natureza geram lançamento financeiro/faturamento."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Orientação fiscal interna para uso desta natureza/CFOP.",
+          "maxLength": 400
+        },
         "active": {
           "type": "boolean",
           "description": "Indica se a natureza está ativa para seleção na seção NF-e."
@@ -1384,6 +1451,13 @@
         "commitmentDate": { "type": "string", "maxLength": 40 },
         "deliveryDeadlineDate": { "type": "string", "maxLength": 40 },
         "nfeNumber": { "type": "string", "maxLength": 60 },
+        "operationNatureId": { "type": "string", "maxLength": 128 },
+        "operationNatureDescription": { "type": "string", "maxLength": 200 },
+        "operationCfop": { "type": "string", "pattern": "^[0-9]{4}$" },
+        "operationNatureType": {
+          "type": "string",
+          "enum": ["peca", "servico", "ambos"]
+        },
         "paymentForecastDate": { "type": "string", "maxLength": 40 },
         "linkedOrderId": { "type": "string", "maxLength": 128 },
         "items": { "type": "array" },
@@ -1434,6 +1508,79 @@
         "active",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "PurchaseInvoice": {
+      "title": "PurchaseInvoice",
+      "description": "Registro administrativo de NF-e de compra (XML SEFAZ) importada para entrada automática no estoque e envio mensal ao contador.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accessKey": {
+          "type": "string",
+          "description": "Chave de acesso de 44 dígitos da NF-e na SEFAZ.",
+          "pattern": "^[0-9]{44}$"
+        },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "series": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "issueDate": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "issueMonth": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "operationNature": { "type": "string", "maxLength": 120 },
+        "entryOperationNatureId": { "type": "string", "maxLength": 128 },
+        "entryOperationNatureDescription": { "type": "string", "maxLength": 200 },
+        "entryCfop": { "type": "string", "pattern": "^[0-9]{4}$" },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "supplierCnpj": { "type": "string", "maxLength": 40 },
+        "productsTotal": { "type": "number" },
+        "freightTotal": { "type": "number" },
+        "taxesAndOtherTotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "itemsCount": { "type": "integer" },
+        "linkedItemsCount": { "type": "integer" },
+        "createdItemsCount": { "type": "integer" },
+        "ignoredItemsCount": { "type": "integer" },
+        "totalStockAdded": { "type": "integer" },
+        "items": {
+          "type": "array",
+          "description": "Itens da NF-e com vínculo no catálogo, fator de conversão, NCM e custo real unitário."
+        },
+        "rawXml": {
+          "type": "string",
+          "description": "XML original da NF-e armazenado para download mensal pelo contador (até 250.000 caracteres).",
+          "maxLength": 250000
+        },
+        "importedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "importedByEmail": { "type": "string", "maxLength": 200 },
+        "importedAt": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "required": [
+        "id",
+        "accessKey",
+        "invoiceNumber",
+        "series",
+        "issueDate",
+        "issueMonth",
+        "supplierName",
+        "productsTotal",
+        "freightTotal",
+        "taxesAndOtherTotal",
+        "discountTotal",
+        "totalAmount",
+        "itemsCount",
+        "linkedItemsCount",
+        "createdItemsCount",
+        "ignoredItemsCount",
+        "totalStockAdded",
+        "items",
+        "importedByUid",
+        "importedAt"
       ]
     }
   },
@@ -1533,6 +1680,12 @@
         "$ref": "#/entities/ErpBackupSnapshot"
       },
       "description": "Snapshots imutáveis de backup independente do dispositivo com retenção automática de 14 dias."
+    },
+    "/purchase_invoices/{invoiceId}": {
+      "schema": {
+        "$ref": "#/entities/PurchaseInvoice"
+      },
+      "description": "Histórico administrativo de notas fiscais de compra (XML NF-e) importadas para entrada automática no estoque e exportação contábil."
     }
   }
 }

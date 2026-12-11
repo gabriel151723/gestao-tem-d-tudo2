@@ -145,11 +145,31 @@ service cloud.firestore {
 
     function isValidOperationNature(data) {
       return data.keys().hasAll(['id', 'description', 'cfop', 'type', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'description', 'cfop', 'type', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'description',
+          'cfop',
+          'type',
+          'direction',
+          'nfePurpose',
+          'defaultCsosn',
+          'movesStock',
+          'generatesFinancial',
+          'notes',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
         && isValidId(data.id)
         && data.description is string && data.description.size() >= 3 && data.description.size() <= 200
         && data.cfop is string && data.cfop.matches('^[0-9]{4}$')
         && data.type is string && data.type in ['peca', 'servico', 'ambos']
+        && (!('direction' in data) || (data.direction is string && data.direction in ['saida', 'entrada']))
+        && (!('nfePurpose' in data) || (data.nfePurpose is string && data.nfePurpose in ['normal', 'complementar', 'ajuste', 'devolucao']))
+        && (!('defaultCsosn' in data) || (data.defaultCsosn is string && data.defaultCsosn.matches('^[0-9]{2,3}$')))
+        && (!('movesStock' in data) || data.movesStock is bool)
+        && (!('generatesFinancial' in data) || data.generatesFinancial is bool)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
         && data.active is bool
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
@@ -275,6 +295,10 @@ service cloud.firestore {
           'commitmentDate',
           'deliveryDeadlineDate',
           'nfeNumber',
+          'operationNatureId',
+          'operationNatureDescription',
+          'operationCfop',
+          'operationNatureType',
           'paymentForecastDate',
           'linkedOrderId',
           'items',
@@ -314,6 +338,10 @@ service cloud.firestore {
         && (!('commitmentDate' in data) || (data.commitmentDate is string && data.commitmentDate.size() <= 40))
         && (!('deliveryDeadlineDate' in data) || (data.deliveryDeadlineDate is string && data.deliveryDeadlineDate.size() <= 40))
         && (!('nfeNumber' in data) || (data.nfeNumber is string && data.nfeNumber.size() <= 60))
+        && (!('operationNatureId' in data) || (data.operationNatureId is string && data.operationNatureId.size() <= 128))
+        && (!('operationNatureDescription' in data) || (data.operationNatureDescription is string && data.operationNatureDescription.size() <= 200))
+        && (!('operationCfop' in data) || (data.operationCfop is string && data.operationCfop.matches('^[0-9]{4}$')))
+        && (!('operationNatureType' in data) || (data.operationNatureType is string && data.operationNatureType in ['peca', 'servico', 'ambos']))
         && (!('paymentForecastDate' in data) || (data.paymentForecastDate is string && data.paymentForecastDate.size() <= 40))
         && (!('linkedOrderId' in data) || (data.linkedOrderId is string && data.linkedOrderId.size() <= 128))
         && data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map)
@@ -352,7 +380,27 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo'])
-        && data.keys().hasOnly(['id', 'sku', 'name', 'oem', 'category', 'system', 'application', 'stock', 'demo', 'madeToOrder', 'costPrice', 'referencePrice', 'brand'])
+        && data.keys().hasOnly([
+          'id',
+          'sku',
+          'name',
+          'oem',
+          'category',
+          'system',
+          'application',
+          'stock',
+          'demo',
+          'madeToOrder',
+          'costPrice',
+          'referencePrice',
+          'brand',
+          'ncm',
+          'cest',
+          'fiscalOrigin',
+          'defaultCsosn',
+          'defaultCfop',
+          'fiscalUnit'
+        ])
         && isValidId(data.id)
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 64
         && data.name is string && data.name.size() >= 3 && data.name.size() <= 200
@@ -365,7 +413,96 @@ service cloud.firestore {
         && (!('madeToOrder' in data) || data.madeToOrder is bool)
         && (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 10000000))
         && (!('referencePrice' in data) || (data.referencePrice is number && data.referencePrice >= 0 && data.referencePrice <= 10000000))
-        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 80));
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 80))
+        && (!('ncm' in data) || (data.ncm is string && data.ncm.size() <= 16))
+        && (!('cest' in data) || (data.cest is string && data.cest.matches('^[0-9]{7}$')))
+        && (!('fiscalOrigin' in data) || (data.fiscalOrigin is string && data.fiscalOrigin.matches('^[0-8]$')))
+        && (!('defaultCsosn' in data) || (data.defaultCsosn is string && data.defaultCsosn.matches('^[0-9]{2,3}$')))
+        && (!('defaultCfop' in data) || (data.defaultCfop is string && data.defaultCfop.matches('^[0-9]{4}$')))
+        && (!('fiscalUnit' in data) || (data.fiscalUnit is string && data.fiscalUnit.size() >= 1 && data.fiscalUnit.size() <= 8));
+    }
+
+    function isValidPurchaseInvoice(data) {
+      return data.keys().hasAll([
+          'id',
+          'accessKey',
+          'invoiceNumber',
+          'series',
+          'issueDate',
+          'issueMonth',
+          'supplierName',
+          'productsTotal',
+          'freightTotal',
+          'taxesAndOtherTotal',
+          'discountTotal',
+          'totalAmount',
+          'itemsCount',
+          'linkedItemsCount',
+          'createdItemsCount',
+          'ignoredItemsCount',
+          'totalStockAdded',
+          'items',
+          'importedByUid',
+          'importedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'accessKey',
+          'invoiceNumber',
+          'series',
+          'issueDate',
+          'issueMonth',
+          'operationNature',
+          'entryOperationNatureId',
+          'entryOperationNatureDescription',
+          'entryCfop',
+          'supplierId',
+          'supplierName',
+          'supplierCnpj',
+          'productsTotal',
+          'freightTotal',
+          'taxesAndOtherTotal',
+          'discountTotal',
+          'totalAmount',
+          'itemsCount',
+          'linkedItemsCount',
+          'createdItemsCount',
+          'ignoredItemsCount',
+          'totalStockAdded',
+          'items',
+          'rawXml',
+          'importedByUid',
+          'importedByEmail',
+          'importedAt'
+        ])
+        && isValidId(data.id)
+        && data.accessKey is string && data.accessKey.matches('^[0-9]{44}$')
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 32
+        && data.series is string && data.series.size() >= 1 && data.series.size() <= 16
+        && data.issueDate is string && data.issueDate.size() >= 8 && data.issueDate.size() <= 40
+        && data.issueMonth is string && data.issueMonth.matches('^[0-9]{4}-[0-9]{2}$')
+        && (!('operationNature' in data) || (data.operationNature is string && data.operationNature.size() <= 120))
+        && (!('entryOperationNatureId' in data) || (data.entryOperationNatureId is string && data.entryOperationNatureId.size() <= 128))
+        && (!('entryOperationNatureDescription' in data) || (data.entryOperationNatureDescription is string && data.entryOperationNatureDescription.size() <= 200))
+        && (!('entryCfop' in data) || (data.entryCfop is string && data.entryCfop.matches('^[0-9]{4}$')))
+        && (!('supplierId' in data) || (data.supplierId is string && data.supplierId.size() <= 128))
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 160
+        && (!('supplierCnpj' in data) || (data.supplierCnpj is string && data.supplierCnpj.size() <= 40))
+        && data.productsTotal is number && data.productsTotal >= 0 && data.productsTotal <= 100000000
+        && data.freightTotal is number && data.freightTotal >= 0 && data.freightTotal <= 100000000
+        && data.taxesAndOtherTotal is number && data.taxesAndOtherTotal >= 0 && data.taxesAndOtherTotal <= 100000000
+        && data.discountTotal is number && data.discountTotal >= 0 && data.discountTotal <= 100000000
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000
+        && data.itemsCount is int && data.itemsCount >= 1 && data.itemsCount <= 200
+        && data.linkedItemsCount is int && data.linkedItemsCount >= 0 && data.linkedItemsCount <= 200
+        && data.createdItemsCount is int && data.createdItemsCount >= 0 && data.createdItemsCount <= 200
+        && data.ignoredItemsCount is int && data.ignoredItemsCount >= 0 && data.ignoredItemsCount <= 200
+        && data.totalStockAdded is int && data.totalStockAdded >= 0 && data.totalStockAdded <= 10000000
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200 && data.items[0] is map
+        && (!('rawXml' in data) || (data.rawXml is string && data.rawXml.size() >= 1 && data.rawXml.size() <= 250000))
+        && data.importedByUid is string && data.importedByUid == request.auth.uid
+        && (!('importedByEmail' in data) || (data.importedByEmail is string && data.importedByEmail.size() >= 3 && data.importedByEmail.size() <= 200))
+        && data.importedAt is string && data.importedAt.size() >= 1 && data.importedAt.size() <= 80;
     }
 
     function isValidProductInternalCost(data) {
@@ -1008,6 +1145,17 @@ service cloud.firestore {
         && incoming().id == backupId;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(backupId);
+    }
+
+    match /purchase_invoices/{invoiceId} {
+      allow get: if isAdmin() && isValidId(invoiceId);
+      allow list: if isAdmin() && existing().totalAmount >= 0;
+      allow create: if isAdmin()
+        && isValidId(invoiceId)
+        && isValidPurchaseInvoice(incoming())
+        && incoming().id == invoiceId;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(invoiceId);
     }
 
     match /products/{productId} {

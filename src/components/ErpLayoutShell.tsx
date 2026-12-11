@@ -25,6 +25,7 @@ import {
   AlertTriangle,
   BellRing,
   Landmark,
+  FileCode2,
 } from 'lucide-react';
 import type { User } from '../firebase';
 import type { UserSoundSettings } from '../erp/erpLogic';
@@ -43,6 +44,7 @@ export interface ErpLayoutShellProps {
   overdue24hCount: number;
   biddingCount?: number;
   biddingAlertsCount?: number;
+  purchaseInvoicesCount?: number;
   productsCount: number;
   servicesCount: number;
   cadastrosCount?: number;
@@ -85,6 +87,7 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   overdue24hCount,
   biddingCount = 0,
   biddingAlertsCount = 0,
+  purchaseInvoicesCount = 0,
   productsCount,
   servicesCount,
   cadastrosCount = 0,
@@ -266,6 +269,34 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           >
             {biddingCount}
           </span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onNavigateTab('purchases')}
+        aria-current={activeTab === 'purchases' ? 'page' : undefined}
+        data-testid={
+          isMobileDrawer ? 'mobile-nav-purchases' : 'nav-purchases'
+        }
+        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
+          activeTab === 'purchases'
+            ? 'bg-orange-500 text-slate-950 font-bold'
+            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
+        }`}
+      >
+        <span className="flex items-center gap-3 min-w-0">
+          <FileCode2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">Entradas XML (NF-e)</span>
+        </span>
+        <span
+          className={`text-xs font-mono tabular-nums shrink-0 ${
+            activeTab === 'purchases'
+              ? 'text-slate-950 font-bold'
+              : 'text-slate-400'
+          }`}
+        >
+          {purchaseInvoicesCount}
         </span>
       </button>
 

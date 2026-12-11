@@ -54,7 +54,13 @@ import {
   type PublicBidItem,
 } from '../erp/biddingModule';
 import { generateBidProposalPdf } from '../erp/biddingPdfGenerator';
-import { normalizeRegistrationDocId } from '../erp/auxiliaryRegistrations';
+import {
+  formatCfopInput,
+  inferOperationDirectionFromCfop,
+  normalizeRegistrationDocId,
+  type OperationNatureItem,
+  type OperationNatureType,
+} from '../erp/auxiliaryRegistrations';
 import {
   BRAZIL_UF_LIST,
   fetchPncpItemsForSummary,
@@ -75,6 +81,7 @@ import {
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { CnpjLookupField } from './BrazilLookupInputs';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
+import { BiddingGoogleCalendarPanel } from './BiddingGoogleCalendarPanel';
 
 export interface BiddingViewProps {
   bids: PublicBidItem[];
@@ -83,6 +90,7 @@ export interface BiddingViewProps {
   products: Product[];
   services: ServiceItem[];
   companyProfile: CompanyProfile;
+  operationNatures?: OperationNatureItem[];
   onSaveBid: (bid: PublicBidItem, isNew: boolean) => Promise<void> | void;
   onUpdateBidStatus: (bidId: string, nextStatus: BidStatus) => Promise<void> | void;
   onDeleteBid: (bidId: string) => Promise<void> | void;
@@ -96,7 +104,7 @@ export interface BiddingViewProps {
   onUpdateBrowserNotificationSettings?: (next: BrowserNotificationSettings) => void;
 }
 
-type BiddingSubTab = 'bids' | 'certificates';
+type BiddingSubTab = 'bids' | 'certificates' | 'calendar';
 type PncpModalTab = 'direct' | 'search';
 
 interface BidFormState {
@@ -120,6 +128,10 @@ interface BidFormState {
   commitmentDate: string;
   deliveryDeadlineDate: string;
   nfeNumber: string;
+  operationNatureId: string;
+  operationNatureDescription: string;
+  operationCfop: string;
+  operationNatureType: OperationNatureType | '';
   paymentForecastDate: string;
   linkedOrderId: string;
   items: BidLineItem[];
@@ -190,6 +202,10 @@ function createEmptyBidForm(): BidFormState {
     commitmentDate: '',
     deliveryDeadlineDate: '',
     nfeNumber: '',
+    operationNatureId: '',
+    operationNatureDescription: '',
+    operationCfop: '',
+    operationNatureType: '',
     paymentForecastDate: '',
     linkedOrderId: '',
     items: [],
@@ -220,6 +236,10 @@ function bidToFormState(bid: PublicBidItem): BidFormState {
     commitmentDate: bid.commitmentDate || '',
     deliveryDeadlineDate: bid.deliveryDeadlineDate || '',
     nfeNumber: bid.nfeNumber || '',
+    operationNatureId: bid.operationNatureId || '',
+    operationNatureDescription: bid.operationNatureDescription || '',
+    operationCfop: bid.operationCfop || '',
+    operationNatureType: bid.operationNatureType || '',
     paymentForecastDate: bid.paymentForecastDate || '',
     linkedOrderId: bid.linkedOrderId || '',
     items: bid.items.map((item) => ({ ...item })),
@@ -265,6 +285,7 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
   products,
   services,
   companyProfile,
+  operationNatures = [],
   onSaveBid,
   onUpdateBidStatus,
   onDeleteBid,
@@ -277,6 +298,15 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
   browserNotificationSettings,
   onUpdateBrowserNotificationSettings,
 }) => {
+  const activeOutboundNatures = useMemo(
+    () =>
+      operationNatures.filter((n) => {
+        if (!n.active) return false;
+        const dir = n.direction || inferOperationDirectionFromCfop(n.cfop);
+        return dir === 'saida';
+      }),
+    [operationNatures]
+  );
   const [subTab, setSubTab] = useState<BiddingSubTab>('bids');
 
   // Filtros de licitações
@@ -818,6 +848,21 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
         ...(bidForm.commitmentDate.trim() ? { commitmentDate: bidForm.commitmentDate.trim() } : {}),
         ...(bidForm.deliveryDeadlineDate.trim() ? { deliveryDeadlineDate: bidForm.deliveryDeadlineDate.trim() } : {}),
         ...(bidForm.nfeNumber.trim() ? { nfeNumber: bidForm.nfeNumber.trim() } : {}),
+        ...(bidForm.operationNatureId.trim()
+          ? { operationNatureId: bidForm.operationNatureId.trim() }
+          : {}),
+        ...(bidForm.operationNatureDescription.trim()
+          ? {
+              operationNatureDescription:
+                bidForm.operationNatureDescription.trim(),
+            }
+          : {}),
+        ...(formatCfopInput(bidForm.operationCfop).length === 4
+          ? { operationCfop: formatCfopInput(bidForm.operationCfop) }
+          : {}),
+        ...(bidForm.operationNatureType
+          ? { operationNatureType: bidForm.operationNatureType }
+          : {}),
         ...(bidForm.paymentForecastDate.trim() ? { paymentForecastDate: bidForm.paymentForecastDate.trim() } : {}),
         ...(bidForm.linkedOrderId.trim() ? { linkedOrderId: bidForm.linkedOrderId.trim() } : {}),
         items: cleanedItems,
@@ -1123,6 +1168,16 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
 
           <button
             type="button"
+            data-testid="open-google-calendar-top-btn"
+            onClick={() => setSubTab('calendar')}
+            className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Google Agenda</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="open-pncp-modal-top-btn"
             onClick={() => openPncpModal('search')}
             className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
@@ -1133,10 +1188,10 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
         </div>
       </div>
 
-      {/* Navegação Segmentada: Processos & Empenhos | Certidões (CNDs) */}
+      {/* Navegação Segmentada: Processos & Empenhos | Certidões (CNDs) | Google Agenda */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div
-          className="inline-flex items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-lg self-start"
+          className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-lg self-start"
           role="tablist"
           aria-label="Seções de Licitações"
         >
@@ -1174,6 +1229,22 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
               {kpis.certAlertsTotal > 0 ? ` · ${kpis.certAlertsTotal} alerta` : ''}
             </span>
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'calendar'}
+            data-testid="bidding-subtab-calendar"
+            onClick={() => setSubTab('calendar')}
+            className={`px-3.5 py-2 rounded-md text-xs font-bold transition-colors inline-flex items-center gap-2 cursor-pointer ${
+              subTab === 'calendar'
+                ? 'bg-orange-500 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Google Agenda</span>
+          </button>
         </div>
 
         {subTab === 'bids' ? (
@@ -1197,7 +1268,7 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
               <span>Novo Processo / Licitação</span>
             </button>
           </div>
-        ) : (
+        ) : subTab === 'certificates' ? (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -1218,7 +1289,7 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
               <span>Nova Certidão</span>
             </button>
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* ===================================================================== */}
@@ -1434,6 +1505,8 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                       bid.commitmentNumber ||
                       bid.deliveryDeadlineDate ||
                       bid.nfeNumber ||
+                      bid.operationCfop ||
+                      bid.operationNatureDescription ||
                       bid.paymentForecastDate) && (
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 bg-[#0B0F17] border border-slate-800/90 rounded-lg p-3 text-xs">
                         {bid.sessionDate && (
@@ -1483,6 +1556,21 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                             </span>
                             <span className="font-mono text-cyan-300 break-words">
                               {bid.nfeNumber}
+                            </span>
+                          </div>
+                        )}
+                        {(bid.operationCfop || bid.operationNatureDescription) && (
+                          <div>
+                            <span className="block text-[10px] uppercase tracking-wider text-slate-500">
+                              CFOP / Natureza
+                            </span>
+                            <span
+                              className="font-mono text-sky-300 break-words"
+                              title={bid.operationNatureDescription || ''}
+                            >
+                              {bid.operationCfop ? `CFOP ${bid.operationCfop}` : ''}
+                              {bid.operationCfop && bid.operationNatureDescription ? ' · ' : ''}
+                              {bid.operationNatureDescription || ''}
                             </span>
                           </div>
                         )}
@@ -1829,6 +1917,17 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUB-ABA 3: SINCRONIZAÇÃO COM GOOGLE AGENDA                            */}
+      {/* ===================================================================== */}
+      {subTab === 'calendar' && (
+        <BiddingGoogleCalendarPanel
+          bids={bids}
+          certificates={certificates}
+          onNotify={showNotice}
+        />
       )}
 
       {/* ===================================================================== */}
@@ -2247,6 +2346,82 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                         }))
                       }
                       className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white font-mono outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <label
+                      htmlFor="bid-operation-nature"
+                      className="block text-[11px] font-semibold text-slate-300"
+                    >
+                      Natureza de Operação para Faturamento (NF-e)
+                    </label>
+                    <select
+                      id="bid-operation-nature"
+                      data-testid="bid-operation-nature-select"
+                      value={bidForm.operationNatureId}
+                      onChange={(e) => {
+                        const selectedId = e.target.value;
+                        const found = activeOutboundNatures.find(
+                          (n) => n.id === selectedId
+                        );
+                        if (found) {
+                          setBidForm((p) => ({
+                            ...p,
+                            operationNatureId: found.id,
+                            operationNatureDescription: found.description,
+                            operationCfop: found.cfop,
+                            operationNatureType: found.type,
+                          }));
+                        } else {
+                          setBidForm((p) => ({
+                            ...p,
+                            operationNatureId: '',
+                            operationNatureDescription: '',
+                            operationCfop: '',
+                            operationNatureType: '',
+                          }));
+                        }
+                      }}
+                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="">
+                        {activeOutboundNatures.length > 0
+                          ? 'Definir no faturamento (opcional)...'
+                          : 'Cadastre Naturezas em Cadastros → Naturezas de Op.'}
+                      </option>
+                      {activeOutboundNatures.map((nat) => (
+                        <option key={nat.id} value={nat.id}>
+                          CFOP {nat.cfop} — {nat.description}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-slate-500">
+                      Herdada automaticamente ao gerar Pedido / Baixar Estoque a partir do empenho.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="bid-operation-cfop"
+                      className="block text-[11px] font-semibold text-slate-300"
+                    >
+                      CFOP da Saída (4 dígitos)
+                    </label>
+                    <input
+                      id="bid-operation-cfop"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={bidForm.operationCfop}
+                      onChange={(e) =>
+                        setBidForm((p) => ({
+                          ...p,
+                          operationCfop: formatCfopInput(e.target.value),
+                        }))
+                      }
+                      placeholder="Ex.: 5102 ou 5405"
+                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white font-mono tabular-nums outline-none"
                     />
                   </div>
                 </div>

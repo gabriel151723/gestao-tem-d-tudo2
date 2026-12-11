@@ -17,6 +17,16 @@ import {
   formatLicensePlate,
   formatChassis,
 } from '../erp/erpLogic';
+import { formatNcmCode, normalizeNcmDigits } from '../erp/nfeXmlImporter';
+import {
+  FISCAL_CSOSN_OPTIONS,
+  FISCAL_ORIGIN_OPTIONS,
+  FISCAL_UNIT_OPTIONS,
+  formatCestCode,
+  formatCfopInput,
+  normalizeCestDigits,
+  normalizeCsosnDigits,
+} from '../erp/auxiliaryRegistrations';
 
 interface ProductFormViewProps {
   editingProduct: Product | null;
@@ -28,6 +38,12 @@ interface ProductFormViewProps {
     sku: string;
     name: string;
     brand?: string;
+    ncm?: string;
+    cest?: string;
+    fiscalOrigin?: string;
+    defaultCsosn?: string;
+    defaultCfop?: string;
+    fiscalUnit?: string;
     oem: string;
     category: string;
     system: string;
@@ -58,6 +74,12 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     : AUTOMOTIVE_SYSTEMS;
   const [name, setName] = useState('');
   const [brand, setBrand] = useState('');
+  const [ncm, setNcm] = useState('');
+  const [cest, setCest] = useState('');
+  const [fiscalOrigin, setFiscalOrigin] = useState('0');
+  const [defaultCsosn, setDefaultCsosn] = useState('');
+  const [defaultCfop, setDefaultCfop] = useState('');
+  const [fiscalUnit, setFiscalUnit] = useState('UN');
   const [oem, setOem] = useState('');
   const [category, setCategory] = useState<string>(VEHICLE_CATEGORIES[0]);
   const [system, setSystem] = useState<string>(AUTOMOTIVE_SYSTEMS[0]);
@@ -77,6 +99,12 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     if (editingProduct) {
       setName(editingProduct.name);
       setBrand(editingProduct.brand || '');
+      setNcm(editingProduct.ncm ? formatNcmCode(editingProduct.ncm) : '');
+      setCest(editingProduct.cest ? formatCestCode(editingProduct.cest) : '');
+      setFiscalOrigin(editingProduct.fiscalOrigin || '0');
+      setDefaultCsosn(editingProduct.defaultCsosn || '');
+      setDefaultCfop(editingProduct.defaultCfop || '');
+      setFiscalUnit(editingProduct.fiscalUnit || 'UN');
       setOem(editingProduct.oem || 'S/REF');
       setCategory(editingProduct.category);
       setSystem(editingProduct.system);
@@ -98,6 +126,12 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     } else {
       setName('');
       setBrand('');
+      setNcm('');
+      setCest('');
+      setFiscalOrigin('0');
+      setDefaultCsosn('');
+      setDefaultCfop('');
+      setFiscalUnit('UN');
       setOem('');
       setCategory(VEHICLE_CATEGORIES[0]);
       setSystem(AUTOMOTIVE_SYSTEMS[0]);
@@ -122,6 +156,12 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
       sku: resolvedCode,
       name,
       brand,
+      ncm,
+      cest,
+      fiscalOrigin,
+      defaultCsosn,
+      defaultCfop,
+      fiscalUnit,
       oem,
       category,
       system,
@@ -148,6 +188,12 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     if (!validation.valid || Object.keys(nextErrors).length > 0) {
       if (
         nextErrors.brand ||
+        nextErrors.ncm ||
+        nextErrors.cest ||
+        nextErrors.fiscalOrigin ||
+        nextErrors.defaultCsosn ||
+        nextErrors.defaultCfop ||
+        nextErrors.fiscalUnit ||
         nextErrors.costPrice ||
         nextErrors.licensePlate ||
         nextErrors.chassis
@@ -159,12 +205,23 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     }
 
     const cleanId = editingProduct ? editingProduct.id : resolvedCode;
+    const cleanNcm = normalizeNcmDigits(ncm);
+    const cleanCest = normalizeCestDigits(cest);
+    const cleanCsosn = normalizeCsosnDigits(defaultCsosn);
+    const cleanCfop = formatCfopInput(defaultCfop);
+    const cleanUnit = fiscalUnit.trim().toUpperCase().slice(0, 8);
 
     onSaveProduct({
       id: cleanId,
       sku: resolvedCode,
       name: name.trim(),
       ...(brand.trim() ? { brand: brand.trim().slice(0, 80) } : {}),
+      ...(cleanNcm.length === 8 ? { ncm: cleanNcm } : {}),
+      ...(cleanCest.length === 7 ? { cest: cleanCest } : {}),
+      ...(fiscalOrigin ? { fiscalOrigin } : {}),
+      ...(cleanCsosn.length >= 2 ? { defaultCsosn: cleanCsosn } : {}),
+      ...(cleanCfop.length === 4 ? { defaultCfop: cleanCfop } : {}),
+      ...(cleanUnit ? { fiscalUnit: cleanUnit } : {}),
       oem: oem.trim(),
       category,
       system,
@@ -182,6 +239,10 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
 
   const optionalSummary = [
     brand.trim() ? `Marca: ${brand.trim()}` : null,
+    ncm.trim() ? `NCM: ${ncm.trim()}` : null,
+    cest.trim() ? `CEST: ${cest.trim()}` : null,
+    defaultCsosn.trim() ? `CSOSN: ${defaultCsosn.trim()}` : null,
+    defaultCfop.trim() ? `CFOP: ${defaultCfop.trim()}` : null,
     costPrice.trim() ? `Custo: R$ ${costPrice.trim()}` : null,
     madeToOrder ? 'Sob encomenda' : null,
     licensePlate.trim() ? `Placa: ${licensePlate.trim()}` : null,
@@ -475,7 +536,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200 shrink-0">
                   <Truck className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                  <span>Dados Opcionais (Marca, Custo, Encomenda, Placa e Chassi)</span>
+                  <span>Dados Opcionais (Marca, NCM Fiscal, Custo, Encomenda, Placa e Chassi)</span>
                 </span>
                 {!showOptionalDetails && optionalSummary && (
                   <span className="text-[11px] text-orange-300 font-mono truncate">
@@ -492,7 +553,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
 
             {showOptionalDetails && (
               <div className="space-y-4 pt-3 border-t border-slate-800">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                   <div>
                     <label
                       htmlFor="form-brand-input"
@@ -511,11 +572,38 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                         if (errors.brand)
                           setErrors((prev) => ({ ...prev, brand: '' }));
                       }}
-                      placeholder="Ex: Parker, Gates, Bosch, Sabó"
+                      placeholder="Ex: Parker, Gates, Bosch"
                       className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 outline-none"
                     />
                     {errors.brand && (
                       <p className="text-xs text-rose-400 mt-1">{errors.brand}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="form-ncm-input"
+                      className="block text-xs font-medium text-slate-300 mb-1.5"
+                    >
+                      NCM Fiscal (8 dígitos)
+                    </label>
+                    <input
+                      id="form-ncm-input"
+                      data-testid="form-ncm-input"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={ncm}
+                      onChange={(e) => {
+                        setNcm(formatNcmCode(e.target.value));
+                        if (errors.ncm)
+                          setErrors((prev) => ({ ...prev, ncm: '' }));
+                      }}
+                      placeholder="Ex: 4009.21.10"
+                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white placeholder-slate-500 outline-none tabular-nums"
+                    />
+                    {errors.ncm && (
+                      <p className="text-xs text-rose-400 mt-1">{errors.ncm}</p>
                     )}
                   </div>
 
@@ -550,7 +638,159 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {/* Bloco de Dados Fiscais SEFAZ (NF-e / NFC-e) */}
+                <div className="pt-3 border-t border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-sky-300">
+                      Dados Fiscais para Emissão de NF-e (SEFAZ)
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Preenchido automaticamente ao importar XML de compra
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <div>
+                      <label
+                        htmlFor="form-cest-input"
+                        className="block text-xs font-medium text-slate-300 mb-1.5"
+                      >
+                        CEST (7 dígitos · Autopeças ST)
+                      </label>
+                      <input
+                        id="form-cest-input"
+                        data-testid="form-cest-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={9}
+                        value={cest}
+                        onChange={(e) => {
+                          setCest(formatCestCode(e.target.value));
+                          if (errors.cest)
+                            setErrors((prev) => ({ ...prev, cest: '' }));
+                        }}
+                        placeholder="Ex: 01.001.00"
+                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white placeholder-slate-500 outline-none tabular-nums"
+                      />
+                      {errors.cest && (
+                        <p className="text-xs text-rose-400 mt-1">{errors.cest}</p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="form-default-cfop-input"
+                        className="block text-xs font-medium text-slate-300 mb-1.5"
+                      >
+                        CFOP Padrão de Venda
+                      </label>
+                      <input
+                        id="form-default-cfop-input"
+                        data-testid="form-default-cfop-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={defaultCfop}
+                        onChange={(e) => {
+                          setDefaultCfop(formatCfopInput(e.target.value));
+                          if (errors.defaultCfop)
+                            setErrors((prev) => ({ ...prev, defaultCfop: '' }));
+                        }}
+                        placeholder="Ex: 5102 ou 5405"
+                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white placeholder-slate-500 outline-none tabular-nums"
+                      />
+                      {errors.defaultCfop && (
+                        <p className="text-xs text-rose-400 mt-1">
+                          {errors.defaultCfop}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="form-fiscal-unit-select"
+                        className="block text-xs font-medium text-slate-300 mb-1.5"
+                      >
+                        Unidade Comercial (NF-e)
+                      </label>
+                      <select
+                        id="form-fiscal-unit-select"
+                        data-testid="form-fiscal-unit-select"
+                        value={
+                          FISCAL_UNIT_OPTIONS.includes(fiscalUnit)
+                            ? fiscalUnit
+                            : 'UN'
+                        }
+                        onChange={(e) => setFiscalUnit(e.target.value)}
+                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none"
+                      >
+                        {FISCAL_UNIT_OPTIONS.map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label
+                        htmlFor="form-csosn-select"
+                        className="block text-xs font-medium text-slate-300 mb-1.5"
+                      >
+                        CSOSN / CST ICMS Padrão
+                      </label>
+                      <select
+                        id="form-csosn-select"
+                        data-testid="form-csosn-select"
+                        value={defaultCsosn}
+                        onChange={(e) => {
+                          setDefaultCsosn(e.target.value);
+                          if (errors.defaultCsosn)
+                            setErrors((prev) => ({ ...prev, defaultCsosn: '' }));
+                        }}
+                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                      >
+                        <option value="">Definido na Natureza de Operação</option>
+                        {FISCAL_CSOSN_OPTIONS.map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      {errors.defaultCsosn && (
+                        <p className="text-xs text-rose-400 mt-1">
+                          {errors.defaultCsosn}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="form-fiscal-origin-select"
+                        className="block text-xs font-medium text-slate-300 mb-1.5"
+                      >
+                        Origem da Mercadoria (ICMS)
+                      </label>
+                      <select
+                        id="form-fiscal-origin-select"
+                        data-testid="form-fiscal-origin-select"
+                        value={fiscalOrigin}
+                        onChange={(e) => setFiscalOrigin(e.target.value)}
+                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                      >
+                        {FISCAL_ORIGIN_OPTIONS.map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2 border-t border-slate-800">
                   <div>
                     <label
                       htmlFor="form-license-plate-input"

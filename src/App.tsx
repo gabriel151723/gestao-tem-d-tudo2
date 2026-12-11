@@ -100,6 +100,7 @@ import {
   deduplicateOrdersForMetrics,
   getHighestSequentialProductCode,
   getNextSequentialProductCode,
+  formatSequentialProductCode,
   compareProductCodes,
 } from './erp/erpLogic';
 import {
@@ -229,6 +230,25 @@ const BiddingView = lazy(() =>
     default: m.BiddingView,
   }))
 );
+const PurchaseXmlImportView = lazy(() =>
+  import('./components/PurchaseXmlImportView').then((m) => ({
+    default: m.PurchaseXmlImportView,
+  }))
+);
+import type {
+  ConfirmPurchaseXmlPayload,
+  ConfirmPurchaseXmlResult,
+} from './components/PurchaseXmlImportView';
+import {
+  PURCHASE_INVOICES_STORAGE_KEY,
+  buildPurchaseInvoiceDocId,
+  computeEffectiveUnitCost,
+  computeStockUnitsAdded,
+  normalizeFirestorePurchaseInvoice,
+  toFirestorePurchaseInvoicePayload,
+  type PurchaseInvoiceItemRecord,
+  type PurchaseInvoiceRecord,
+} from './erp/nfeXmlImporter';
 import {
   CERTIFICATES_STORAGE_KEY,
   PUBLIC_BIDS_STORAGE_KEY,
@@ -256,9 +276,11 @@ import {
   SELLERS_STORAGE_KEY,
   SUGGESTED_OPERATION_NATURES,
   formatCfopInput,
+  inferOperationDirectionFromCfop,
   normalizeFirestoreOperationNature,
   normalizeFirestoreSeller,
   normalizeRegistrationDocId,
+  suggestProductSaleFiscalDefaults,
   toFirestoreOperationNaturePayload,
   toFirestoreSellerPayload,
   type OperationNatureItem,
@@ -744,6 +766,21 @@ export default function App() {
   const [publicBids, setPublicBids] = useState<PublicBidItem[]>(() => {
     try {
       const saved = localStorage.getItem(PUBLIC_BIDS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [purchaseInvoices, setPurchaseInvoices] = useState<
+    PurchaseInvoiceRecord[]
+  >(() => {
+    try {
+      const saved = localStorage.getItem(PURCHASE_INVOICES_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
@@ -1975,6 +2012,44 @@ export default function App() {
       }
     );
 
+    const purchaseInvoicesQuery = query(
+      collection(db, 'purchase_invoices'),
+      where('totalAmount', '>=', 0),
+      limit(200)
+    );
+
+    const unsubscribePurchaseInvoices = onSnapshot(
+      purchaseInvoicesQuery,
+      (snapshot) => {
+        const loaded: PurchaseInvoiceRecord[] = [];
+        snapshot.forEach((docSnap) => {
+          loaded.push(
+            normalizeFirestorePurchaseInvoice(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>
+            )
+          );
+        });
+        loaded.sort((a, b) =>
+          (b.issueDate || b.importedAt || '').localeCompare(
+            a.issueDate || a.importedAt || ''
+          )
+        );
+        setPurchaseInvoices(loaded);
+        try {
+          localStorage.setItem(
+            PURCHASE_INVOICES_STORAGE_KEY,
+            JSON.stringify(loaded.map(({ rawXml: _omit, ...summary }) => summary))
+          );
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'purchase_invoices');
+      }
+    );
+
     const sellersQuery = query(
       collection(db, 'sellers'),
       where('active', 'in', [true, false]),
@@ -2403,6 +2478,7 @@ export default function App() {
       unsubscribeSuppliers();
       unsubscribePublicBids();
       unsubscribeCertificates();
+      unsubscribePurchaseInvoices();
       unsubscribeSellers();
       unsubscribeOperationNatures();
       unsubscribeProducts();
@@ -2514,6 +2590,12 @@ export default function App() {
     sku: string;
     name: string;
     brand?: string;
+    ncm?: string;
+    cest?: string;
+    fiscalOrigin?: string;
+    defaultCsosn?: string;
+    defaultCfop?: string;
+    fiscalUnit?: string;
     oem: string;
     category: string;
     system: string;
@@ -3578,6 +3660,17 @@ export default function App() {
         description: draft.description.trim(),
         cfop: cfopClean,
         type: draft.type,
+        direction:
+          draft.direction || inferOperationDirectionFromCfop(cfopClean),
+        ...(draft.nfePurpose ? { nfePurpose: draft.nfePurpose } : {}),
+        ...(draft.defaultCsosn ? { defaultCsosn: draft.defaultCsosn } : {}),
+        ...(typeof draft.movesStock === 'boolean'
+          ? { movesStock: draft.movesStock }
+          : {}),
+        ...(typeof draft.generatesFinancial === 'boolean'
+          ? { generatesFinancial: draft.generatesFinancial }
+          : {}),
+        ...(draft.notes?.trim() ? { notes: draft.notes.trim() } : {}),
         active: draft.active,
         createdAt: existing?.createdAt || nowIso,
         updatedAt: nowIso,
@@ -3618,6 +3711,12 @@ export default function App() {
         description: nature.description,
         cfop: nature.cfop,
         type: nature.type,
+        direction: nature.direction,
+        nfePurpose: nature.nfePurpose,
+        defaultCsosn: nature.defaultCsosn,
+        movesStock: nature.movesStock,
+        generatesFinancial: nature.generatesFinancial,
+        notes: nature.notes,
         active: !nature.active,
       },
       nature.id
@@ -3662,7 +3761,15 @@ export default function App() {
     try {
       const nowIso = new Date().toISOString();
       const batch = writeBatch(db);
+      const existingByCfopDesc = new Set(
+        operationNatures.map(
+          (n) => `${n.cfop}|${n.description.trim().toLowerCase()}`
+        )
+      );
+      let addedCount = 0;
       SUGGESTED_OPERATION_NATURES.forEach((tpl, idx) => {
+        const key = `${tpl.cfop}|${tpl.description.trim().toLowerCase()}`;
+        if (existingByCfopDesc.has(key)) return;
         const id = normalizeRegistrationDocId(
           `NAT-${tpl.cfop}-${idx + 1}-${tpl.description}`,
           'NAT'
@@ -3672,6 +3779,12 @@ export default function App() {
           description: tpl.description,
           cfop: tpl.cfop,
           type: tpl.type,
+          direction: tpl.direction,
+          nfePurpose: tpl.nfePurpose,
+          defaultCsosn: tpl.defaultCsosn,
+          movesStock: tpl.movesStock,
+          generatesFinancial: tpl.generatesFinancial,
+          notes: tpl.notes,
           active: tpl.active,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -3680,16 +3793,24 @@ export default function App() {
           doc(db, 'operation_natures', id),
           toFirestoreOperationNaturePayload(record)
         );
+        addedCount += 1;
       });
+      if (addedCount === 0) {
+        return {
+          ok: true,
+          message:
+            'Todas as 12 naturezas de operação padrão (Saída e Entrada) já estão cadastradas.',
+        };
+      }
       await batch.commit();
       appendEvent({
         category: 'Sistema',
         action: 'Naturezas Padrão Carregadas',
-        description: `${SUGGESTED_OPERATION_NATURES.length} naturezas de operação padrão de oficina adicionadas para NF-e.`,
+        description: `${addedCount} natureza(s) de operação padrão de autopeças adicionada(s) para NF-e.`,
       });
       return {
         ok: true,
-        message: `${SUGGESTED_OPERATION_NATURES.length} naturezas de operação padrão carregadas com sucesso!`,
+        message: `${addedCount} natureza(s) de operação padrão (Saída e Entrada) carregada(s) com sucesso!`,
       };
     } catch (err) {
       reportFirestoreError(err, OperationType.WRITE, 'operation_natures');
@@ -4065,6 +4186,10 @@ export default function App() {
     peca_solicitada: string;
     items?: OrderItem[];
     observacoes?: string;
+    operationNatureId?: string;
+    operationNatureDescription?: string;
+    operationCfop?: string;
+    operationNatureType?: OperationNatureType;
   }): Promise<{ ok: boolean; createdOrder?: Order; errorMessage?: string }> => {
     let canonicalId: string;
     let allocatedProtocol: string;
@@ -4148,6 +4273,11 @@ export default function App() {
           rawPartsText: summaryText,
           items: structuredItems,
           notes: data.observacoes?.trim() || '',
+          operationNatureId: data.operationNatureId?.trim() || undefined,
+          operationNatureDescription:
+            data.operationNatureDescription?.trim() || undefined,
+          operationCfop: data.operationCfop?.trim() || undefined,
+          operationNatureType: data.operationNatureType || undefined,
         },
         getBackupActor()
       );
@@ -4898,6 +5028,16 @@ export default function App() {
       peca_solicitada: summary,
       items: mappedItems,
       observacoes: obsParts.join(' | '),
+      ...(bid.operationNatureId
+        ? { operationNatureId: bid.operationNatureId }
+        : {}),
+      ...(bid.operationNatureDescription
+        ? { operationNatureDescription: bid.operationNatureDescription }
+        : {}),
+      ...(bid.operationCfop ? { operationCfop: bid.operationCfop } : {}),
+      ...(bid.operationNatureType
+        ? { operationNatureType: bid.operationNatureType }
+        : {}),
     });
 
     if (!res.ok || !res.createdOrder) {
@@ -5059,11 +5199,395 @@ export default function App() {
     certificates,
   ]);
 
+  const handleConfirmPurchaseXmlImport = async (
+    payloadInput: ConfirmPurchaseXmlPayload
+  ): Promise<ConfirmPurchaseXmlResult> => {
+    if (!currentUser) {
+      return {
+        ok: false,
+        message: 'Sessão administrativa expirada. Faça login novamente.',
+      };
+    }
+
+    const {
+      invoice,
+      matchedSupplier,
+      autoCreateSupplier,
+      reviewLines,
+      entryOperationNatureId,
+      entryOperationNatureDescription,
+      entryCfop,
+    } = payloadInput;
+    const invoiceDocId = buildPurchaseInvoiceDocId(invoice.accessKey);
+
+    if (
+      purchaseInvoices.some(
+        (existing) =>
+          existing.accessKey === invoice.accessKey || existing.id === invoiceDocId
+      )
+    ) {
+      return {
+        ok: false,
+        message: `A NF-e nº ${invoice.invoiceNumber} já foi importada anteriormente.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    let resolvedSupplierId = matchedSupplier?.id;
+
+    try {
+      // 1. Auto-cadastro de fornecedor se solicitado
+      if (!matchedSupplier && autoCreateSupplier) {
+        const newSupplierId = normalizeRegistrationDocId(
+          `FORN-${invoice.supplier.cnpjDigits || invoice.supplier.name}-${Date.now().toString(36)}`,
+          'FORN'
+        );
+        const supplierRecord: SupplierItem = {
+          id: newSupplierId,
+          name: invoice.supplier.name,
+          ...(invoice.supplier.tradeName
+            ? { tradeName: invoice.supplier.tradeName }
+            : {}),
+          ...(invoice.supplier.cnpj ? { document: invoice.supplier.cnpj } : {}),
+          ...(invoice.supplier.stateRegistration
+            ? { stateRegistration: invoice.supplier.stateRegistration }
+            : {}),
+          ...(invoice.supplier.phone ? { phone: invoice.supplier.phone } : {}),
+          ...(invoice.supplier.zipCode
+            ? { zipCode: invoice.supplier.zipCode }
+            : {}),
+          ...(invoice.supplier.address
+            ? { address: invoice.supplier.address }
+            : {}),
+          ...(invoice.supplier.neighborhood
+            ? { neighborhood: invoice.supplier.neighborhood }
+            : {}),
+          ...(invoice.supplier.cityState
+            ? { cityState: invoice.supplier.cityState }
+            : {}),
+          notes: `Cadastrado automaticamente via NF-e nº ${invoice.invoiceNumber}.`,
+          active: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await setDoc(
+          doc(db, 'suppliers', newSupplierId),
+          toFirestoreSupplierPayload(supplierRecord)
+        );
+        resolvedSupplierId = newSupplierId;
+      }
+
+      // 2. Processamento de itens (vincular a peças existentes ou criar novas peças)
+      const workingProductsMap = new Map<string, Product>(
+        products.map((p) => [p.id, { ...p }])
+      );
+      const productsToPersist = new Map<string, Product>();
+      let seqHighWater = getHighestSequentialProductCode(
+        products,
+        productCodeLastNumber
+      );
+      let createdAnyProduct = false;
+
+      let linkedItemsCount = 0;
+      let createdItemsCount = 0;
+      let ignoredItemsCount = 0;
+      let totalStockAdded = 0;
+
+      const recordedItems: PurchaseInvoiceItemRecord[] = [];
+
+      for (const line of reviewLines) {
+        const unitsAdded =
+          line.action === 'ignore'
+            ? 0
+            : computeStockUnitsAdded(line.item.quantity, line.conversionFactor);
+        const effCost = computeEffectiveUnitCost(
+          line.item.landedTotal,
+          line.item.quantity,
+          line.conversionFactor
+        );
+
+        if (line.action === 'link_existing') {
+          const target = workingProductsMap.get(line.matchedProductId);
+          if (!target) {
+            return {
+              ok: false,
+              message: `Item #${line.item.itemNumber} (${line.item.name}) não possui peça válida vinculada.`,
+            };
+          }
+          const nextStock = Math.min(1000000, (target.stock || 0) + unitsAdded);
+          const suggestedFiscal = suggestProductSaleFiscalDefaults({
+            supplierCfop: line.item.cfop,
+            cest: line.item.cest,
+          });
+          const xmlFiscalUnit =
+            (line.item.unit || 'UN').trim().toUpperCase().slice(0, 8) || 'UN';
+          const updatedProduct: Product = {
+            ...target,
+            stock: nextStock,
+            stockStatus: target.madeToOrder
+              ? 'Sob Encomenda'
+              : getStockStatusFromQuantity(nextStock),
+            ...(line.updateCostAndNcm && effCost > 0
+              ? { costPrice: effCost }
+              : {}),
+            ...(line.updateCostAndNcm && line.item.ncm
+              ? { ncm: line.item.ncm }
+              : {}),
+            ...(line.updateCostAndNcm && line.item.cest
+              ? { cest: line.item.cest }
+              : {}),
+            ...(line.updateCostAndNcm && line.item.fiscalOrigin
+              ? { fiscalOrigin: line.item.fiscalOrigin }
+              : {}),
+            ...(line.updateCostAndNcm && !target.defaultCsosn
+              ? { defaultCsosn: suggestedFiscal.defaultCsosn }
+              : {}),
+            ...(line.updateCostAndNcm && !target.defaultCfop
+              ? { defaultCfop: suggestedFiscal.defaultCfop }
+              : {}),
+            ...(line.updateCostAndNcm && !target.fiscalUnit
+              ? { fiscalUnit: xmlFiscalUnit }
+              : {}),
+          };
+          workingProductsMap.set(updatedProduct.id, updatedProduct);
+          productsToPersist.set(updatedProduct.id, updatedProduct);
+
+          linkedItemsCount += 1;
+          totalStockAdded += unitsAdded;
+          recordedItems.push({
+            itemNumber: line.item.itemNumber,
+            supplierCode: line.item.supplierCode,
+            name: line.item.name,
+            ...(line.item.ncm ? { ncm: line.item.ncm } : {}),
+            ...(line.item.cest ? { cest: line.item.cest } : {}),
+            ...(line.item.fiscalOrigin
+              ? { fiscalOrigin: line.item.fiscalOrigin }
+              : {}),
+            ...(line.item.cfop ? { cfop: line.item.cfop } : {}),
+            ...(line.item.entryCfop ? { entryCfop: line.item.entryCfop } : {}),
+            unit: line.item.unit,
+            xmlQuantity: line.item.quantity,
+            conversionFactor: line.conversionFactor,
+            stockAdded: unitsAdded,
+            unitPrice: line.item.unitPrice,
+            effectiveUnitCost: effCost,
+            action: 'link_existing',
+            productId: updatedProduct.id,
+            productSku: updatedProduct.sku,
+          });
+        } else if (line.action === 'create_new') {
+          seqHighWater += 1;
+          createdAnyProduct = true;
+          const nextCode = formatSequentialProductCode(seqHighWater);
+          const safeName = line.newProductName.trim().slice(0, 200);
+          const safeOem =
+            (line.newProductOem || line.item.supplierCode || 'S/REF')
+              .trim()
+              .slice(0, 100) || 'S/REF';
+          const suggestedFiscal = suggestProductSaleFiscalDefaults({
+            supplierCfop: line.item.cfop,
+            cest: line.item.cest,
+          });
+          const xmlFiscalUnit =
+            (line.item.unit || 'UN').trim().toUpperCase().slice(0, 8) || 'UN';
+          const newProduct: Product = {
+            id: nextCode,
+            sku: nextCode,
+            name: safeName,
+            oem: safeOem,
+            category: line.newProductCategory,
+            system: line.newProductSystem,
+            vehicleModel: line.newProductVehicleModel.trim() || 'Linha Multimarcas',
+            vehicleYear: line.newProductVehicleYear.trim() || 'Todos',
+            licensePlate: '',
+            chassis: '',
+            application: `Entrada via NF-e nº ${invoice.invoiceNumber} (${invoice.supplier.name}). Cód. Forn.: ${line.item.supplierCode}.`,
+            stock: Math.min(1000000, unitsAdded),
+            stockStatus: getStockStatusFromQuantity(unitsAdded),
+            demo: false,
+            ...(effCost > 0 ? { costPrice: effCost } : {}),
+            ...(line.newProductBrand.trim()
+              ? { brand: line.newProductBrand.trim().slice(0, 80) }
+              : {}),
+            ...(line.item.ncm ? { ncm: line.item.ncm } : {}),
+            ...(line.item.cest ? { cest: line.item.cest } : {}),
+            ...(line.item.fiscalOrigin
+              ? { fiscalOrigin: line.item.fiscalOrigin }
+              : {}),
+            defaultCsosn: suggestedFiscal.defaultCsosn,
+            defaultCfop: suggestedFiscal.defaultCfop,
+            fiscalUnit: xmlFiscalUnit,
+          };
+          workingProductsMap.set(newProduct.id, newProduct);
+          productsToPersist.set(newProduct.id, newProduct);
+
+          createdItemsCount += 1;
+          totalStockAdded += unitsAdded;
+          recordedItems.push({
+            itemNumber: line.item.itemNumber,
+            supplierCode: line.item.supplierCode,
+            name: line.item.name,
+            ...(line.item.ncm ? { ncm: line.item.ncm } : {}),
+            ...(line.item.cest ? { cest: line.item.cest } : {}),
+            ...(line.item.fiscalOrigin
+              ? { fiscalOrigin: line.item.fiscalOrigin }
+              : {}),
+            ...(line.item.cfop ? { cfop: line.item.cfop } : {}),
+            ...(line.item.entryCfop ? { entryCfop: line.item.entryCfop } : {}),
+            unit: line.item.unit,
+            xmlQuantity: line.item.quantity,
+            conversionFactor: line.conversionFactor,
+            stockAdded: unitsAdded,
+            unitPrice: line.item.unitPrice,
+            effectiveUnitCost: effCost,
+            action: 'create_new',
+            productId: newProduct.id,
+            productSku: newProduct.sku,
+          });
+        } else {
+          ignoredItemsCount += 1;
+          recordedItems.push({
+            itemNumber: line.item.itemNumber,
+            supplierCode: line.item.supplierCode,
+            name: line.item.name,
+            ...(line.item.ncm ? { ncm: line.item.ncm } : {}),
+            ...(line.item.cest ? { cest: line.item.cest } : {}),
+            ...(line.item.fiscalOrigin
+              ? { fiscalOrigin: line.item.fiscalOrigin }
+              : {}),
+            ...(line.item.cfop ? { cfop: line.item.cfop } : {}),
+            ...(line.item.entryCfop ? { entryCfop: line.item.entryCfop } : {}),
+            unit: line.item.unit,
+            xmlQuantity: line.item.quantity,
+            conversionFactor: line.conversionFactor,
+            stockAdded: 0,
+            unitPrice: line.item.unitPrice,
+            effectiveUnitCost: effCost,
+            action: 'ignore',
+          });
+        }
+      }
+
+      // 3. Persiste produtos atualizados/criados no Firestore
+      for (const prod of productsToPersist.values()) {
+        const productPayload = toFirestoreProductPayload(prod);
+        await setDoc(doc(db, 'products', productPayload.id), productPayload);
+        deletedProductIdsRef.current.delete(productPayload.id);
+        deletedProductIdsRef.current.delete(productPayload.sku);
+      }
+
+      if (createdAnyProduct) {
+        void persistProductCodeCounter(seqHighWater, true);
+      }
+
+      // 4. Salva histórico imutável da NF-e de compra no Firestore
+      const cleanEntryCfop = formatCfopInput(entryCfop || '');
+      const invoiceRecord: PurchaseInvoiceRecord = {
+        id: invoiceDocId,
+        accessKey: invoice.accessKey,
+        invoiceNumber: invoice.invoiceNumber,
+        series: invoice.series,
+        issueDate: invoice.issueDate,
+        issueMonth: invoice.issueMonth,
+        ...(invoice.operationNature
+          ? { operationNature: invoice.operationNature }
+          : {}),
+        ...(entryOperationNatureId
+          ? { entryOperationNatureId }
+          : {}),
+        ...(entryOperationNatureDescription?.trim()
+          ? {
+              entryOperationNatureDescription:
+                entryOperationNatureDescription.trim(),
+            }
+          : {}),
+        ...(cleanEntryCfop.length === 4 ? { entryCfop: cleanEntryCfop } : {}),
+        ...(resolvedSupplierId ? { supplierId: resolvedSupplierId } : {}),
+        supplierName: invoice.supplier.name,
+        ...(invoice.supplier.cnpj
+          ? { supplierCnpj: invoice.supplier.cnpj }
+          : {}),
+        productsTotal: invoice.productsTotal,
+        freightTotal: invoice.freightTotal,
+        taxesAndOtherTotal: invoice.taxesAndOtherTotal,
+        discountTotal: invoice.discountTotal,
+        totalAmount: invoice.totalAmount,
+        itemsCount: recordedItems.length,
+        linkedItemsCount,
+        createdItemsCount,
+        ignoredItemsCount,
+        totalStockAdded,
+        items: recordedItems,
+        rawXml: invoice.rawXml,
+        importedByUid: currentUser.uid,
+        ...(currentUser.email ? { importedByEmail: currentUser.email } : {}),
+        importedAt: nowIso,
+      };
+
+      await setDoc(
+        doc(db, 'purchase_invoices', invoiceDocId),
+        toFirestorePurchaseInvoicePayload(invoiceRecord)
+      );
+
+      appendEvent({
+        category: 'Estoque',
+        action: 'Entrada de Compra via XML (NF-e)',
+        description: `NF-e nº ${invoice.invoiceNumber} (${invoice.supplier.name}) importada: ${linkedItemsCount} peça(s) atualizada(s), ${createdItemsCount} nova(s) cadastrada(s).`,
+        reference: `NF-${invoice.invoiceNumber}`,
+        delta: `+${totalStockAdded} un. (${formatCurrencyBRL(invoice.totalAmount)})`,
+      });
+
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+
+      return {
+        ok: true,
+        invoiceId: invoiceDocId,
+        message: `NF-e nº ${invoice.invoiceNumber} importada com sucesso! +${totalStockAdded} un. lançadas no estoque (${linkedItemsCount} vinculada(s), ${createdItemsCount} nova(s) peça(s)).`,
+      };
+    } catch (error) {
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        `purchase_invoices/${invoiceDocId}`
+      );
+      return {
+        ok: false,
+        message: friendly,
+      };
+    }
+  };
+
+  const handleDeletePurchaseInvoice = async (
+    invoiceId: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      await deleteDoc(doc(db, 'purchase_invoices', invoiceId));
+      appendEvent({
+        category: 'Sistema',
+        action: 'Histórico de NF-e de Compra Removido',
+        description: `Registro ${invoiceId} removido do histórico de importações XML.`,
+        reference: invoiceId,
+      });
+      return {
+        ok: true,
+        message: 'Registro de NF-e removido do histórico com sucesso.',
+      };
+    } catch (error) {
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.DELETE,
+        `purchase_invoices/${invoiceId}`
+      );
+      return { ok: false, message: friendly };
+    }
+  };
+
   const viewTitles: Record<ActiveTab, string> = {
     dashboard: 'Visão Geral / Dashboard Operacional',
     orders: 'Central Unificada de Orçamentos & Pedidos',
     history: 'Histórico de Pedidos Concluídos & Cancelados',
     bidding: 'Licitações, Empenhos & Certidões (Lei 14.133/2021)',
+    purchases: 'Entradas de Compra & Importação de XML (NF-e)',
     catalog: 'Catálogo de Peças & Controle de Estoque',
     services: 'Cadastro de Serviços & Mão de Obra',
     cadastros: 'Cadastros Comerciais & Fiscais (Clientes, Fornecedores, Vendedores e CFOP)',
@@ -5136,6 +5660,7 @@ export default function App() {
         overdue24hCount={overdue24hCount}
         biddingCount={activeBidsCount}
         biddingAlertsCount={biddingAlertsCount}
+        purchaseInvoicesCount={purchaseInvoices.length}
         productsCount={products.length}
         servicesCount={services.length}
         cadastrosCount={
@@ -5340,6 +5865,7 @@ export default function App() {
             products={products}
             services={services}
             companyProfile={companyProfile}
+            operationNatures={operationNatures}
             onSaveBid={handleSavePublicBid}
             onUpdateBidStatus={handleUpdateBidStatus}
             onDeleteBid={handleDeletePublicBid}
@@ -5353,6 +5879,18 @@ export default function App() {
             onUpdateBrowserNotificationSettings={
               handleUpdateBrowserNotificationSettings
             }
+          />
+        )}
+
+        {activeTab === 'purchases' && (
+          <PurchaseXmlImportView
+            products={products}
+            suppliers={suppliers}
+            purchaseInvoices={purchaseInvoices}
+            operationNatures={operationNatures}
+            onConfirmImport={handleConfirmPurchaseXmlImport}
+            onDeletePurchaseInvoice={handleDeletePurchaseInvoice}
+            onNavigateToCatalog={() => navigateToTab('catalog')}
           />
         )}
 
@@ -5387,6 +5925,7 @@ export default function App() {
                 onBatchUpdateCategory={handleBatchUpdateCategory}
                 onQuickStockChange={handleQuickStockChange}
                 onOpenNewProduct={handleOpenNewProduct}
+                onOpenPurchaseXmlImport={() => navigateToTab('purchases')}
                 onExportCatalogCsv={handleExportCatalogCsv}
               />
             }

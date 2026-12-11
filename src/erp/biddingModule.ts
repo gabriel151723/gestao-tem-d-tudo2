@@ -6,7 +6,12 @@
  * Ambas as coleções são estritamente administrativas (somente isAdmin()).
  */
 
-import { normalizeRegistrationDocId } from './auxiliaryRegistrations';
+import {
+  formatCfopInput,
+  isValidOperationNatureType,
+  normalizeRegistrationDocId,
+  type OperationNatureType,
+} from './auxiliaryRegistrations';
 import { toCents, fromCents } from './pricingAndWhatsApp';
 
 export const PUBLIC_BIDS_STORAGE_KEY = 'tem_de_tudo_public_bids_v1';
@@ -124,6 +129,10 @@ export interface PublicBidItem {
   commitmentDate?: string;
   deliveryDeadlineDate?: string;
   nfeNumber?: string;
+  operationNatureId?: string;
+  operationNatureDescription?: string;
+  operationCfop?: string;
+  operationNatureType?: OperationNatureType;
   paymentForecastDate?: string;
   linkedOrderId?: string;
   items: BidLineItem[];
@@ -421,6 +430,13 @@ export function normalizeFirestorePublicBid(
   const commitmentDate = str(raw.commitmentDate, 40);
   const deliveryDeadlineDate = str(raw.deliveryDeadlineDate, 40);
   const nfeNumber = str(raw.nfeNumber, 60);
+  const operationNatureId = str(raw.operationNatureId, 128);
+  const operationNatureDescription = str(raw.operationNatureDescription, 200);
+  const rawOperationCfop = formatCfopInput(str(raw.operationCfop, 8));
+  const operationCfop = rawOperationCfop.length === 4 ? rawOperationCfop : '';
+  const operationNatureType = isValidOperationNatureType(raw.operationNatureType)
+    ? raw.operationNatureType
+    : undefined;
   const paymentForecastDate = str(raw.paymentForecastDate, 40);
   const linkedOrderId = str(raw.linkedOrderId, 128);
   const notes = str(raw.notes, 1000);
@@ -451,6 +467,10 @@ export function normalizeFirestorePublicBid(
     ...(commitmentDate ? { commitmentDate } : {}),
     ...(deliveryDeadlineDate ? { deliveryDeadlineDate } : {}),
     ...(nfeNumber ? { nfeNumber } : {}),
+    ...(operationNatureId ? { operationNatureId } : {}),
+    ...(operationNatureDescription ? { operationNatureDescription } : {}),
+    ...(operationCfop ? { operationCfop } : {}),
+    ...(operationNatureType ? { operationNatureType } : {}),
     ...(paymentForecastDate ? { paymentForecastDate } : {}),
     ...(linkedOrderId ? { linkedOrderId } : {}),
     items: sanitizeBidItems(raw.items),
@@ -481,6 +501,13 @@ export function toFirestorePublicBidPayload(
   const commitmentDate = opt(bid.commitmentDate, 40);
   const deliveryDeadlineDate = opt(bid.deliveryDeadlineDate, 40);
   const nfeNumber = opt(bid.nfeNumber, 60);
+  const operationNatureId = opt(bid.operationNatureId, 128);
+  const operationNatureDescription = opt(bid.operationNatureDescription, 200);
+  const rawOperationCfop = formatCfopInput(bid.operationCfop || '');
+  const operationCfop = rawOperationCfop.length === 4 ? rawOperationCfop : '';
+  const operationNatureType = isValidOperationNatureType(bid.operationNatureType)
+    ? bid.operationNatureType
+    : undefined;
   const paymentForecastDate = opt(bid.paymentForecastDate, 40);
   const linkedOrderId = opt(bid.linkedOrderId, 128);
   const notes = opt(bid.notes, 1000);
@@ -511,6 +538,10 @@ export function toFirestorePublicBidPayload(
     ...(commitmentDate ? { commitmentDate } : {}),
     ...(deliveryDeadlineDate ? { deliveryDeadlineDate } : {}),
     ...(nfeNumber ? { nfeNumber } : {}),
+    ...(operationNatureId ? { operationNatureId } : {}),
+    ...(operationNatureDescription ? { operationNatureDescription } : {}),
+    ...(operationCfop ? { operationCfop } : {}),
+    ...(operationNatureType ? { operationNatureType } : {}),
     ...(paymentForecastDate ? { paymentForecastDate } : {}),
     ...(linkedOrderId ? { linkedOrderId } : {}),
     items: sanitizeBidItems(bid.items),

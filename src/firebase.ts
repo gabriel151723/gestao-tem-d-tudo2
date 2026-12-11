@@ -33,11 +33,91 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 export const PRIMARY_ADMIN_EMAIL = 'gabriel.gold1709@gmail.com';
 
+export const SCOPES = [
+  'https://www.googleapis.com/auth/calendar.events',
+] as const;
+
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+SCOPES.forEach((scope) => googleProvider.addScope(scope));
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Cache de token OAuth do Google Workspace estritamente em memória (nunca em localStorage/sessionStorage)
+let cachedGoogleCalendarAccessToken: string | null = null;
+const calendarTokenListeners = new Set<(token: string | null) => void>();
+
+function setCachedGoogleCalendarAccessToken(nextToken: string | null): void {
+  cachedGoogleCalendarAccessToken = nextToken;
+  calendarTokenListeners.forEach((listener) => {
+    try {
+      listener(nextToken);
+    } catch {
+      // Ignore listener failure
+    }
+  });
+}
+
+onAuthStateChanged(auth, (user) => {
+  if (!user) {
+    setCachedGoogleCalendarAccessToken(null);
+  }
+});
+
+export function getCachedGoogleCalendarAccessToken(): string | null {
+  return cachedGoogleCalendarAccessToken;
+}
+
+export function clearCachedGoogleCalendarAccessToken(): void {
+  setCachedGoogleCalendarAccessToken(null);
+}
+
+export function subscribeGoogleCalendarToken(
+  listener: (token: string | null) => void
+): () => void {
+  calendarTokenListeners.add(listener);
+  return () => {
+    calendarTokenListeners.delete(listener);
+  };
+}
+
+export async function connectGoogleCalendarAccess(): Promise<{
+  accessToken: string;
+  email: string | null;
+}> {
+  const calendarProvider = new GoogleAuthProvider();
+  SCOPES.forEach((scope) => calendarProvider.addScope(scope));
+  const currentUser = auth.currentUser;
+  const currentEmail = (currentUser?.email || '').trim().toLowerCase();
+  const hasGoogleProvider = Boolean(
+    currentUser?.providerData?.some((p) => p.providerId === 'google.com')
+  );
+
+  calendarProvider.setCustomParameters({
+    prompt: 'consent',
+    ...(currentEmail && hasGoogleProvider ? { login_hint: currentEmail } : {}),
+  });
+
+  const result =
+    currentUser && hasGoogleProvider
+      ? await reauthenticateWithPopup(currentUser, calendarProvider)
+      : await signInWithPopup(auth, calendarProvider);
+
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = credential?.accessToken || null;
+  if (!accessToken) {
+    throw new Error(
+      'Não foi possível obter autorização do Google Agenda. Tente novamente e aceite a permissão de eventos.'
+    );
+  }
+
+  setCachedGoogleCalendarAccessToken(accessToken);
+  return {
+    accessToken,
+    email: result.user.email || currentUser?.email || null,
+  };
+}
 
 export async function applyAuthPersistence(
   rememberDevice: boolean
@@ -51,6 +131,10 @@ export async function applyAuthPersistence(
 export async function signInWithGoogle(rememberDevice: boolean = true) {
   await applyAuthPersistence(rememberDevice);
   const cred = await signInWithPopup(auth, googleProvider);
+  const oauthCredential = GoogleAuthProvider.credentialFromResult(cred);
+  if (oauthCredential?.accessToken) {
+    setCachedGoogleCalendarAccessToken(oauthCredential.accessToken);
+  }
   try {
     await cred.user.getIdToken(true);
   } catch {
@@ -267,6 +351,7 @@ export async function provisionSecondaryAdminAuthUser(params: {
 }
 
 export function signOutFromFirebase() {
+  setCachedGoogleCalendarAccessToken(null);
   return signOut(auth);
 }
 

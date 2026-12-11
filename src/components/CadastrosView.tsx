@@ -19,11 +19,18 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
+  FISCAL_CSOSN_OPTIONS,
+  NFE_PURPOSE_LABELS,
+  OPERATION_DIRECTION_LABELS,
   OPERATION_NATURE_TYPE_LABELS,
   SUGGESTED_OPERATION_NATURES,
   formatCfopInput,
+  inferOperationDirectionFromCfop,
+  normalizeCsosnDigits,
   validateOperationNatureDraft,
   validateSellerDraft,
+  type NfePurposeCode,
+  type OperationNatureDirection,
   type OperationNatureItem,
   type OperationNatureType,
   type SellerItem,
@@ -164,6 +171,9 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
 
   // Estado de busca e filtro — Naturezas de Operação
   const [natureSearch, setNatureSearch] = useState('');
+  const [natureDirectionFilter, setNatureDirectionFilter] = useState<
+    'ALL' | OperationNatureDirection
+  >('ALL');
   const [natureTypeFilter, setNatureTypeFilter] = useState<
     'ALL' | OperationNatureType
   >('ALL');
@@ -179,6 +189,13 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
   const [natureDescription, setNatureDescription] = useState('');
   const [natureCfop, setNatureCfop] = useState('');
   const [natureType, setNatureType] = useState<OperationNatureType>('peca');
+  const [natureDirection, setNatureDirection] =
+    useState<OperationNatureDirection>('saida');
+  const [naturePurpose, setNaturePurpose] = useState<NfePurposeCode>('normal');
+  const [natureDefaultCsosn, setNatureDefaultCsosn] = useState('102');
+  const [natureMovesStock, setNatureMovesStock] = useState(true);
+  const [natureGeneratesFinancial, setNatureGeneratesFinancial] = useState(true);
+  const [natureNotes, setNatureNotes] = useState('');
   const [natureActive, setNatureActive] = useState(true);
   const [natureErrors, setNatureErrors] = useState<Record<string, string>>({});
   const [isSavingNature, setIsSavingNature] = useState(false);
@@ -219,6 +236,9 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
   const filteredNatures = useMemo(() => {
     const q = natureSearch.trim().toLowerCase();
     return operationNatures.filter((n) => {
+      const resolvedDir = n.direction || inferOperationDirectionFromCfop(n.cfop);
+      if (natureDirectionFilter !== 'ALL' && resolvedDir !== natureDirectionFilter)
+        return false;
       if (natureTypeFilter !== 'ALL' && n.type !== natureTypeFilter) return false;
       if (natureStatusFilter === 'ACTIVE' && !n.active) return false;
       if (natureStatusFilter === 'INACTIVE' && n.active) return false;
@@ -226,10 +246,18 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
       return (
         n.description.toLowerCase().includes(q) ||
         n.cfop.toLowerCase().includes(q) ||
+        (n.defaultCsosn || '').toLowerCase().includes(q) ||
+        OPERATION_DIRECTION_LABELS[resolvedDir].toLowerCase().includes(q) ||
         OPERATION_NATURE_TYPE_LABELS[n.type].toLowerCase().includes(q)
       );
     });
-  }, [operationNatures, natureSearch, natureTypeFilter, natureStatusFilter]);
+  }, [
+    operationNatures,
+    natureSearch,
+    natureDirectionFilter,
+    natureTypeFilter,
+    natureStatusFilter,
+  ]);
 
   const activeCustomersCount = useMemo(
     () => customers.filter((c) => c.active).length,
@@ -322,6 +350,12 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
     setNatureDescription('');
     setNatureCfop('5102');
     setNatureType('peca');
+    setNatureDirection('saida');
+    setNaturePurpose('normal');
+    setNatureDefaultCsosn('102');
+    setNatureMovesStock(true);
+    setNatureGeneratesFinancial(true);
+    setNatureNotes('');
     setNatureActive(true);
     setNatureErrors({});
     setIsNatureModalOpen(true);
@@ -332,6 +366,22 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
     setNatureDescription(nature.description);
     setNatureCfop(nature.cfop);
     setNatureType(nature.type);
+    setNatureDirection(
+      nature.direction || inferOperationDirectionFromCfop(nature.cfop)
+    );
+    setNaturePurpose(nature.nfePurpose || 'normal');
+    setNatureDefaultCsosn(nature.defaultCsosn || '');
+    setNatureMovesStock(
+      typeof nature.movesStock === 'boolean'
+        ? nature.movesStock
+        : nature.type !== 'servico'
+    );
+    setNatureGeneratesFinancial(
+      typeof nature.generatesFinancial === 'boolean'
+        ? nature.generatesFinancial
+        : true
+    );
+    setNatureNotes(nature.notes || '');
     setNatureActive(nature.active);
     setNatureErrors({});
     setIsNatureModalOpen(true);
@@ -339,10 +389,18 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
 
   const handleSubmitNature = async (e: React.FormEvent) => {
     e.preventDefault();
-    const draft = {
+    const cleanCsosn = normalizeCsosnDigits(natureDefaultCsosn);
+    const cleanNotes = natureNotes.trim().slice(0, 400);
+    const draft: Omit<OperationNatureItem, 'id' | 'createdAt' | 'updatedAt'> = {
       description: natureDescription.trim().toUpperCase(),
       cfop: formatCfopInput(natureCfop),
       type: natureType,
+      direction: natureDirection,
+      nfePurpose: naturePurpose,
+      ...(cleanCsosn ? { defaultCsosn: cleanCsosn } : {}),
+      movesStock: natureMovesStock,
+      generatesFinancial: natureGeneratesFinancial,
+      ...(cleanNotes ? { notes: cleanNotes } : {}),
       active: natureActive,
     };
     const validation = validateOperationNatureDraft(draft);
@@ -872,11 +930,24 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
       {/* =================================================================== */}
       {subTab === 'operation_natures' && (
         <div className="space-y-4">
-          <div className="bg-sky-950/35 border border-sky-500/30 rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-sky-100">
-            <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>
-              <strong>Uso exclusivo para Nota Fiscal (NF-e / NFS-e):</strong> as naturezas de operação e CFOPs cadastrados aqui aparecem somente na seção fiscal de emissão de nota e no resumo copiável para o emissor — <strong>nunca</strong> são impressos no PDF entregue ao cliente.
-            </span>
+          <div className="bg-sky-950/35 border border-sky-500/30 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-sky-100">
+            <div className="flex items-start gap-2.5">
+              <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                <strong>Matriz Fiscal NF-e / NFS-e / Entrada XML:</strong> as naturezas configuradas aqui definem CFOP, Entrada/Saída, finalidade da NF-e, CSOSN/CST padrão e regras de estoque/financeiro para Orçamentos, Licitações e Importação de XML — <strong>nunca</strong> são impressas no PDF do cliente.
+              </span>
+            </div>
+            {operationNatures.length > 0 && operationNatures.length < SUGGESTED_OPERATION_NATURES.length && (
+              <button
+                type="button"
+                onClick={handleSeedSuggestedNatures}
+                disabled={isSeedingNatures}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                <span>Completar CFOPs Padrão ({SUGGESTED_OPERATION_NATURES.length})</span>
+              </button>
+            )}
           </div>
 
           {/* Barra de Filtros */}
@@ -890,10 +961,25 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                 type="text"
                 value={natureSearch}
                 onChange={(e) => setNatureSearch(e.target.value)}
-                placeholder="Buscar por descrição ou código CFOP (ex.: 5102, 5405)..."
+                placeholder="Buscar por descrição, CFOP (5102, 5405, 1102) ou CSOSN..."
                 className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
               />
             </div>
+
+            <select
+              value={natureDirectionFilter}
+              onChange={(e) =>
+                setNatureDirectionFilter(
+                  e.target.value as 'ALL' | OperationNatureDirection
+                )
+              }
+              aria-label="Filtrar por direção da operação"
+              className="bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
+            >
+              <option value="ALL">Entradas e Saídas</option>
+              <option value="saida">Somente Saída (Vendas / Empenhos)</option>
+              <option value="entrada">Somente Entrada (XML Compras)</option>
+            </select>
 
             <select
               value={natureTypeFilter}
@@ -938,7 +1024,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                     : 'Nenhuma natureza encontrada para este filtro'}
                 </h4>
                 <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  Cadastre as naturezas fiscais com CFOP padrão (como 5102, 5405 ou 5933) para agilizar a emissão da NF-e no seu emissor fiscal.
+                  Cadastre as naturezas fiscais com CFOP padrão (como 5102, 5405, 1102 e 1403) para agilizar a emissão da NF-e e a entrada de XMLs.
                 </p>
                 {operationNatures.length === 0 && (
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -949,7 +1035,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                       className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Carregar CFOPs Padrão</span>
+                      <span>Carregar {SUGGESTED_OPERATION_NATURES.length} CFOPs Padrão</span>
                     </button>
                     <button
                       type="button"
@@ -967,9 +1053,9 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-800 bg-[#0D131F] text-xs font-semibold text-slate-400">
-                      <th className="py-3 px-4 whitespace-nowrap">CFOP</th>
-                      <th className="py-3 px-4">Descrição da Natureza</th>
-                      <th className="py-3 px-4 whitespace-nowrap">Tipo</th>
+                      <th className="py-3 px-4 whitespace-nowrap">CFOP / Direção</th>
+                      <th className="py-3 px-4">Descrição e Regra Fiscal</th>
+                      <th className="py-3 px-4 whitespace-nowrap">Tipo / CSOSN</th>
                       <th className="py-3 px-4 whitespace-nowrap">Status</th>
                       <th className="py-3 px-4 text-right whitespace-nowrap">
                         Ações
@@ -977,21 +1063,63 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80 text-xs">
-                    {filteredNatures.map((nature) => (
+                    {filteredNatures.map((nature) => {
+                      const resolvedDir =
+                        nature.direction || inferOperationDirectionFromCfop(nature.cfop);
+                      const resolvedPurpose = nature.nfePurpose || 'normal';
+                      const movesStock =
+                        typeof nature.movesStock === 'boolean'
+                          ? nature.movesStock
+                          : nature.type !== 'servico';
+                      const generatesFin =
+                        typeof nature.generatesFinancial === 'boolean'
+                          ? nature.generatesFinancial
+                          : true;
+                      return (
                       <tr
                         key={nature.id}
                         className="hover:bg-slate-800/35 transition-colors"
                       >
-                        <td className="py-3 px-4 font-mono font-bold text-orange-400 tabular-nums whitespace-nowrap">
-                          {nature.cfop}
+                        <td className="py-3 px-4 whitespace-nowrap align-top">
+                          <div className="font-mono font-bold text-orange-400 tabular-nums">
+                            {nature.cfop}
+                          </div>
+                          <div
+                            className={`text-[11px] font-medium mt-0.5 ${
+                              resolvedDir === 'entrada'
+                                ? 'text-cyan-400'
+                                : 'text-emerald-400'
+                            }`}
+                          >
+                            {OPERATION_DIRECTION_LABELS[resolvedDir]}
+                          </div>
                         </td>
-                        <td className="py-3 px-4 font-semibold text-white">
-                          {nature.description}
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-semibold text-white">
+                            {nature.description}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span>{NFE_PURPOSE_LABELS[resolvedPurpose]}</span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span>{movesStock ? 'Movimenta estoque' : 'Sem estoque'}</span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span>{generatesFin ? 'Gera financeiro' : 'Sem financeiro'}</span>
+                          </div>
+                          {nature.notes && (
+                            <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                              Obs. NF-e: {nature.notes}
+                            </div>
+                          )}
                         </td>
-                        <td className="py-3 px-4 text-slate-300 whitespace-nowrap">
-                          {OPERATION_NATURE_TYPE_LABELS[nature.type]}
+                        <td className="py-3 px-4 text-slate-300 whitespace-nowrap align-top">
+                          <div>{OPERATION_NATURE_TYPE_LABELS[nature.type]}</div>
+                          {nature.defaultCsosn && (
+                            <div className="text-[11px] font-mono text-sky-400 tabular-nums mt-0.5">
+                              CSOSN/CST {nature.defaultCsosn}
+                            </div>
+                          )}
                         </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
+                        <td className="py-3 px-4 whitespace-nowrap align-top">
                           <button
                             type="button"
                             disabled={togglingNatureId === nature.id}
@@ -1034,7 +1162,8 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1246,7 +1375,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label
                     htmlFor="nature-cfop-input"
@@ -1261,7 +1390,11 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                     maxLength={4}
                     value={natureCfop}
                     onChange={(e) => {
-                      setNatureCfop(formatCfopInput(e.target.value));
+                      const nextCfop = formatCfopInput(e.target.value);
+                      setNatureCfop(nextCfop);
+                      if (nextCfop.length >= 1) {
+                        setNatureDirection(inferOperationDirectionFromCfop(nextCfop));
+                      }
                       if (natureErrors.cfop)
                         setNatureErrors((p) => ({ ...p, cfop: '' }));
                     }}
@@ -1273,6 +1406,26 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                       {natureErrors.cfop}
                     </p>
                   )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="nature-direction-select"
+                    className="block text-xs font-medium text-slate-300 mb-1.5"
+                  >
+                    Direção *
+                  </label>
+                  <select
+                    id="nature-direction-select"
+                    value={natureDirection}
+                    onChange={(e) =>
+                      setNatureDirection(e.target.value as OperationNatureDirection)
+                    }
+                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                  >
+                    <option value="saida">Saída (Venda / Empenho)</option>
+                    <option value="entrada">Entrada (Compra / XML)</option>
+                  </select>
                 </div>
 
                 <div>
@@ -1295,6 +1448,100 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                     <option value="ambos">Peça e Serviço</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="nature-purpose-select"
+                    className="block text-xs font-medium text-slate-300 mb-1.5"
+                  >
+                    Finalidade da NF-e (SEFAZ)
+                  </label>
+                  <select
+                    id="nature-purpose-select"
+                    value={naturePurpose}
+                    onChange={(e) =>
+                      setNaturePurpose(e.target.value as NfePurposeCode)
+                    }
+                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                  >
+                    {(Object.keys(NFE_PURPOSE_LABELS) as NfePurposeCode[]).map(
+                      (code) => (
+                        <option key={code} value={code}>
+                          {NFE_PURPOSE_LABELS[code]}
+                        </option>
+                      )
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="nature-csosn-select"
+                    className="block text-xs font-medium text-slate-300 mb-1.5"
+                  >
+                    CSOSN / CST Padrão (Opcional)
+                  </label>
+                  <select
+                    id="nature-csosn-select"
+                    value={natureDefaultCsosn}
+                    onChange={(e) => setNatureDefaultCsosn(e.target.value)}
+                    className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                  >
+                    <option value="">Usar CSOSN/CST de cada produto</option>
+                    {FISCAL_CSOSN_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  {natureErrors.defaultCsosn && (
+                    <p className="text-xs text-rose-400 mt-1">
+                      {natureErrors.defaultCsosn}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="nature-notes-input"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Informações Complementares Padrão da NF-e (Opcional)
+                </label>
+                <input
+                  id="nature-notes-input"
+                  type="text"
+                  maxLength={400}
+                  value={natureNotes}
+                  onChange={(e) => setNatureNotes(e.target.value)}
+                  placeholder="Ex: Documento emitido por ME ou EPP optante pelo Simples Nacional..."
+                  className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={natureMovesStock}
+                    onChange={(e) => setNatureMovesStock(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-600 bg-[#0B0F17] accent-orange-500 cursor-pointer"
+                  />
+                  <span>Movimenta estoque</span>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={natureGeneratesFinancial}
+                    onChange={(e) => setNatureGeneratesFinancial(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-600 bg-[#0B0F17] accent-orange-500 cursor-pointer"
+                  />
+                  <span>Gera lançamento financeiro</span>
+                </label>
               </div>
 
               <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">

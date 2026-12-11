@@ -128,6 +128,12 @@ export interface FirestoreProductPayload {
   costPrice?: number;
   referencePrice?: number;
   brand?: string;
+  ncm?: string;
+  cest?: string;
+  fiscalOrigin?: string;
+  defaultCsosn?: string;
+  defaultCfop?: string;
+  fiscalUnit?: string;
 }
 
 export interface Product extends FirestoreProductPayload {
@@ -665,6 +671,42 @@ export function toFirestoreProductPayload(
   if (typeof input.brand === 'string' && input.brand.trim().length > 0) {
     payload.brand = input.brand.trim().slice(0, 80);
   }
+  if (typeof input.ncm === 'string') {
+    const cleanNcm = input.ncm.replace(/\D/g, '').slice(0, 8);
+    if (cleanNcm.length > 0) {
+      payload.ncm = cleanNcm;
+    }
+  }
+  if (typeof input.cest === 'string') {
+    const cleanCest = input.cest.replace(/\D/g, '').slice(0, 7);
+    if (cleanCest.length === 7) {
+      payload.cest = cleanCest;
+    }
+  }
+  if (typeof input.fiscalOrigin === 'string') {
+    const cleanOrig = input.fiscalOrigin.trim();
+    if (/^[0-8]$/.test(cleanOrig)) {
+      payload.fiscalOrigin = cleanOrig;
+    }
+  }
+  if (typeof input.defaultCsosn === 'string') {
+    const cleanCsosn = input.defaultCsosn.replace(/\D/g, '').slice(0, 3);
+    if (cleanCsosn.length === 2 || cleanCsosn.length === 3) {
+      payload.defaultCsosn = cleanCsosn;
+    }
+  }
+  if (typeof input.defaultCfop === 'string') {
+    const cleanCfop = input.defaultCfop.replace(/\D/g, '').slice(0, 4);
+    if (cleanCfop.length === 4) {
+      payload.defaultCfop = cleanCfop;
+    }
+  }
+  if (typeof input.fiscalUnit === 'string') {
+    const cleanUnit = input.fiscalUnit.trim().toUpperCase().slice(0, 8);
+    if (cleanUnit.length > 0) {
+      payload.fiscalUnit = cleanUnit;
+    }
+  }
 
   return payload;
 }
@@ -748,6 +790,38 @@ export function normalizeFirestoreProduct(
       ? raw.brand.trim().slice(0, 80)
       : undefined;
 
+  const ncm =
+    typeof raw.ncm === 'string' && raw.ncm.replace(/\D/g, '').length > 0
+      ? raw.ncm.replace(/\D/g, '').slice(0, 8)
+      : undefined;
+
+  const cestDigits =
+    typeof raw.cest === 'string' ? raw.cest.replace(/\D/g, '').slice(0, 7) : '';
+  const cest = cestDigits.length === 7 ? cestDigits : undefined;
+
+  const fiscalOrigin =
+    typeof raw.fiscalOrigin === 'string' && /^[0-8]$/.test(raw.fiscalOrigin.trim())
+      ? raw.fiscalOrigin.trim()
+      : undefined;
+
+  const csosnDigits =
+    typeof raw.defaultCsosn === 'string'
+      ? raw.defaultCsosn.replace(/\D/g, '').slice(0, 3)
+      : '';
+  const defaultCsosn =
+    csosnDigits.length === 2 || csosnDigits.length === 3 ? csosnDigits : undefined;
+
+  const cfopDigits =
+    typeof raw.defaultCfop === 'string'
+      ? raw.defaultCfop.replace(/\D/g, '').slice(0, 4)
+      : '';
+  const defaultCfop = cfopDigits.length === 4 ? cfopDigits : undefined;
+
+  const fiscalUnit =
+    typeof raw.fiscalUnit === 'string' && raw.fiscalUnit.trim()
+      ? raw.fiscalUnit.trim().toUpperCase().slice(0, 8)
+      : undefined;
+
   return {
     id,
     sku,
@@ -761,6 +835,12 @@ export function normalizeFirestoreProduct(
     ...(raw.madeToOrder === true ? { madeToOrder: true } : {}),
     ...(typeof costPrice === 'number' ? { costPrice } : {}),
     ...(brand ? { brand } : {}),
+    ...(ncm ? { ncm } : {}),
+    ...(cest ? { cest } : {}),
+    ...(fiscalOrigin ? { fiscalOrigin } : {}),
+    ...(defaultCsosn ? { defaultCsosn } : {}),
+    ...(defaultCfop ? { defaultCfop } : {}),
+    ...(fiscalUnit ? { fiscalUnit } : {}),
     stockStatus:
       raw.madeToOrder === true
         ? 'Sob Encomenda'
@@ -1242,6 +1322,12 @@ export function validateProductInput(input: {
   sku?: string;
   name?: string;
   brand?: string;
+  ncm?: string;
+  cest?: string;
+  fiscalOrigin?: string;
+  defaultCsosn?: string;
+  defaultCfop?: string;
+  fiscalUnit?: string;
   oem?: string;
   category?: string;
   system?: string;
@@ -1257,6 +1343,16 @@ export function validateProductInput(input: {
   const sku = (input.sku ?? '').trim();
   const name = (input.name ?? '').trim();
   const brand = (input.brand ?? '').trim();
+  const ncmRaw = (input.ncm ?? '').trim();
+  const ncmDigits = ncmRaw.replace(/\D/g, '');
+  const cestRaw = (input.cest ?? '').trim();
+  const cestDigits = cestRaw.replace(/\D/g, '');
+  const fiscalOriginRaw = (input.fiscalOrigin ?? '').trim();
+  const defaultCsosnRaw = (input.defaultCsosn ?? '').trim();
+  const defaultCsosnDigits = defaultCsosnRaw.replace(/\D/g, '');
+  const defaultCfopRaw = (input.defaultCfop ?? '').trim();
+  const defaultCfopDigits = defaultCfopRaw.replace(/\D/g, '');
+  const fiscalUnitRaw = (input.fiscalUnit ?? '').trim();
   const oem = (input.oem ?? '').trim();
   const category = (input.category ?? '').trim();
   const system = (input.system ?? '').trim();
@@ -1286,6 +1382,34 @@ export function validateProductInput(input: {
 
   if (brand.length > 80) {
     errors.brand = 'A marca deve ter no máximo 80 caracteres.';
+  }
+
+  if (ncmRaw && ncmDigits.length !== 8) {
+    errors.ncm = 'O NCM fiscal deve conter exatamente 8 dígitos (ex: 4009.21.10).';
+  }
+
+  if (cestRaw && cestDigits.length !== 7) {
+    errors.cest = 'O CEST fiscal deve conter exatamente 7 dígitos (ex: 01.001.00).';
+  }
+
+  if (fiscalOriginRaw && !/^[0-8]$/.test(fiscalOriginRaw)) {
+    errors.fiscalOrigin = 'Origem fiscal inválida (selecione de 0 a 8).';
+  }
+
+  if (
+    defaultCsosnRaw &&
+    defaultCsosnDigits.length !== 2 &&
+    defaultCsosnDigits.length !== 3
+  ) {
+    errors.defaultCsosn = 'CSOSN/CST deve ter 2 ou 3 dígitos (ex: 102, 500, 00).';
+  }
+
+  if (defaultCfopRaw && defaultCfopDigits.length !== 4) {
+    errors.defaultCfop = 'CFOP padrão deve conter exatamente 4 dígitos (ex: 5102, 5405).';
+  }
+
+  if (fiscalUnitRaw.length > 8) {
+    errors.fiscalUnit = 'A unidade fiscal deve ter no máximo 8 caracteres.';
   }
 
   if (!oem) {

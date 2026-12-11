@@ -15,6 +15,7 @@ import {
   Layers,
   CheckSquare,
   Loader2,
+  FileCode2,
 } from 'lucide-react';
 import {
   Product,
@@ -25,6 +26,7 @@ import {
   getStockStatusFromQuantity,
   formatCurrencyBRL,
 } from '../erp/erpLogic';
+import { formatNcmCode } from '../erp/nfeXmlImporter';
 import { smartSearchProducts } from '../erp/smartSearch';
 import { HighlightText } from './UnifiedCatalogSmartSearch';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
@@ -46,6 +48,7 @@ interface CatalogViewProps {
   ) => AsyncOpResult;
   onQuickStockChange: (product: Product, nextStock: number) => AsyncOpResult;
   onOpenNewProduct: () => void;
+  onOpenPurchaseXmlImport?: () => void;
   onExportCatalogCsv: (itemsToExport: Product[]) => void;
 }
 
@@ -61,6 +64,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   onBatchUpdateCategory,
   onQuickStockChange,
   onOpenNewProduct,
+  onOpenPurchaseXmlImport,
   onExportCatalogCsv,
 }) => {
   const [csvFeedbackCount, setCsvFeedbackCount] = useState<number | null>(null);
@@ -422,6 +426,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Limpar Filtros</span>
+              </button>
+            )}
+            {onOpenPurchaseXmlImport && (
+              <button
+                type="button"
+                data-testid="catalog-import-xml-btn"
+                onClick={onOpenPurchaseXmlImport}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                <span>Importar XML NF-e</span>
               </button>
             )}
             <button
@@ -901,6 +916,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                               Custo: {formatCurrencyBRL(product.costPrice)}
                             </div>
                           )}
+                        {(product.ncm || product.defaultCsosn || product.defaultCfop) && (
+                          <div className="text-[11px] font-mono text-sky-400/90 mt-0.5 tabular-nums">
+                            {[
+                              product.ncm ? `NCM ${formatNcmCode(product.ncm)}` : null,
+                              product.defaultCsosn ? `CSOSN ${product.defaultCsosn}` : null,
+                              product.defaultCfop ? `CFOP ${product.defaultCfop}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 align-top max-w-xs">
