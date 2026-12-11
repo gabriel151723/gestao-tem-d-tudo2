@@ -26,6 +26,8 @@ import {
   BellRing,
   Landmark,
   FileCode2,
+  Wallet,
+  BarChart3,
 } from 'lucide-react';
 import type { User } from '../firebase';
 import type { UserSoundSettings } from '../erp/erpLogic';
@@ -45,6 +47,8 @@ export interface ErpLayoutShellProps {
   biddingCount?: number;
   biddingAlertsCount?: number;
   purchaseInvoicesCount?: number;
+  financialOverdueCount?: number;
+  openServiceOrdersCount?: number;
   productsCount: number;
   servicesCount: number;
   cadastrosCount?: number;
@@ -88,6 +92,8 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   biddingCount = 0,
   biddingAlertsCount = 0,
   purchaseInvoicesCount = 0,
+  financialOverdueCount = 0,
+  openServiceOrdersCount = 0,
   productsCount,
   servicesCount,
   cadastrosCount = 0,
@@ -228,6 +234,77 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           }`}
         >
           {historyOrdersCount}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onNavigateTab('workshop')}
+        aria-current={activeTab === 'workshop' ? 'page' : undefined}
+        data-testid={isMobileDrawer ? 'mobile-nav-workshop' : 'nav-workshop'}
+        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
+          activeTab === 'workshop'
+            ? 'bg-orange-500 text-slate-950 font-bold'
+            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
+        }`}
+      >
+        <span className="flex items-center gap-3 min-w-0">
+          <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">Ordens de Serviço (OS)</span>
+        </span>
+        <span
+          className={`text-xs font-mono tabular-nums shrink-0 ${
+            activeTab === 'workshop'
+              ? 'text-slate-950 font-bold'
+              : 'text-cyan-400 font-bold'
+          }`}
+        >
+          {openServiceOrdersCount}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onNavigateTab('finance')}
+        aria-current={activeTab === 'finance' ? 'page' : undefined}
+        data-testid={isMobileDrawer ? 'mobile-nav-finance' : 'nav-finance'}
+        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
+          activeTab === 'finance'
+            ? 'bg-orange-500 text-slate-950 font-bold'
+            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
+        }`}
+      >
+        <span className="flex items-center gap-3 min-w-0">
+          <Wallet className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">Financeiro &amp; Caixa</span>
+        </span>
+        {financialOverdueCount > 0 && (
+          <span
+            title={`${financialOverdueCount} título(s) financeiro(s) vencido(s)`}
+            className={`inline-flex items-center gap-0.5 text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+              activeTab === 'finance' ? 'text-rose-950' : 'text-rose-400'
+            }`}
+          >
+            <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>{financialOverdueCount}</span>
+          </span>
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onNavigateTab('reports')}
+        aria-current={activeTab === 'reports' ? 'page' : undefined}
+        data-testid={isMobileDrawer ? 'mobile-nav-reports' : 'nav-reports'}
+        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
+          activeTab === 'reports'
+            ? 'bg-orange-500 text-slate-950 font-bold'
+            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
+        }`}
+      >
+        <span className="flex items-center gap-3 min-w-0">
+          <BarChart3 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">Relatórios &amp; Lucro</span>
         </span>
       </button>
 

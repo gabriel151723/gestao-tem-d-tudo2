@@ -1582,6 +1582,135 @@
         "importedByUid",
         "importedAt"
       ]
+    },
+    "FinancialEntry": {
+      "title": "FinancialEntry",
+      "description": "Lançamento de Contas a Receber, Contas a Pagar ou Fluxo de Caixa administrativo do ERP.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["receivable", "payable"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "partial", "paid", "canceled"]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "venda_balcao",
+            "licitacao_empenho",
+            "ordem_servico",
+            "compra_mercadoria",
+            "despesa_fixa",
+            "imposto_taxa",
+            "fornecedor_servico",
+            "outros"
+          ]
+        },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "counterpartyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "counterpartyDocument": { "type": "string", "maxLength": 40 },
+        "issueDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dueDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "paidDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "amount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 80 },
+        "installmentNumber": { "type": "integer" },
+        "installmentTotal": { "type": "integer" },
+        "sourceType": {
+          "type": "string",
+          "enum": ["manual", "order", "purchase_invoice", "bid", "service_order"]
+        },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "sourceLabel": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "required": [
+        "id",
+        "type",
+        "status",
+        "category",
+        "description",
+        "counterpartyName",
+        "issueDate",
+        "dueDate",
+        "amount",
+        "paidAmount",
+        "sourceType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ServiceOrder": {
+      "title": "ServiceOrder",
+      "description": "Ordem de Serviço (OS) da oficina para controle de veículos/máquinas no pátio, peças, mão de obra e garantia.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "osNumber": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "aberta",
+            "diagnostico",
+            "aguardando_aprovacao",
+            "em_execucao",
+            "pronta",
+            "entregue",
+            "cancelada"
+          ]
+        },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "customerDocument": { "type": "string", "maxLength": 40 },
+        "vehicleModel": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "vehiclePlate": { "type": "string", "maxLength": 20 },
+        "vehicleYear": { "type": "string", "maxLength": 20 },
+        "vehicleMileage": { "type": "string", "maxLength": 40 },
+        "mechanicName": { "type": "string", "maxLength": 120 },
+        "reportedDefect": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "technicalDiagnosis": { "type": "string", "maxLength": 800 },
+        "warrantyDays": { "type": "integer" },
+        "entryDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "promisedDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "completedDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "items": { "type": "array" },
+        "discountValue": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "linkedOrderId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "required": [
+        "id",
+        "osNumber",
+        "status",
+        "customerName",
+        "vehicleModel",
+        "reportedDefect",
+        "warrantyDays",
+        "entryDate",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1686,6 +1815,18 @@
         "$ref": "#/entities/PurchaseInvoice"
       },
       "description": "Histórico administrativo de notas fiscais de compra (XML NF-e) importadas para entrada automática no estoque e exportação contábil."
+    },
+    "/financial_entries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/FinancialEntry"
+      },
+      "description": "Livro-caixa administrativo com Contas a Receber, Contas a Pagar e sincronização com pedidos, XMLs e licitações."
+    },
+    "/service_orders/{osId}": {
+      "schema": {
+        "$ref": "#/entities/ServiceOrder"
+      },
+      "description": "Ordens de Serviço (OS) da oficina para controle de pátio, peças, serviços executados e garantia."
     }
   }
 }

@@ -505,6 +505,151 @@ service cloud.firestore {
         && data.importedAt is string && data.importedAt.size() >= 1 && data.importedAt.size() <= 80;
     }
 
+    function isValidFinancialEntry(data) {
+      return data.keys().hasAll([
+          'id',
+          'type',
+          'status',
+          'category',
+          'description',
+          'counterpartyName',
+          'issueDate',
+          'dueDate',
+          'amount',
+          'paidAmount',
+          'sourceType',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'type',
+          'status',
+          'category',
+          'description',
+          'counterpartyName',
+          'counterpartyDocument',
+          'issueDate',
+          'dueDate',
+          'paidDate',
+          'amount',
+          'paidAmount',
+          'paymentMethod',
+          'installmentNumber',
+          'installmentTotal',
+          'sourceType',
+          'sourceId',
+          'sourceLabel',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.type is string && data.type in ['receivable', 'payable']
+        && data.status is string && data.status in ['pending', 'partial', 'paid', 'canceled']
+        && data.category is string && data.category in [
+          'venda_balcao',
+          'licitacao_empenho',
+          'ordem_servico',
+          'compra_mercadoria',
+          'despesa_fixa',
+          'imposto_taxa',
+          'fornecedor_servico',
+          'outros'
+        ]
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 200
+        && data.counterpartyName is string && data.counterpartyName.size() >= 1 && data.counterpartyName.size() <= 160
+        && (!('counterpartyDocument' in data) || (data.counterpartyDocument is string && data.counterpartyDocument.size() <= 40))
+        && data.issueDate is string && data.issueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.dueDate is string && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('paidDate' in data) || (data.paidDate is string && data.paidDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && data.amount is number && data.amount >= 0 && data.amount <= 100000000
+        && data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= data.amount
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 80))
+        && (!('installmentNumber' in data) || (data.installmentNumber is int && data.installmentNumber >= 1 && data.installmentNumber <= 120))
+        && (!('installmentTotal' in data) || (data.installmentTotal is int && data.installmentTotal >= 1 && data.installmentTotal <= 120))
+        && data.sourceType is string && data.sourceType in ['manual', 'order', 'purchase_invoice', 'bid', 'service_order']
+        && (!('sourceId' in data) || (data.sourceId is string && data.sourceId.size() <= 128))
+        && (!('sourceLabel' in data) || (data.sourceLabel is string && data.sourceLabel.size() <= 120))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
+    function isValidServiceOrder(data) {
+      return data.keys().hasAll([
+          'id',
+          'osNumber',
+          'status',
+          'customerName',
+          'vehicleModel',
+          'reportedDefect',
+          'warrantyDays',
+          'entryDate',
+          'items',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'osNumber',
+          'status',
+          'customerId',
+          'customerName',
+          'customerPhone',
+          'customerDocument',
+          'vehicleModel',
+          'vehiclePlate',
+          'vehicleYear',
+          'vehicleMileage',
+          'mechanicName',
+          'reportedDefect',
+          'technicalDiagnosis',
+          'warrantyDays',
+          'entryDate',
+          'promisedDate',
+          'completedDate',
+          'items',
+          'discountValue',
+          'notes',
+          'linkedOrderId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.osNumber is string && data.osNumber.size() >= 2 && data.osNumber.size() <= 40
+        && data.status is string && data.status in [
+          'aberta',
+          'diagnostico',
+          'aguardando_aprovacao',
+          'em_execucao',
+          'pronta',
+          'entregue',
+          'cancelada'
+        ]
+        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128))
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 160
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
+        && (!('customerDocument' in data) || (data.customerDocument is string && data.customerDocument.size() <= 40))
+        && data.vehicleModel is string && data.vehicleModel.size() >= 2 && data.vehicleModel.size() <= 160
+        && (!('vehiclePlate' in data) || (data.vehiclePlate is string && data.vehiclePlate.size() <= 20))
+        && (!('vehicleYear' in data) || (data.vehicleYear is string && data.vehicleYear.size() <= 20))
+        && (!('vehicleMileage' in data) || (data.vehicleMileage is string && data.vehicleMileage.size() <= 40))
+        && (!('mechanicName' in data) || (data.mechanicName is string && data.mechanicName.size() <= 120))
+        && data.reportedDefect is string && data.reportedDefect.size() >= 1 && data.reportedDefect.size() <= 600
+        && (!('technicalDiagnosis' in data) || (data.technicalDiagnosis is string && data.technicalDiagnosis.size() <= 800))
+        && data.warrantyDays is int && data.warrantyDays >= 0 && data.warrantyDays <= 730
+        && data.entryDate is string && data.entryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!('promisedDate' in data) || (data.promisedDate is string && data.promisedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('completedDate' in data) || (data.completedDate is string && data.completedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && data.items is list && data.items.size() <= 80 && (data.items.size() == 0 || data.items[0] is map)
+        && (!('discountValue' in data) || (data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 100000000))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600))
+        && (!('linkedOrderId' in data) || (data.linkedOrderId is string && data.linkedOrderId.size() <= 128))
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
+    }
+
     function isValidProductInternalCost(data) {
       return data.keys().hasAll(['productId', 'costPrice', 'updatedAt', 'updatedByUid'])
         && data.keys().hasOnly(['productId', 'costPrice', 'updatedAt', 'updatedByUid', 'updatedByEmail', 'notes'])
@@ -1156,6 +1301,42 @@ service cloud.firestore {
         && incoming().id == invoiceId;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(invoiceId);
+    }
+
+    match /financial_entries/{entryId} {
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isAdmin() && existing().type in ['receivable', 'payable'];
+      allow create: if isAdmin()
+        && isValidId(entryId)
+        && isValidFinancialEntry(incoming())
+        && incoming().id == entryId;
+      allow update: if isAdmin()
+        && isValidId(entryId)
+        && isValidFinancialEntry(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    match /service_orders/{osId} {
+      allow get: if isAdmin() && isValidId(osId);
+      allow list: if isAdmin() && existing().status in [
+        'aberta',
+        'diagnostico',
+        'aguardando_aprovacao',
+        'em_execucao',
+        'pronta',
+        'entregue',
+        'cancelada'
+      ];
+      allow create: if isAdmin()
+        && isValidId(osId)
+        && isValidServiceOrder(incoming())
+        && incoming().id == osId;
+      allow update: if isAdmin()
+        && isValidId(osId)
+        && isValidServiceOrder(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(osId);
     }
 
     match /products/{productId} {

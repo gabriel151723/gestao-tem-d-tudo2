@@ -235,6 +235,36 @@ const PurchaseXmlImportView = lazy(() =>
     default: m.PurchaseXmlImportView,
   }))
 );
+const FinancialView = lazy(() =>
+  import('./components/FinancialView').then((m) => ({
+    default: m.FinancialView,
+  }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({
+    default: m.ReportsView,
+  }))
+);
+const ServiceOrdersView = lazy(() =>
+  import('./components/ServiceOrdersView').then((m) => ({
+    default: m.ServiceOrdersView,
+  }))
+);
+import {
+  FINANCIAL_ENTRIES_STORAGE_KEY,
+  isFinancialEntryOverdue,
+  normalizeFirestoreFinancialEntry,
+  toFirestoreFinancialEntryPayload,
+  type FinancialEntry,
+} from './erp/financialModule';
+import {
+  SERVICE_ORDERS_STORAGE_KEY,
+  isOpenWorkshopStatus,
+  normalizeFirestoreServiceOrder,
+  toFirestoreServiceOrderPayload,
+  type ServiceOrderRecord,
+  type ServiceOrderStatus,
+} from './erp/serviceOrderModule';
 import type {
   ConfirmPurchaseXmlPayload,
   ConfirmPurchaseXmlResult,
@@ -790,6 +820,36 @@ export default function App() {
       return [];
     }
   });
+
+  const [financialEntries, setFinancialEntries] = useState<FinancialEntry[]>(
+    () => {
+      try {
+        const saved = localStorage.getItem(FINANCIAL_ENTRIES_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    }
+  );
+
+  const [serviceOrders, setServiceOrders] = useState<ServiceOrderRecord[]>(
+    () => {
+      try {
+        const saved = localStorage.getItem(SERVICE_ORDERS_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    }
+  );
 
   const [certificates, setCertificates] = useState<CompanyCertificateItem[]>(
     () => {
@@ -2050,6 +2110,80 @@ export default function App() {
       }
     );
 
+    const financialEntriesQuery = query(
+      collection(db, 'financial_entries'),
+      where('type', 'in', ['receivable', 'payable']),
+      limit(500)
+    );
+
+    const unsubscribeFinancialEntries = onSnapshot(
+      financialEntriesQuery,
+      (snapshot) => {
+        const loaded: FinancialEntry[] = [];
+        snapshot.forEach((docSnap) => {
+          const parsed = normalizeFirestoreFinancialEntry(
+            docSnap.id,
+            docSnap.data() as Record<string, unknown>
+          );
+          if (parsed) loaded.push(parsed);
+        });
+        loaded.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+        setFinancialEntries(loaded);
+        try {
+          localStorage.setItem(
+            FINANCIAL_ENTRIES_STORAGE_KEY,
+            JSON.stringify(loaded)
+          );
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'financial_entries');
+      }
+    );
+
+    const serviceOrdersQuery = query(
+      collection(db, 'service_orders'),
+      where('status', 'in', [
+        'aberta',
+        'diagnostico',
+        'aguardando_aprovacao',
+        'em_execucao',
+        'pronta',
+        'entregue',
+        'cancelada',
+      ]),
+      limit(500)
+    );
+
+    const unsubscribeServiceOrders = onSnapshot(
+      serviceOrdersQuery,
+      (snapshot) => {
+        const loaded: ServiceOrderRecord[] = [];
+        snapshot.forEach((docSnap) => {
+          const parsed = normalizeFirestoreServiceOrder(
+            docSnap.id,
+            docSnap.data() as Record<string, unknown>
+          );
+          if (parsed) loaded.push(parsed);
+        });
+        loaded.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        setServiceOrders(loaded);
+        try {
+          localStorage.setItem(
+            SERVICE_ORDERS_STORAGE_KEY,
+            JSON.stringify(loaded)
+          );
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(error, OperationType.LIST, 'service_orders');
+      }
+    );
+
     const sellersQuery = query(
       collection(db, 'sellers'),
       where('active', 'in', [true, false]),
@@ -2479,6 +2613,8 @@ export default function App() {
       unsubscribePublicBids();
       unsubscribeCertificates();
       unsubscribePurchaseInvoices();
+      unsubscribeFinancialEntries();
+      unsubscribeServiceOrders();
       unsubscribeSellers();
       unsubscribeOperationNatures();
       unsubscribeProducts();
@@ -5582,10 +5718,215 @@ export default function App() {
     }
   };
 
+  const handleSaveFinancialEntry = async (entry: FinancialEntry) => {
+    const safeId = normalizeRegistrationDocId(entry.id, 'FIN');
+    const payload = toFirestoreFinancialEntryPayload({ ...entry, id: safeId });
+    try {
+      await setDoc(doc(db, 'financial_entries', safeId), payload);
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Lançamento Financeiro Salvo',
+        reference: `${entry.type === 'receivable' ? 'Receber' : 'Pagar'} · ${entry.counterpartyName}`,
+        description: `${entry.description} — R$ ${entry.amount.toFixed(2)}`,
+      });
+    } catch (error) {
+      reportFirestoreError(error, OperationType.WRITE, `financial_entries/${safeId}`);
+    }
+  };
+
+  const handleBatchCreateFinancialEntries = async (
+    newEntries: FinancialEntry[]
+  ) => {
+    if (newEntries.length === 0) return;
+    try {
+      const CHUNK = 400;
+      for (let i = 0; i < newEntries.length; i += CHUNK) {
+        const slice = newEntries.slice(i, i + CHUNK);
+        const batch = writeBatch(db);
+        for (const item of slice) {
+          const safeId = normalizeRegistrationDocId(item.id, 'FIN');
+          batch.set(
+            doc(db, 'financial_entries', safeId),
+            toFirestoreFinancialEntryPayload({ ...item, id: safeId })
+          );
+        }
+        await batch.commit();
+      }
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Sincronização Financeira Automática',
+        reference: `${newEntries.length} título(s)`,
+        description: 'Títulos gerados automaticamente de pedidos, XMLs e licitações.',
+      });
+    } catch (error) {
+      reportFirestoreError(error, OperationType.WRITE, 'financial_entries');
+    }
+  };
+
+  const handleDeleteFinancialEntry = async (entryId: string) => {
+    try {
+      await deleteDoc(doc(db, 'financial_entries', entryId));
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Lançamento Financeiro Excluído',
+        reference: entryId,
+        description: 'Registro removido do livro-caixa.',
+      });
+    } catch (error) {
+      reportFirestoreError(error, OperationType.DELETE, `financial_entries/${entryId}`);
+    }
+  };
+
+  const handleSaveServiceOrder = async (os: ServiceOrderRecord) => {
+    const safeId = normalizeRegistrationDocId(os.id, 'OS');
+    const payload = toFirestoreServiceOrderPayload({ ...os, id: safeId });
+    try {
+      await setDoc(doc(db, 'service_orders', safeId), payload);
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Ordem de Serviço Salva',
+        reference: os.osNumber,
+        description: `${os.customerName} · ${os.vehicleModel}${os.vehiclePlate ? ` (${os.vehiclePlate})` : ''}`,
+      });
+    } catch (error) {
+      reportFirestoreError(error, OperationType.WRITE, `service_orders/${safeId}`);
+    }
+  };
+
+  const handleUpdateServiceOrderStatus = async (
+    os: ServiceOrderRecord,
+    nextStatus: ServiceOrderStatus
+  ) => {
+    const nowIso = new Date().toISOString();
+    const updated: ServiceOrderRecord = {
+      ...os,
+      status: nextStatus,
+      ...(nextStatus === 'entregue' && !os.completedDate
+        ? { completedDate: nowIso.slice(0, 10) }
+        : {}),
+      updatedAt: nowIso,
+    };
+    try {
+      await setDoc(
+        doc(db, 'service_orders', os.id),
+        toFirestoreServiceOrderPayload(updated)
+      );
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Status da OS Atualizado',
+        reference: os.osNumber,
+        description: `Fase alterada para ${nextStatus}.`,
+      });
+    } catch (error) {
+      reportFirestoreError(error, OperationType.WRITE, `service_orders/${os.id}`);
+    }
+  };
+
+  const handleDeleteServiceOrder = async (osId: string) => {
+    try {
+      await deleteDoc(doc(db, 'service_orders', osId));
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Ordem de Serviço Excluída',
+        reference: osId,
+        description: 'OS removida do controle de pátio.',
+      });
+    } catch (error) {
+      reportFirestoreError(error, OperationType.DELETE, `service_orders/${osId}`);
+    }
+  };
+
+  const handleCreateOrderFromServiceOrder = async (
+    os: ServiceOrderRecord
+  ): Promise<string | null> => {
+    const mappedItems: OrderItem[] = os.items.map((item, idx) => ({
+      lineId: item.id || `os-line-${idx + 1}`,
+      sku:
+        item.sku ||
+        (item.itemType === 'service'
+          ? `SRV-OS-${String(idx + 1).padStart(2, '0')}`
+          : `PC-OS-${String(idx + 1).padStart(2, '0')}`),
+      name: item.description,
+      quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
+      unitPrice: Math.max(0, Number(item.unitPrice) || 0),
+      ...(typeof item.unitCost === 'number' && item.unitCost > 0
+        ? { unitCost: item.unitCost }
+        : {}),
+      itemType: item.itemType,
+      ...(item.brand ? { brand: item.brand } : {}),
+      ...(item.catalogProductId
+        ? { catalogProductId: item.catalogProductId }
+        : {}),
+      ...(item.serviceId ? { serviceId: item.serviceId } : {}),
+    }));
+
+    const summary = mappedItems
+      .map((it) => `${it.quantity}x ${it.name}`)
+      .join(' | ');
+
+    const vehicleDesc = [
+      os.vehicleModel,
+      os.vehiclePlate ? `Placa ${os.vehiclePlate}` : '',
+      os.vehicleYear || '',
+      os.vehicleMileage || '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const res = await handleCreateCustomSolicitacao({
+      nome_cliente: os.customerName,
+      whatsapp: os.customerPhone || '',
+      cpf_cnpj: os.customerDocument || '',
+      dados_veiculo: `${os.osNumber} · ${vehicleDesc}`,
+      peca_solicitada: summary || os.reportedDefect,
+      items: mappedItems,
+      observacoes: [
+        `ORIGEM OFICINA: ${os.osNumber}`,
+        os.mechanicName ? `Mecânico: ${os.mechanicName}` : '',
+        os.notes || '',
+      ]
+        .filter(Boolean)
+        .join(' | '),
+    });
+
+    if (!res.ok || !res.createdOrder) {
+      return null;
+    }
+
+    const createdProtocol = res.createdOrder.protocol || res.createdOrder.id;
+    const updatedOs: ServiceOrderRecord = {
+      ...os,
+      linkedOrderId: createdProtocol,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await setDoc(
+        doc(db, 'service_orders', os.id),
+        toFirestoreServiceOrderPayload(updatedOs)
+      );
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, `service_orders/${os.id}`);
+    }
+    return createdProtocol;
+  };
+
+  const financialOverdueCount = useMemo(
+    () => financialEntries.filter((e) => isFinancialEntryOverdue(e)).length,
+    [financialEntries]
+  );
+
+  const openServiceOrdersCount = useMemo(
+    () => serviceOrders.filter((os) => isOpenWorkshopStatus(os.status)).length,
+    [serviceOrders]
+  );
+
   const viewTitles: Record<ActiveTab, string> = {
     dashboard: 'Visão Geral / Dashboard Operacional',
     orders: 'Central Unificada de Orçamentos & Pedidos',
     history: 'Histórico de Pedidos Concluídos & Cancelados',
+    workshop: 'Ordens de Serviço (OS) · Controle de Oficina e Pátio',
+    finance: 'Financeiro · Contas a Receber, Pagar e Fluxo de Caixa',
+    reports: 'Relatórios Gerenciais · DRE, Lucratividade e Curva ABC',
     bidding: 'Licitações, Empenhos & Certidões (Lei 14.133/2021)',
     purchases: 'Entradas de Compra & Importação de XML (NF-e)',
     catalog: 'Catálogo de Peças & Controle de Estoque',
@@ -5661,6 +6002,8 @@ export default function App() {
         biddingCount={activeBidsCount}
         biddingAlertsCount={biddingAlertsCount}
         purchaseInvoicesCount={purchaseInvoices.length}
+        financialOverdueCount={financialOverdueCount}
+        openServiceOrdersCount={openServiceOrdersCount}
         productsCount={products.length}
         servicesCount={services.length}
         cadastrosCount={
@@ -5854,6 +6197,45 @@ export default function App() {
             onSaveBatchVehiclesToFleet={handleSaveBatchVehiclesToFleet}
             onSwitchToActiveTab={() => navigateToTab('orders')}
             companyProfile={companyProfile}
+          />
+        )}
+
+        {activeTab === 'workshop' && (
+          <ServiceOrdersView
+            serviceOrders={serviceOrders}
+            customers={customers}
+            products={products}
+            services={services}
+            companyProfile={companyProfile}
+            onSaveServiceOrder={handleSaveServiceOrder}
+            onUpdateServiceOrderStatus={handleUpdateServiceOrderStatus}
+            onDeleteServiceOrder={handleDeleteServiceOrder}
+            onCreateOrderFromServiceOrder={handleCreateOrderFromServiceOrder}
+            onOpenOrdersTab={() => navigateToTab('orders')}
+          />
+        )}
+
+        {activeTab === 'finance' && (
+          <FinancialView
+            entries={financialEntries}
+            orders={orders}
+            purchaseInvoices={purchaseInvoices}
+            bids={publicBids}
+            customers={customers}
+            suppliers={suppliers}
+            onSaveEntry={handleSaveFinancialEntry}
+            onBatchCreateEntries={handleBatchCreateFinancialEntries}
+            onDeleteEntry={handleDeleteFinancialEntry}
+          />
+        )}
+
+        {activeTab === 'reports' && (
+          <ReportsView
+            orders={orders}
+            products={products}
+            purchaseInvoices={purchaseInvoices}
+            bids={publicBids}
+            financialEntries={financialEntries}
           />
         )}
 
