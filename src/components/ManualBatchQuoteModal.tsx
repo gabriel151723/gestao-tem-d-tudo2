@@ -22,10 +22,18 @@ import { getNextAdhocItemCode } from '../erp/canonicalContract';
 import {
   calculateQuoteTotals,
   formatCurrencyBRL,
+  formatQuantityBr,
+  MIN_LINE_QUANTITY,
+  roundQuantity,
   type Order,
   type OrderItem,
   type Product,
 } from '../erp/erpLogic';
+import {
+  parseBrazilianDecimalInput,
+  parseFlexibleQuantity,
+  sanitizeDecimalInputDraft,
+} from '../erp/numericInputUtils';
 import { generateQuoteLineId } from '../erp/pricingAndWhatsApp';
 import {
   cloneOrderItemsForAnotherVehicle,
@@ -43,6 +51,7 @@ import type { ServiceItem } from '../erp/serviceCatalog';
 import type { CepLookupResult, CnpjLookupResult } from '../erp/brazilLookup';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { CepLookupField, CnpjLookupField } from './BrazilLookupInputs';
+import { DecimalNumericInput } from './DecimalNumericInput';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
 
 export interface ManualBatchVehicleInput {
@@ -479,7 +488,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
   };
 
   const handleAddCatalogProduct = (product: Product, qty: number) => {
-    const safeQty = Math.max(1, Math.floor(qty) || 1);
+    const safeQty = parseFlexibleQuantity(qty, 1);
     setVehicles((prev) =>
       prev.map((v, idx) => {
         if (idx !== safeActiveIdx) return v;
@@ -492,7 +501,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
           const updated = [...v.items];
           updated[existingIdx] = {
             ...updated[existingIdx],
-            quantity: updated[existingIdx].quantity + safeQty,
+            quantity: roundQuantity(updated[existingIdx].quantity + safeQty, 4),
           };
           return { ...v, items: updated };
         }
@@ -518,7 +527,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
   };
 
   const handleAddCatalogService = (service: ServiceItem, qty: number) => {
-    const safeQty = Math.max(1, Math.floor(qty) || 1);
+    const safeQty = parseFlexibleQuantity(qty, 1);
     setVehicles((prev) =>
       prev.map((v, idx) => {
         if (idx !== safeActiveIdx) return v;
@@ -541,9 +550,12 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
   const handleAddAdhocItem = () => {
     const name = adhocName.trim();
     if (!name) return;
-    const qty = Math.max(1, Math.floor(Number(adhocQty) || 1));
-    const parsedPrice = Number(adhocPrice.replace(',', '.'));
-    const unitPrice = Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 0;
+    const qty = parseFlexibleQuantity(adhocQty, 1);
+    const parsedPrice = parseBrazilianDecimalInput(adhocPrice);
+    const unitPrice =
+      parsedPrice !== null && parsedPrice > 0
+        ? Number(parsedPrice.toFixed(2))
+        : 0;
 
     setVehicles((prev) =>
       prev.map((v, idx) => {
@@ -769,7 +781,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
     const payloadVehicles: ManualBatchVehicleInput[] = vehicles.map((v) => {
       const summary = buildVehicleSummaryString(v);
       const rawPartsText = v.items
-        .map((it) => `${it.quantity}x ${it.name}`)
+        .map((it) => `${formatQuantityBr(it.quantity)}x ${it.name}`)
         .join(' | ');
       const vFreight = v.overrideTerms
         ? Math.max(0, Number(v.freightCost.replace(',', '.')) || 0)
@@ -1256,11 +1268,14 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                     Frete Padrão por Veículo (R$)
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     value={defaultFreightCost}
-                    onChange={(e) => setDefaultFreightCost(e.target.value)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) =>
+                      setDefaultFreightCost(sanitizeDecimalInputDraft(e.target.value))
+                    }
+                    placeholder="0,00"
                     className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-white font-mono tabular-nums focus:border-orange-500 outline-none"
                   />
                 </div>
@@ -1269,12 +1284,14 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                     Desconto Padrão (%)
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.5"
+                    type="text"
+                    inputMode="decimal"
                     value={defaultDiscountPercent}
-                    onChange={(e) => setDefaultDiscountPercent(e.target.value)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) =>
+                      setDefaultDiscountPercent(sanitizeDecimalInputDraft(e.target.value))
+                    }
+                    placeholder="0"
                     className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-white font-mono tabular-nums focus:border-orange-500 outline-none"
                   />
                 </div>
@@ -1589,13 +1606,16 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                                 Frete (R$)
                               </label>
                               <input
-                                type="number"
-                                min="0"
-                                step="0.01"
+                                type="text"
+                                inputMode="decimal"
                                 value={activeVehicle.freightCost}
+                                onFocus={(e) => e.currentTarget.select()}
                                 onChange={(e) =>
-                                  updateActiveVehicle({ freightCost: e.target.value })
+                                  updateActiveVehicle({
+                                    freightCost: sanitizeDecimalInputDraft(e.target.value),
+                                  })
                                 }
+                                placeholder="0,00"
                                 className="w-full px-2 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white font-mono outline-none focus:border-orange-500"
                               />
                             </div>
@@ -1604,14 +1624,16 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                                 Desc. (%)
                               </label>
                               <input
-                                type="number"
-                                min="0"
-                                max="100"
-                                step="0.5"
+                                type="text"
+                                inputMode="decimal"
                                 value={activeVehicle.discountPercent}
+                                onFocus={(e) => e.currentTarget.select()}
                                 onChange={(e) =>
-                                  updateActiveVehicle({ discountPercent: e.target.value })
+                                  updateActiveVehicle({
+                                    discountPercent: sanitizeDecimalInputDraft(e.target.value),
+                                  })
                                 }
+                                placeholder="0"
                                 className="w-full px-2 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white font-mono outline-none focus:border-orange-500"
                               />
                             </div>
@@ -1676,10 +1698,15 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                         Qtd.
                       </label>
                       <input
-                        type="number"
-                        min="1"
+                        type="text"
+                        inputMode="decimal"
                         value={adhocQty}
-                        onChange={(e) => setAdhocQty(e.target.value)}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) =>
+                          setAdhocQty(sanitizeDecimalInputDraft(e.target.value))
+                        }
+                        placeholder="1"
+                        title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
                         className="w-full px-2.5 py-2 rounded-lg bg-[#111827] border border-slate-700 text-xs text-white font-mono outline-none focus:border-orange-500"
                       />
                     </div>
@@ -1688,11 +1715,13 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                         Unit. (R$)
                       </label>
                       <input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         value={adhocPrice}
-                        onChange={(e) => setAdhocPrice(e.target.value)}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) =>
+                          setAdhocPrice(sanitizeDecimalInputDraft(e.target.value))
+                        }
                         placeholder="0,00"
                         className="w-full px-2.5 py-2 rounded-lg bg-[#111827] border border-slate-700 text-xs text-white font-mono outline-none focus:border-orange-500"
                       />
@@ -1740,57 +1769,76 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2">
-                              <div className="inline-flex items-center border border-slate-700 rounded-md overflow-hidden">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <div className="inline-flex items-center border border-slate-700 rounded-md overflow-hidden bg-[#0B0F17]">
                                 <button
                                   type="button"
+                                  disabled={item.quantity <= 1}
                                   onClick={() =>
                                     handleUpdateVehicleItem(lineId, {
-                                      quantity: Math.max(1, item.quantity - 1),
+                                      quantity: roundQuantity(
+                                        Math.max(MIN_LINE_QUANTITY, item.quantity - 1),
+                                        4
+                                      ),
                                     })
                                   }
-                                  className="px-2 py-1 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                                  className="px-2 py-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
                                   aria-label="Diminuir quantidade"
                                 >
                                   <Minus className="w-3 h-3" />
                                 </button>
-                                <span className="px-2.5 py-1 text-xs font-mono tabular-nums text-white bg-[#0B0F17]">
-                                  {item.quantity}
-                                </span>
+                                <DecimalNumericInput
+                                  data-testid={`batch-item-qty-${item.sku}`}
+                                  aria-label={`Quantidade de ${item.name}`}
+                                  title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
+                                  value={item.quantity}
+                                  min={MIN_LINE_QUANTITY}
+                                  maxDecimals={4}
+                                  emptyFallback={1}
+                                  onValueChange={(nextQty) =>
+                                    handleUpdateVehicleItem(lineId, {
+                                      quantity: nextQty,
+                                    })
+                                  }
+                                  className="w-16 px-1.5 py-1 text-xs font-mono tabular-nums text-center text-white bg-[#0B0F17] border-x border-slate-700 focus:bg-[#111827] outline-none"
+                                />
                                 <button
                                   type="button"
                                   onClick={() =>
                                     handleUpdateVehicleItem(lineId, {
-                                      quantity: item.quantity + 1,
+                                      quantity: roundQuantity(item.quantity + 1, 4),
                                     })
                                   }
-                                  className="px-2 py-1 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                                  className="px-2 py-1.5 text-slate-300 hover:bg-slate-800 cursor-pointer"
                                   aria-label="Aumentar quantidade"
                                 >
                                   <Plus className="w-3 h-3" />
                                 </button>
                               </div>
 
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
+                              <DecimalNumericInput
+                                data-testid={`batch-item-price-${item.sku}`}
                                 value={item.unitPrice ?? 0}
-                                onChange={(e) =>
+                                min={0}
+                                maxDecimals={2}
+                                fixedDecimals={2}
+                                blankWhenZero
+                                placeholder="0,00"
+                                onValueChange={(nextPrice) =>
                                   handleUpdateVehicleItem(lineId, {
-                                    unitPrice: Math.max(
-                                      0,
-                                      Number(e.target.value) || 0
-                                    ),
+                                    unitPrice: nextPrice,
                                   })
                                 }
                                 aria-label={`Preço unitário de ${item.name}`}
-                                className="w-24 px-2 py-1 rounded-md bg-[#0B0F17] border border-slate-700 text-xs font-mono tabular-nums text-right text-white outline-none focus:border-orange-500"
+                                className="w-24 px-2 py-1 rounded-md bg-[#0B0F17] border border-slate-700 text-xs font-mono tabular-nums text-right text-white placeholder:text-slate-500 outline-none focus:border-orange-500"
                               />
 
                               <span className="w-24 text-right text-xs font-mono tabular-nums font-semibold text-emerald-400">
                                 {formatCurrencyBRL(
-                                  (item.unitPrice ?? 0) * item.quantity
+                                  Math.round(
+                                    Math.round((item.unitPrice ?? 0) * 100) *
+                                      item.quantity
+                                  ) / 100
                                 )}
                               </span>
 

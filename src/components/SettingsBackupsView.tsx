@@ -23,6 +23,9 @@ import {
   Bell,
   BellOff,
   Smartphone,
+  Settings,
+  History,
+  GitCompareArrows,
 } from 'lucide-react';
 import {
   type UserSoundSettings,
@@ -127,6 +130,12 @@ export interface SettingsBackupsViewProps {
   onSaveCompanyProfile?: (
     profile: CompanyProfile
   ) => Promise<{ ok: boolean; message: string }>;
+  initialSubTab?: 'general' | 'events' | 'contract';
+  onSelectSubTab?: (subTab: 'general' | 'events' | 'contract') => void;
+  eventsCount?: number;
+  migrationPendingCount?: number;
+  eventsContent?: React.ReactNode;
+  contractContent?: React.ReactNode;
 }
 
 export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
@@ -160,7 +169,26 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   onSaveDeletePassword,
   companyProfile = DEFAULT_COMPANY_PROFILE,
   onSaveCompanyProfile,
+  initialSubTab = 'general',
+  onSelectSubTab,
+  eventsCount = 0,
+  migrationPendingCount = 0,
+  eventsContent,
+  contractContent,
 }) => {
+  const [activeSubTab, setActiveSubTab] = useState<
+    'general' | 'events' | 'contract'
+  >(initialSubTab);
+
+  React.useEffect(() => {
+    setActiveSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const handleChangeSubTab = (next: 'general' | 'events' | 'contract') => {
+    setActiveSubTab(next);
+    onSelectSubTab?.(next);
+  };
+
   const [companyDraft, setCompanyDraft] = useState<CompanyProfile>(() => ({
     ...DEFAULT_COMPANY_PROFILE,
     ...companyProfile,
@@ -532,6 +560,90 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
       className="space-y-6 max-w-6xl mx-auto"
       data-testid="settings-backups-view"
     >
+      {(eventsContent || contractContent) && (
+        <div
+          role="tablist"
+          aria-label="Seções de Configurações e Ferramentas Técnicas"
+          className="flex flex-wrap items-center gap-2 bg-[#111827] border border-slate-800 rounded-xl p-1.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'general'}
+            data-testid="settings-subtab-general"
+            onClick={() => handleChangeSubTab('general')}
+            className={`px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              activeSubTab === 'general'
+                ? 'bg-orange-500 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Geral, Acessos &amp; Backups</span>
+          </button>
+
+          {eventsContent && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === 'events'}
+              data-testid="settings-subtab-events"
+              onClick={() => handleChangeSubTab('events')}
+              className={`px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+                activeSubTab === 'events'
+                  ? 'bg-orange-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <History className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Log de Eventos</span>
+              <span
+                className={`font-mono tabular-nums text-[11px] ${
+                  activeSubTab === 'events' ? 'text-slate-950/80' : 'text-slate-400'
+                }`}
+              >
+                ({eventsCount})
+              </span>
+            </button>
+          )}
+
+          {contractContent && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === 'contract'}
+              data-testid="settings-subtab-contract"
+              onClick={() => handleChangeSubTab('contract')}
+              className={`px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+                activeSubTab === 'contract'
+                  ? 'bg-orange-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <GitCompareArrows className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Contrato &amp; Migração</span>
+              {migrationPendingCount > 0 && (
+                <span
+                  className={`font-mono tabular-nums text-[11px] font-bold ${
+                    activeSubTab === 'contract'
+                      ? 'text-rose-950'
+                      : 'text-amber-400'
+                  }`}
+                >
+                  · {migrationPendingCount} pend.
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeSubTab === 'events' && eventsContent ? (
+        <div data-testid="settings-events-panel">{eventsContent}</div>
+      ) : activeSubTab === 'contract' && contractContent ? (
+        <div data-testid="settings-contract-panel">{contractContent}</div>
+      ) : (
+        <>
       {/* Seção 0: Dados da Empresa para Cabeçalho do PDF & NF-e */}
       {onSaveCompanyProfile && (
         <section
@@ -1665,6 +1777,8 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
           )}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 };

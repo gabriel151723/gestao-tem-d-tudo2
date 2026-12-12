@@ -13,6 +13,7 @@
 import {
   AUTOMOTIVE_SYSTEMS,
   VEHICLE_CATEGORIES,
+  getStockStatusFromQuantity,
   type Product,
 } from './erpLogic';
 import { formatCepInput, formatCpfCnpjInput, onlyDigits } from './brazilLookup';
@@ -22,10 +23,37 @@ import {
   convertSupplierCfopToEntryCfop,
   normalizeCestDigits,
 } from './auxiliaryRegistrations';
+import { roundQuantity } from './pricingAndWhatsApp';
 
 export const PURCHASE_INVOICES_STORAGE_KEY = 'tem_de_tudo_purchase_invoices_v1';
+export const SUPPLIER_PRODUCT_LINKS_STORAGE_KEY =
+  'tem_de_tudo_supplier_product_links_v1';
+export const PURCHASE_DEFAULT_MARKUP_STORAGE_KEY =
+  'tem_de_tudo_purchase_default_markup_v1';
 export const MAX_PURCHASE_INVOICE_ITEMS = 200;
+export const MAX_PURCHASE_INVOICE_INSTALLMENTS = 60;
 export const MAX_STORED_RAW_XML_LENGTH = 250_000;
+
+export interface ParsedNfeInstallment {
+  number: string; // nDup (ex.: "001", "002")
+  dueDate: string; // dVenc (YYYY-MM-DD)
+  amount: number; // vDup (> 0)
+}
+
+export interface SupplierProductLink {
+  id: string;
+  supplierCnpjDigits: string;
+  supplierName: string;
+  supplierCode: string;
+  supplierCodeNorm: string;
+  supplierUnit?: string;
+  productId: string;
+  productSku: string;
+  conversionFactor: number;
+  lastUnitCost?: number;
+  lastSalePrice?: number;
+  updatedAt: string;
+}
 
 export interface ParsedNfeSupplier {
   cnpj: string;
@@ -83,6 +111,8 @@ export interface ParsedNfeInvoice {
   icmsStTotal: number;
   taxesAndOtherTotal: number;
   totalAmount: number;
+  installments?: ParsedNfeInstallment[];
+  paymentMethodHint?: string;
   items: ParsedNfeItem[];
   rawXml: string;
 }
@@ -94,6 +124,8 @@ export interface NfeItemCatalogSuggestion {
   suggestedAction: PurchaseImportItemAction;
   matchedProductId?: string;
   matchedProductSku?: string;
+  suggestedConversionFactor?: number;
+  memorizedLink?: boolean;
   matchReason?: string;
   candidateProductIds: string[];
 }
@@ -137,6 +169,8 @@ export interface PurchaseInvoiceRecord {
   taxesAndOtherTotal: number;
   discountTotal: number;
   totalAmount: number;
+  installments?: ParsedNfeInstallment[];
+  paymentMethodHint?: string;
   itemsCount: number;
   linkedItemsCount: number;
   createdItemsCount: number;
@@ -154,9 +188,13 @@ export interface PurchaseImportReviewLine {
   action: PurchaseImportItemAction;
   matchedProductId: string;
   matchReason?: string;
+  memorizedLink?: boolean;
   candidateProductIds: string[];
   conversionFactor: number;
   updateCostAndNcm: boolean;
+  suggestedSalePrice: number;
+  updateSalePrice: boolean;
+  salePriceManuallyEdited?: boolean;
   newProductName: string;
   newProductOem: string;
   newProductBrand: string;
@@ -360,7 +398,49 @@ export function computeStockUnitsAdded(
   const safeFactor = Math.max(0.0001, Number(conversionFactor) || 1);
   const rawUnits = safeQty * safeFactor;
   if (!Number.isFinite(rawUnits) || rawUnits <= 0) return 0;
-  return Math.max(1, Math.round(rawUnits));
+  return Math.max(0.001, roundQuantity(rawUnits, 4));
+}
+
+export function computeSuggestedSalePriceFromCost(
+  effectiveUnitCost: number,
+  markupPercent: number
+): number {
+  const safeCost = Number(effectiveUnitCost);
+  const safeMarkup = Number(markupPercent);
+  if (!Number.isFinite(safeCost) || safeCost <= 0) return 0;
+  if (!Number.isFinite(safeMarkup) || safeMarkup < 0) return roundMoney(safeCost);
+  return roundMoney(safeCost * (1 + safeMarkup / 100));
+}
+
+function mapSefazPaymentCodeToLabel(tPag: string): string | undefined {
+  const code = onlyDigits(tPag).padStart(2, '0');
+  switch (code) {
+    case '01':
+      return 'Dinheiro';
+    case '02':
+      return 'Cheque';
+    case '03':
+      return 'Cartão de Crédito';
+    case '04':
+      return 'Cartão de Débito';
+    case '14':
+      return 'Duplicata Mercantil';
+    case '15':
+      return 'Boleto Bancário';
+    case '16':
+      return 'Depósito Bancário';
+    case '17':
+    case '20':
+      return 'PIX';
+    case '18':
+      return 'Transferência Bancária';
+    default:
+      return undefined;
+  }
+}
+
+function isIsoYyyyMmDd(val: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(val || '').trim());
 }
 
 // ============================================================================
@@ -697,6 +777,40 @@ export function parseNfeXml(xmlText: string): ParsedNfeInvoice {
     headerInvoiceTotal > 0 ? headerInvoiceTotal : computedTotal
   );
 
+  // Cobrança / Duplicatas (<cobr><dup>)
+  const cobrBlock = extractFirstBlock(infNfeBlock.inner, 'cobr');
+  const dupBlocks = cobrBlock ? extractAllBlocks(cobrBlock.inner, 'dup') : [];
+  const parsedInstallments: ParsedNfeInstallment[] = [];
+  for (let i = 0; i < Math.min(dupBlocks.length, MAX_PURCHASE_INVOICE_INSTALLMENTS); i++) {
+    const dup = dupBlocks[i];
+    const dupNum = (extractTagText(dup.inner, 'nDup') || String(i + 1).padStart(3, '0')).slice(0, 32);
+    const rawDue = extractTagText(dup.inner, 'dVenc').slice(0, 10);
+    const dupVal = roundMoney(extractTagNumber(dup.inner, 'vDup'));
+    if (isIsoYyyyMmDd(rawDue) && dupVal > 0) {
+      parsedInstallments.push({
+        number: dupNum,
+        dueDate: rawDue,
+        amount: dupVal,
+      });
+    }
+  }
+  parsedInstallments.sort((a, b) => {
+    const cmp = a.dueDate.localeCompare(b.dueDate);
+    return cmp !== 0 ? cmp : a.number.localeCompare(b.number);
+  });
+
+  // Forma de pagamento (<pag><detPag><tPag>)
+  const pagBlock = extractFirstBlock(infNfeBlock.inner, 'pag');
+  const detPagBlock = pagBlock ? extractFirstBlock(pagBlock.inner, 'detPag') : null;
+  const rawTPag = detPagBlock
+    ? extractTagText(detPagBlock.inner, 'tPag')
+    : pagBlock
+      ? extractTagText(pagBlock.inner, 'tPag')
+      : '';
+  const paymentMethodHint =
+    mapSefazPaymentCodeToLabel(rawTPag) ||
+    (parsedInstallments.length > 0 ? 'Boleto Bancário' : undefined);
+
   return {
     accessKey,
     invoiceNumber: invoiceNumber.slice(0, 32),
@@ -716,6 +830,8 @@ export function parseNfeXml(xmlText: string): ParsedNfeInvoice {
     icmsStTotal,
     taxesAndOtherTotal,
     totalAmount,
+    ...(parsedInstallments.length > 0 ? { installments: parsedInstallments } : {}),
+    ...(paymentMethodHint ? { paymentMethodHint } : {}),
     items,
     rawXml: cleanXml,
   };
@@ -754,13 +870,220 @@ export function matchNfeSupplier(
   });
 }
 
+export function buildSupplierProductLinkId(
+  supplierCnpjOrId: string,
+  supplierCode: string
+): string {
+  const supToken =
+    onlyDigits(supplierCnpjOrId).slice(0, 18) ||
+    normalizeCodeToken(supplierCnpjOrId).slice(0, 24) ||
+    'GENERIC';
+  const codeToken = normalizeCodeToken(supplierCode).slice(0, 48) || 'ITEM';
+  return `SPL-${supToken}-${codeToken}`.slice(0, 128);
+}
+
+/**
+ * Deriva vínculos de memória de fornecedor a partir do histórico de NF-es já importadas,
+ * para que o sistema já reconheça automaticamente peças e fatores de conversão sem cold-start.
+ */
+export function buildSupplierLinksFromHistory(
+  purchaseInvoices: ReadonlyArray<PurchaseInvoiceRecord>,
+  explicitLinks: ReadonlyArray<SupplierProductLink> = []
+): SupplierProductLink[] {
+  const byId = new Map<string, SupplierProductLink>();
+
+  // 1. Histórico (mais recente primeiro)
+  const sortedInvoices = [...purchaseInvoices].sort((a, b) =>
+    String(b.importedAt || b.issueDate || '').localeCompare(
+      String(a.importedAt || a.issueDate || '')
+    )
+  );
+  for (const inv of sortedInvoices) {
+    const cnpjDigits = onlyDigits(inv.supplierCnpj || '');
+    if (!cnpjDigits && !inv.supplierId) continue;
+    const supKey = cnpjDigits || inv.supplierId || '';
+    for (const it of inv.items || []) {
+      if (it.action === 'ignore' || !it.productId) continue;
+      const codeNorm = normalizeCodeToken(it.supplierCode);
+      if (codeNorm.length < 2) continue;
+      const id = buildSupplierProductLinkId(supKey, it.supplierCode);
+      if (byId.has(id)) continue;
+      byId.set(id, {
+        id,
+        supplierCnpjDigits: cnpjDigits || supKey,
+        supplierName: inv.supplierName || 'Fornecedor',
+        supplierCode: it.supplierCode,
+        supplierCodeNorm: codeNorm,
+        supplierUnit: it.unit || undefined,
+        productId: it.productId,
+        productSku: it.productSku || it.productId,
+        conversionFactor: Math.max(0.0001, Number(it.conversionFactor) || 1),
+        lastUnitCost: it.effectiveUnitCost > 0 ? it.effectiveUnitCost : undefined,
+        updatedAt: inv.importedAt || inv.issueDate || new Date().toISOString(),
+      });
+    }
+  }
+
+  // 2. Links explícitos salvos em supplier_product_links têm precedência
+  for (const link of explicitLinks) {
+    if (!link.productId || !link.supplierCodeNorm) continue;
+    const existing = byId.get(link.id);
+    if (
+      !existing ||
+      String(link.updatedAt || '').localeCompare(String(existing.updatedAt || '')) >= 0
+    ) {
+      byId.set(link.id, link);
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+export function normalizeFirestoreSupplierProductLink(
+  docId: string,
+  raw: Record<string, unknown>
+): SupplierProductLink | null {
+  const productId = String(raw.productId || '').trim().slice(0, 128);
+  const supplierCode = String(raw.supplierCode || '').trim().slice(0, 64);
+  if (!productId || !supplierCode) return null;
+  const supplierCnpjDigits = onlyDigits(String(raw.supplierCnpjDigits || '')).slice(
+    0,
+    24
+  );
+  const supplierCodeNorm =
+    normalizeCodeToken(String(raw.supplierCodeNorm || supplierCode)).slice(0, 64);
+  if (!supplierCodeNorm) return null;
+  const conversionFactor = Math.max(
+    0.0001,
+    Math.min(100000, roundQuantity(Number(raw.conversionFactor) || 1, 4))
+  );
+  const lastUnitCost = Number(raw.lastUnitCost);
+  const lastSalePrice = Number(raw.lastSalePrice);
+  return {
+    id: String(raw.id || docId).trim().slice(0, 128),
+    supplierCnpjDigits: supplierCnpjDigits || 'GENERIC',
+    supplierName:
+      String(raw.supplierName || 'Fornecedor').trim().slice(0, 160) || 'Fornecedor',
+    supplierCode,
+    supplierCodeNorm,
+    ...(typeof raw.supplierUnit === 'string' && raw.supplierUnit.trim()
+      ? { supplierUnit: raw.supplierUnit.trim().toUpperCase().slice(0, 12) }
+      : {}),
+    productId,
+    productSku:
+      String(raw.productSku || productId).trim().slice(0, 64) || productId,
+    conversionFactor,
+    ...(Number.isFinite(lastUnitCost) && lastUnitCost > 0
+      ? { lastUnitCost: roundMoney(lastUnitCost) }
+      : {}),
+    ...(Number.isFinite(lastSalePrice) && lastSalePrice > 0
+      ? { lastSalePrice: roundMoney(lastSalePrice) }
+      : {}),
+    updatedAt:
+      typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+        ? raw.updatedAt.trim().slice(0, 80)
+        : new Date().toISOString(),
+  };
+}
+
+export function toFirestoreSupplierProductLinkPayload(
+  link: SupplierProductLink
+): Record<string, unknown> {
+  const safeCnpj =
+    onlyDigits(link.supplierCnpjDigits || '').slice(0, 24) || 'GENERIC';
+  const safeCode = String(link.supplierCode || '').trim().slice(0, 64) || 'ITEM';
+  const safeCodeNorm = normalizeCodeToken(link.supplierCodeNorm || safeCode).slice(
+    0,
+    64
+  );
+  const safeId = (
+    link.id?.trim() || buildSupplierProductLinkId(safeCnpj, safeCode)
+  )
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .slice(0, 128);
+  const safeFactor = Math.max(
+    0.0001,
+    Math.min(100000, roundQuantity(Number(link.conversionFactor) || 1, 4))
+  );
+
+  const payload: Record<string, unknown> = {
+    id: safeId,
+    supplierCnpjDigits: safeCnpj,
+    supplierName:
+      String(link.supplierName || 'Fornecedor').trim().slice(0, 160) || 'Fornecedor',
+    supplierCode: safeCode,
+    supplierCodeNorm: safeCodeNorm || 'ITEM',
+    productId: String(link.productId || '').trim().slice(0, 128),
+    productSku: String(link.productSku || link.productId || '').trim().slice(0, 64),
+    conversionFactor: safeFactor,
+    updatedAt: String(link.updatedAt || new Date().toISOString())
+      .trim()
+      .slice(0, 80),
+  };
+  if (link.supplierUnit?.trim()) {
+    payload.supplierUnit = link.supplierUnit.trim().toUpperCase().slice(0, 12);
+  }
+  if (
+    typeof link.lastUnitCost === 'number' &&
+    Number.isFinite(link.lastUnitCost) &&
+    link.lastUnitCost > 0
+  ) {
+    payload.lastUnitCost = roundMoney(link.lastUnitCost);
+  }
+  if (
+    typeof link.lastSalePrice === 'number' &&
+    Number.isFinite(link.lastSalePrice) &&
+    link.lastSalePrice > 0
+  ) {
+    payload.lastSalePrice = roundMoney(link.lastSalePrice);
+  }
+  return payload;
+}
+
 export function matchNfeItemsToCatalog(
   parsedItems: ReadonlyArray<ParsedNfeItem>,
-  products: ReadonlyArray<Product>
+  products: ReadonlyArray<Product>,
+  options?: {
+    supplierCnpjDigits?: string;
+    supplierLinks?: ReadonlyArray<SupplierProductLink>;
+  }
 ): NfeItemCatalogSuggestion[] {
+  const productsById = new Map(products.map((p) => [p.id, p]));
+  const supplierCnpj = onlyDigits(options?.supplierCnpjDigits || '');
+  const linksByCode = new Map<string, SupplierProductLink>();
+  if (options?.supplierLinks?.length && supplierCnpj) {
+    for (const link of options.supplierLinks) {
+      if (onlyDigits(link.supplierCnpjDigits) === supplierCnpj) {
+        linksByCode.set(normalizeCodeToken(link.supplierCodeNorm || link.supplierCode), link);
+      }
+    }
+  }
+
   return parsedItems.map((item) => {
     const codeNorm = normalizeCodeToken(item.supplierCode);
     const eanNorm = normalizeCodeToken(item.ean);
+
+    // 0. Memória salva do fornecedor (CNPJ + código do fornecedor -> peça + fator)
+    if (codeNorm.length >= 2 && linksByCode.size > 0) {
+      const mem = linksByCode.get(codeNorm);
+      const memProduct = mem ? productsById.get(mem.productId) : undefined;
+      if (mem && memProduct) {
+        const factorLabel =
+          mem.conversionFactor !== 1
+            ? ` · fator ${String(mem.conversionFactor).replace('.', ',')}×`
+            : '';
+        return {
+          itemNumber: item.itemNumber,
+          suggestedAction: 'link_existing',
+          matchedProductId: memProduct.id,
+          matchedProductSku: memProduct.sku,
+          suggestedConversionFactor: mem.conversionFactor,
+          memorizedLink: true,
+          matchReason: `Memória do fornecedor${factorLabel}`,
+          candidateProductIds: [memProduct.id],
+        };
+      }
+    }
 
     // 1. Correspondência exata por código OEM / SKU / EAN
     if (codeNorm.length >= 3 || eanNorm.length >= 8) {
@@ -813,23 +1136,79 @@ export function matchNfeItemsToCatalog(
 
 export function buildInitialReviewLines(
   invoice: ParsedNfeInvoice,
-  products: ReadonlyArray<Product>
+  products: ReadonlyArray<Product>,
+  options?: {
+    supplierLinks?: ReadonlyArray<SupplierProductLink>;
+    defaultMarkupPercent?: number;
+  }
 ): PurchaseImportReviewLine[] {
-  const suggestions = matchNfeItemsToCatalog(invoice.items, products);
+  const suggestions = matchNfeItemsToCatalog(invoice.items, products, {
+    supplierCnpjDigits: invoice.supplier.cnpjDigits,
+    supplierLinks: options?.supplierLinks,
+  });
   const suggestionMap = new Map(suggestions.map((s) => [s.itemNumber, s]));
+  const productsById = new Map(products.map((p) => [p.id, p]));
+  const defaultMarkup =
+    typeof options?.defaultMarkupPercent === 'number' &&
+    Number.isFinite(options.defaultMarkupPercent) &&
+    options.defaultMarkupPercent > 0
+      ? options.defaultMarkupPercent
+      : 0;
 
   return invoice.items.map((item) => {
     const suggestion = suggestionMap.get(item.itemNumber);
     const defaultCategory = VEHICLE_CATEGORIES[0];
     const defaultSystem = inferAutomotiveSystemFromName(item.name);
+    const factor = suggestion?.suggestedConversionFactor ?? 1;
+    const effUnitCost = computeEffectiveUnitCost(
+      item.landedTotal,
+      item.quantity,
+      factor
+    );
+    const action = suggestion?.suggestedAction || 'create_new';
+    const linkedProduct = suggestion?.matchedProductId
+      ? productsById.get(suggestion.matchedProductId)
+      : undefined;
+    const existingSalePrice =
+      linkedProduct &&
+      typeof linkedProduct.referencePrice === 'number' &&
+      linkedProduct.referencePrice > 0
+        ? linkedProduct.referencePrice
+        : 0;
+
+    let suggestedSalePrice = 0;
+    let updateSalePrice = false;
+    if (action === 'create_new') {
+      suggestedSalePrice =
+        defaultMarkup > 0
+          ? computeSuggestedSalePriceFromCost(effUnitCost, defaultMarkup)
+          : 0;
+      updateSalePrice = suggestedSalePrice > 0;
+    } else if (action === 'link_existing') {
+      if (existingSalePrice > 0) {
+        suggestedSalePrice = existingSalePrice;
+        updateSalePrice = false;
+      } else if (defaultMarkup > 0) {
+        suggestedSalePrice = computeSuggestedSalePriceFromCost(
+          effUnitCost,
+          defaultMarkup
+        );
+        updateSalePrice = suggestedSalePrice > 0;
+      }
+    }
+
     return {
       item,
-      action: suggestion?.suggestedAction || 'create_new',
+      action,
       matchedProductId: suggestion?.matchedProductId || '',
       matchReason: suggestion?.matchReason,
+      memorizedLink: suggestion?.memorizedLink,
       candidateProductIds: suggestion?.candidateProductIds || [],
-      conversionFactor: 1,
+      conversionFactor: factor,
       updateCostAndNcm: true,
+      suggestedSalePrice,
+      updateSalePrice,
+      salePriceManuallyEdited: false,
       newProductName: item.name.slice(0, 200),
       newProductOem: (item.supplierCode || item.ean || 'S/REF').slice(0, 100),
       newProductBrand: '',
@@ -839,6 +1218,106 @@ export function buildInitialReviewLines(
       newProductVehicleYear: 'Todos',
     };
   });
+}
+
+export interface PurchaseInvoiceStockReversalItem {
+  productId: string;
+  productSku: string;
+  productName: string;
+  previousStock: number;
+  requestedReversal: number;
+  appliedReversal: number;
+  nextStock: number;
+  clampedToZero: boolean;
+  updatedProduct: Product;
+}
+
+export interface PurchaseInvoiceStockReversalPlan {
+  items: PurchaseInvoiceStockReversalItem[];
+  totalRequestedUnits: number;
+  totalAppliedUnits: number;
+  missingProductIds: string[];
+  clampedCount: number;
+}
+
+/**
+ * Planeja estorno seguro do estoque adicionado por uma NF-e de compra ao excluí-la.
+ * Nunca deixa estoque negativo (trava em 0 caso já tenha ocorrido venda parcial).
+ */
+export function planPurchaseInvoiceStockReversal(
+  invoice: PurchaseInvoiceRecord,
+  products: ReadonlyArray<Product>
+): PurchaseInvoiceStockReversalPlan {
+  const productsById = new Map(products.map((p) => [p.id, p]));
+  const qtyByProductId = new Map<string, number>();
+
+  for (const line of invoice.items || []) {
+    if (line.action === 'ignore' || !line.productId) continue;
+    const added = roundQuantity(Math.max(0, Number(line.stockAdded) || 0), 4);
+    if (added <= 0) continue;
+    qtyByProductId.set(
+      line.productId,
+      roundQuantity((qtyByProductId.get(line.productId) || 0) + added, 4)
+    );
+  }
+
+  const items: PurchaseInvoiceStockReversalItem[] = [];
+  const missingProductIds: string[] = [];
+  let totalRequestedUnits = 0;
+  let totalAppliedUnits = 0;
+  let clampedCount = 0;
+
+  for (const [productId, requestedReversal] of qtyByProductId.entries()) {
+    totalRequestedUnits = roundQuantity(
+      totalRequestedUnits + requestedReversal,
+      4
+    );
+    const prod = productsById.get(productId);
+    if (!prod) {
+      missingProductIds.push(productId);
+      continue;
+    }
+    const previousStock = roundQuantity(Math.max(0, Number(prod.stock) || 0), 4);
+    const nextStock = roundQuantity(
+      Math.max(0, previousStock - requestedReversal),
+      4
+    );
+    const appliedReversal = roundQuantity(
+      Math.max(0, previousStock - nextStock),
+      4
+    );
+    const clampedToZero = previousStock < requestedReversal;
+    if (clampedToZero) clampedCount += 1;
+    totalAppliedUnits = roundQuantity(totalAppliedUnits + appliedReversal, 4);
+
+    const updatedProduct: Product = {
+      ...prod,
+      stock: nextStock,
+      stockStatus: prod.madeToOrder
+        ? 'Sob Encomenda'
+        : getStockStatusFromQuantity(nextStock),
+    };
+
+    items.push({
+      productId: prod.id,
+      productSku: prod.sku,
+      productName: prod.name,
+      previousStock,
+      requestedReversal,
+      appliedReversal,
+      nextStock,
+      clampedToZero,
+      updatedProduct,
+    });
+  }
+
+  return {
+    items,
+    totalRequestedUnits,
+    totalAppliedUnits,
+    missingProductIds,
+    clampedCount,
+  };
 }
 
 function inferAutomotiveSystemFromName(name: string): string {
@@ -962,7 +1441,7 @@ export function normalizeFirestorePurchaseInvoice(
         unit: String(obj.unit || 'UN').trim().slice(0, 12),
         xmlQuantity: Math.max(0, Number(obj.xmlQuantity) || 0),
         conversionFactor: Math.max(0.0001, Number(obj.conversionFactor) || 1),
-        stockAdded: Math.max(0, Math.floor(Number(obj.stockAdded) || 0)),
+        stockAdded: roundQuantity(Math.max(0, Number(obj.stockAdded) || 0), 4),
         unitPrice: roundMoney(Number(obj.unitPrice) || 0),
         effectiveUnitCost: roundMoney(Number(obj.effectiveUnitCost) || 0),
         action,
@@ -981,6 +1460,27 @@ export function normalizeFirestorePurchaseInvoice(
   const entryCfopClean = onlyDigits(
     typeof raw.entryCfop === 'string' ? raw.entryCfop : ''
   ).slice(0, 4);
+
+  const rawInstallments = Array.isArray(raw.installments) ? raw.installments : [];
+  const installments: ParsedNfeInstallment[] = rawInstallments
+    .slice(0, MAX_PURCHASE_INVOICE_INSTALLMENTS)
+    .map((entry, idx) => {
+      const obj = (entry && typeof entry === 'object'
+        ? entry
+        : {}) as Record<string, unknown>;
+      const dueDate = String(obj.dueDate || '').trim().slice(0, 10);
+      const amount = roundMoney(Number(obj.amount) || 0);
+      const number = String(obj.number || String(idx + 1).padStart(3, '0'))
+        .trim()
+        .slice(0, 32);
+      return { number, dueDate, amount };
+    })
+    .filter((d) => isIsoYyyyMmDd(d.dueDate) && d.amount > 0);
+
+  const paymentMethodHint =
+    typeof raw.paymentMethodHint === 'string' && raw.paymentMethodHint.trim()
+      ? raw.paymentMethodHint.trim().slice(0, 80)
+      : undefined;
 
   return {
     id: String(raw.id || docId).trim().slice(0, 128),
@@ -1019,11 +1519,13 @@ export function normalizeFirestorePurchaseInvoice(
     taxesAndOtherTotal: roundMoney(Number(raw.taxesAndOtherTotal) || 0),
     discountTotal: roundMoney(Number(raw.discountTotal) || 0),
     totalAmount: roundMoney(Number(raw.totalAmount) || 0),
+    ...(installments.length > 0 ? { installments } : {}),
+    ...(paymentMethodHint ? { paymentMethodHint } : {}),
     itemsCount: Math.max(1, Math.floor(Number(raw.itemsCount) || items.length || 1)),
     linkedItemsCount: Math.max(0, Math.floor(Number(raw.linkedItemsCount) || 0)),
     createdItemsCount: Math.max(0, Math.floor(Number(raw.createdItemsCount) || 0)),
     ignoredItemsCount: Math.max(0, Math.floor(Number(raw.ignoredItemsCount) || 0)),
-    totalStockAdded: Math.max(0, Math.floor(Number(raw.totalStockAdded) || 0)),
+    totalStockAdded: roundQuantity(Math.max(0, Number(raw.totalStockAdded) || 0), 4),
     items,
     ...(rawXml ? { rawXml } : {}),
     importedByUid: String(raw.importedByUid || '').trim().slice(0, 128),
@@ -1067,7 +1569,7 @@ export function toFirestorePurchaseInvoicePayload(
         unit: String(it.unit || 'UN').trim().slice(0, 12),
         xmlQuantity: Math.max(0, Number(it.xmlQuantity) || 0),
         conversionFactor: Math.max(0.0001, Number(it.conversionFactor) || 1),
-        stockAdded: Math.max(0, Math.floor(Number(it.stockAdded) || 0)),
+        stockAdded: roundQuantity(Math.max(0, Number(it.stockAdded) || 0), 4),
         unitPrice: roundMoney(Number(it.unitPrice) || 0),
         effectiveUnitCost: roundMoney(Number(it.effectiveUnitCost) || 0),
         action: isValidPurchaseImportAction(it.action) ? it.action : 'ignore',
@@ -1105,7 +1607,7 @@ export function toFirestorePurchaseInvoicePayload(
       0,
       Math.floor(Number(record.ignoredItemsCount) || 0)
     ),
-    totalStockAdded: Math.max(0, Math.floor(Number(record.totalStockAdded) || 0)),
+    totalStockAdded: roundQuantity(Math.max(0, Number(record.totalStockAdded) || 0), 4),
     items: sanitizedItems,
     importedByUid: String(record.importedByUid || '').trim().slice(0, 128),
     importedAt: String(record.importedAt || new Date().toISOString())
@@ -1144,6 +1646,24 @@ export function toFirestorePurchaseInvoicePayload(
     record.rawXml.length <= MAX_STORED_RAW_XML_LENGTH
   ) {
     payload.rawXml = record.rawXml;
+  }
+  if (Array.isArray(record.installments) && record.installments.length > 0) {
+    const sanitizedInstallments = record.installments
+      .slice(0, MAX_PURCHASE_INVOICE_INSTALLMENTS)
+      .filter((d) => isIsoYyyyMmDd(d.dueDate) && roundMoney(d.amount) > 0)
+      .map((d, idx) => ({
+        number: String(d.number || String(idx + 1).padStart(3, '0'))
+          .trim()
+          .slice(0, 32),
+        dueDate: d.dueDate.trim().slice(0, 10),
+        amount: roundMoney(d.amount),
+      }));
+    if (sanitizedInstallments.length > 0) {
+      payload.installments = sanitizedInstallments;
+    }
+  }
+  if (record.paymentMethodHint?.trim()) {
+    payload.paymentMethodHint = record.paymentMethodHint.trim().slice(0, 80);
   }
 
   return payload;

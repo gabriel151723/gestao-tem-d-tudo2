@@ -23,6 +23,11 @@ import {
   type ServiceItem,
 } from '../erp/serviceCatalog';
 import { formatCurrencyBRL } from '../erp/erpLogic';
+import {
+  formatDecimalForEdit,
+  parseBrazilianDecimalInput,
+  sanitizeDecimalInputDraft,
+} from '../erp/numericInputUtils';
 import { smartSearchServices } from '../erp/smartSearch';
 import { HighlightText } from './UnifiedCatalogSmartSearch';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
@@ -142,7 +147,9 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
     setCode(svc.code);
     setName(svc.name);
     setCategory(svc.category || SERVICE_CATEGORIES[0]);
-    setDefaultPrice(String(svc.defaultPrice));
+    setDefaultPrice(
+      formatDecimalForEdit(svc.defaultPrice, { fixedDecimals: 2 })
+    );
     setEstimatedDuration(svc.estimatedDuration || '');
     setDescription(svc.description || '');
     setActive(svc.active);
@@ -153,12 +160,13 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedPrice = Number(String(defaultPrice).replace(',', '.'));
+    const parsedPrice = parseBrazilianDecimalInput(defaultPrice);
     const draft = {
       code: code.trim().toUpperCase(),
       name: name.trim(),
       category: category.trim(),
-      defaultPrice: Number.isFinite(parsedPrice) ? parsedPrice : -1,
+      defaultPrice:
+        parsedPrice !== null && Number.isFinite(parsedPrice) ? parsedPrice : -1,
       estimatedDuration: estimatedDuration.trim() || undefined,
       description: description.trim() || undefined,
       active,
@@ -660,11 +668,14 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
                       Valor Padrão (R$) *
                     </label>
                     <input
-                      type="number"
-                      min="0"
-                      step="0.01"
+                      type="text"
+                      inputMode="decimal"
                       value={defaultPrice}
-                      onChange={(e) => setDefaultPrice(e.target.value)}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) =>
+                        setDefaultPrice(sanitizeDecimalInputDraft(e.target.value))
+                      }
+                      placeholder="150,00"
                       className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-orange-500"
                     />
                     {formErrors.defaultPrice && (

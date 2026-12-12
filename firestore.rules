@@ -344,7 +344,7 @@ service cloud.firestore {
         && (!('operationNatureType' in data) || (data.operationNatureType is string && data.operationNatureType in ['peca', 'servico', 'ambos']))
         && (!('paymentForecastDate' in data) || (data.paymentForecastDate is string && data.paymentForecastDate.size() <= 40))
         && (!('linkedOrderId' in data) || (data.linkedOrderId is string && data.linkedOrderId.size() <= 128))
-        && data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map)
+        && data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map)
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
         && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
@@ -464,6 +464,8 @@ service cloud.firestore {
           'taxesAndOtherTotal',
           'discountTotal',
           'totalAmount',
+          'installments',
+          'paymentMethodHint',
           'itemsCount',
           'linkedItemsCount',
           'createdItemsCount',
@@ -493,16 +495,58 @@ service cloud.firestore {
         && data.taxesAndOtherTotal is number && data.taxesAndOtherTotal >= 0 && data.taxesAndOtherTotal <= 100000000
         && data.discountTotal is number && data.discountTotal >= 0 && data.discountTotal <= 100000000
         && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000
+        && (!('installments' in data) || (data.installments is list && data.installments.size() <= 60 && (data.installments.size() == 0 || data.installments[0] is map)))
+        && (!('paymentMethodHint' in data) || (data.paymentMethodHint is string && data.paymentMethodHint.size() <= 80))
         && data.itemsCount is int && data.itemsCount >= 1 && data.itemsCount <= 200
         && data.linkedItemsCount is int && data.linkedItemsCount >= 0 && data.linkedItemsCount <= 200
         && data.createdItemsCount is int && data.createdItemsCount >= 0 && data.createdItemsCount <= 200
         && data.ignoredItemsCount is int && data.ignoredItemsCount >= 0 && data.ignoredItemsCount <= 200
-        && data.totalStockAdded is int && data.totalStockAdded >= 0 && data.totalStockAdded <= 10000000
+        && data.totalStockAdded is number && data.totalStockAdded >= 0 && data.totalStockAdded <= 10000000
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 200 && data.items[0] is map
         && (!('rawXml' in data) || (data.rawXml is string && data.rawXml.size() >= 1 && data.rawXml.size() <= 250000))
         && data.importedByUid is string && data.importedByUid == request.auth.uid
         && (!('importedByEmail' in data) || (data.importedByEmail is string && data.importedByEmail.size() >= 3 && data.importedByEmail.size() <= 200))
         && data.importedAt is string && data.importedAt.size() >= 1 && data.importedAt.size() <= 80;
+    }
+
+    function isValidSupplierProductLink(data) {
+      return data.keys().hasAll([
+          'id',
+          'supplierCnpjDigits',
+          'supplierName',
+          'supplierCode',
+          'supplierCodeNorm',
+          'productId',
+          'productSku',
+          'conversionFactor',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'supplierCnpjDigits',
+          'supplierName',
+          'supplierCode',
+          'supplierCodeNorm',
+          'supplierUnit',
+          'productId',
+          'productSku',
+          'conversionFactor',
+          'lastUnitCost',
+          'lastSalePrice',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.supplierCnpjDigits is string && data.supplierCnpjDigits.size() >= 1 && data.supplierCnpjDigits.size() <= 24
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 160
+        && data.supplierCode is string && data.supplierCode.size() >= 1 && data.supplierCode.size() <= 64
+        && data.supplierCodeNorm is string && data.supplierCodeNorm.size() >= 1 && data.supplierCodeNorm.size() <= 64
+        && (!('supplierUnit' in data) || (data.supplierUnit is string && data.supplierUnit.size() <= 12))
+        && isValidId(data.productId)
+        && data.productSku is string && data.productSku.size() >= 1 && data.productSku.size() <= 64
+        && data.conversionFactor is number && data.conversionFactor > 0 && data.conversionFactor <= 100000
+        && (!('lastUnitCost' in data) || (data.lastUnitCost is number && data.lastUnitCost >= 0 && data.lastUnitCost <= 10000000))
+        && (!('lastSalePrice' in data) || (data.lastSalePrice is number && data.lastSalePrice >= 0 && data.lastSalePrice <= 10000000))
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80;
     }
 
     function isValidFinancialEntry(data) {
@@ -673,7 +717,7 @@ service cloud.firestore {
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
         && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
         && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 80
-        && data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map);
+        && data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map);
     }
 
     function isValidErpBackup(data) {
@@ -768,8 +812,8 @@ service cloud.firestore {
         && (!('finalTotal' in data) || (data.finalTotal is number && data.finalTotal >= 0 && data.finalTotal <= 100000000))
         && (!('stockDeducted' in data) || data.stockDeducted is bool)
         && (!('isSimulation' in data) || data.isSimulation is bool)
-        && (!('items' in data) || (data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
-        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 100 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
+        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
         && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
         && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20 && (data.recognizedDuplicateIds.size() == 0 || data.recognizedDuplicateIds[0] is string)));
     }
@@ -940,12 +984,12 @@ service cloud.firestore {
         && (!('isSimulation' in data) || data.isSimulation is bool)
         && (!('customer' in data) || (data.customer is map && data.customer.keys().size() <= 20))
         && (!('proposal' in data) || (data.proposal is map && data.proposal.keys().size() <= 45))
-        && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.keys().size() <= 100))
+        && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.keys().size() <= 300))
         && (!('syncMeta' in data) || (data.syncMeta is map && data.syncMeta.keys().size() <= 20))
         && (!('migrationMeta' in data) || (data.migrationMeta is map && data.migrationMeta.keys().size() <= 20))
-        && (!('items' in data) || (data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
-        && (!('itens_proposta' in data) || (data.itens_proposta is list && data.itens_proposta.size() <= 100 && (data.itens_proposta.size() == 0 || data.itens_proposta[0] is map)))
-        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 100 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
+        && (!('itens_proposta' in data) || (data.itens_proposta is list && data.itens_proposta.size() <= 300 && (data.itens_proposta.size() == 0 || data.itens_proposta[0] is map)))
+        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
         && (!('changeHistory' in data) || (data.changeHistory is list && data.changeHistory.size() <= 50 && (data.changeHistory.size() == 0 || data.changeHistory[0] is map)))
         && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
         && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20 && (data.recognizedDuplicateIds.size() == 0 || data.recognizedDuplicateIds[0] is string)));
@@ -1301,6 +1345,20 @@ service cloud.firestore {
         && incoming().id == invoiceId;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(invoiceId);
+    }
+
+    match /supplier_product_links/{linkId} {
+      allow get: if isAdmin() && isValidId(linkId);
+      allow list: if isAdmin() && existing().conversionFactor > 0;
+      allow create: if isAdmin()
+        && isValidId(linkId)
+        && isValidSupplierProductLink(incoming())
+        && incoming().id == linkId;
+      allow update: if isAdmin()
+        && isValidId(linkId)
+        && isValidSupplierProductLink(incoming())
+        && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(linkId);
     }
 
     match /financial_entries/{entryId} {

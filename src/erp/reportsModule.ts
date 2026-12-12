@@ -3,7 +3,12 @@ import {
   type Order,
   type Product,
 } from './erpLogic';
-import { fromCents, toCents } from './pricingAndWhatsApp';
+import {
+  formatQuantityBr,
+  fromCents,
+  roundQuantity,
+  toCents,
+} from './pricingAndWhatsApp';
 import {
   calculateBidFinancials,
   type PublicBidItem,
@@ -11,8 +16,10 @@ import {
 import type { PurchaseInvoiceRecord } from './nfeXmlImporter';
 import {
   formatMonthShortPtBr,
+  getOrderEffectiveFinalTotal,
   type FinancialEntry,
 } from './financialModule';
+import { parseFlexibleQuantity } from './numericInputUtils';
 
 export type ReportPeriodPreset =
   | 'this_month'
@@ -173,15 +180,16 @@ export function computeManagementDre(params: {
   let partLinesWithCost = 0;
 
   for (const order of periodOrders) {
-    const orderTotalCents = toCents(order.finalTotal || 0);
+    const orderTotalCents = toCents(getOrderEffectiveFinalTotal(order));
     grossRevenueCents += orderTotalCents;
 
     if (order.items && order.items.length > 0) {
       let linePartsSum = 0;
       let lineServicesSum = 0;
       for (const item of order.items) {
-        const qty = Math.max(1, Number(item.quantity) || 1);
-        const lineRevCents = toCents((item.unitPrice || 0) * qty);
+        const qty = parseFlexibleQuantity(item.quantity, 1);
+        const unitPriceCents = toCents(Math.max(0, Number(item.unitPrice) || 0));
+        const lineRevCents = Math.round(unitPriceCents * qty);
         if (item.itemType === 'service') {
           lineServicesSum += lineRevCents;
         } else {
@@ -203,7 +211,7 @@ export function computeManagementDre(params: {
           }
           if (unitCost > 0) {
             partLinesWithCost += 1;
-            cogsCents += toCents(unitCost * qty);
+            cogsCents += Math.round(toCents(unitCost) * qty);
           }
         }
       }
@@ -302,11 +310,11 @@ export function computeMonthlyProfitSeries(
     const monthKey = getOrderIsoDate(order).slice(0, 7);
     const bucket = buckets.get(monthKey);
     if (!bucket) continue;
-    bucket.revCents += toCents(order.finalTotal || 0);
+    bucket.revCents += toCents(getOrderEffectiveFinalTotal(order));
 
     for (const item of order.items || []) {
       if (item.itemType === 'service') continue;
-      const qty = Math.max(1, Number(item.quantity) || 1);
+      const qty = parseFlexibleQuantity(item.quantity, 1);
       let unitCost =
         typeof item.unitCost === 'number' && item.unitCost > 0
           ? item.unitCost
@@ -322,7 +330,7 @@ export function computeMonthlyProfitSeries(
         }
       }
       if (unitCost > 0) {
-        bucket.costCents += toCents(unitCost * qty);
+        bucket.costCents += Math.round(toCents(unitCost) * qty);
       }
     }
   }
@@ -358,8 +366,10 @@ export function computeAbcProducts(params: {
     if (!isDateWithinRange(getOrderIsoDate(order), params.dateRange)) continue;
     for (const item of order.items || []) {
       const key = (item.sku || item.name).trim().toUpperCase();
-      const qty = Math.max(1, Number(item.quantity) || 1);
-      const revCents = toCents((item.unitPrice || 0) * qty);
+      const qty = parseFlexibleQuantity(item.quantity, 1);
+      const revCents = Math.round(
+        toCents(Math.max(0, Number(item.unitPrice) || 0)) * qty
+      );
       let unitCost =
         typeof item.unitCost === 'number' && item.unitCost > 0
           ? item.unitCost
@@ -374,18 +384,18 @@ export function computeAbcProducts(params: {
           unitCost = matched.costPrice;
         }
       }
-      const costCents = toCents(unitCost * qty);
+      const costCents = Math.round(toCents(unitCost) * qty);
 
       const existing = map.get(key);
       if (existing) {
-        existing.qty += qty;
+        existing.qty = roundQuantity(existing.qty + qty, 4);
         existing.revCents += revCents;
         existing.costCents += costCents;
       } else {
         map.set(key, {
           sku: item.sku || 'AVULSO',
           name: item.name,
-          qty,
+          qty: roundQuantity(qty, 4),
           revCents,
           costCents,
         });
@@ -456,7 +466,7 @@ export function computeCustomerRanking(params: {
     )
       .trim()
       .toLowerCase();
-    const revCents = toCents(order.finalTotal || 0);
+    const revCents = toCents(getOrderEffectiveFinalTotal(order));
     const existing = map.get(key);
     if (existing) {
       existing.ordersCount += 1;
@@ -557,7 +567,7 @@ export function generateManagementReportCsv(params: {
       row.abcClass,
       row.sku,
       row.name,
-      row.quantitySold,
+      formatQuantityBr(row.quantitySold, 3),
       formatCurrencyBRL(row.revenue),
       formatCurrencyBRL(row.estimatedCost),
       formatCurrencyBRL(row.grossProfit),

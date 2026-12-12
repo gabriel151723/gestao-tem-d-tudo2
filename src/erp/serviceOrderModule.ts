@@ -1,4 +1,9 @@
-import { fromCents, toCents } from './pricingAndWhatsApp';
+import {
+  MIN_LINE_QUANTITY,
+  fromCents,
+  roundQuantity,
+  toCents,
+} from './pricingAndWhatsApp';
 import { normalizeRegistrationDocId } from './auxiliaryRegistrations';
 
 export const SERVICE_ORDERS_STORAGE_KEY = 'tem_de_tudo_service_orders_v1';
@@ -112,14 +117,18 @@ export function calculateServiceOrderFinancials(
   let costCents = 0;
 
   for (const item of items) {
-    const qty = Math.max(1, Number(item.quantity) || 1);
-    const lineCents = toCents((item.unitPrice || 0) * qty);
+    const rawQty = Number(item.quantity);
+    const qty =
+      Number.isFinite(rawQty) && rawQty > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+        : 1;
+    const lineCents = Math.round(toCents(item.unitPrice || 0) * qty);
     if (item.itemType === 'service') {
       servicesCents += lineCents;
     } else {
       partsCents += lineCents;
       if (typeof item.unitCost === 'number' && item.unitCost > 0) {
-        costCents += toCents(item.unitCost * qty);
+        costCents += Math.round(toCents(item.unitCost) * qty);
       }
     }
   }
@@ -186,7 +195,12 @@ function sanitizeLine(raw: ServiceOrderLine, idx: number): ServiceOrderLine {
       ? { serviceId: raw.serviceId.trim().slice(0, 128) }
       : {}),
     ...(raw.brand?.trim() ? { brand: raw.brand.trim().slice(0, 80) } : {}),
-    quantity: Math.min(10000, Math.max(1, Math.floor(Number(raw.quantity) || 1))),
+    quantity: Math.min(
+      10000,
+      Number.isFinite(Number(raw.quantity)) && Number(raw.quantity) > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(raw.quantity), 4))
+        : 1
+    ),
     unitPrice: fromCents(Math.max(0, toCents(raw.unitPrice || 0))),
     ...(typeof raw.unitCost === 'number' && raw.unitCost > 0
       ? { unitCost: fromCents(toCents(raw.unitCost)) }

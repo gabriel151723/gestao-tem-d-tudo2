@@ -8,8 +8,6 @@ import {
   Archive,
   PackageSearch,
   PlusSquare,
-  History,
-  GitCompareArrows,
   Settings,
   Database,
   MessageSquare,
@@ -125,6 +123,11 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
     activeTab === 'catalog' ||
     activeTab === 'services' ||
     activeTab === 'form';
+
+  const isSettingsSection =
+    activeTab === 'settings' ||
+    activeTab === 'events' ||
+    activeTab === 'contract';
 
   const mobileDrawerRef = useAccessibleDialog<HTMLDivElement>({
     isOpen: isMobileMenuOpen,
@@ -409,69 +412,13 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
 
       <button
         type="button"
-        onClick={() => onNavigateTab('events')}
-        aria-current={activeTab === 'events' ? 'page' : undefined}
-        data-testid={isMobileDrawer ? 'mobile-nav-events' : 'nav-event-log'}
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
-          activeTab === 'events'
-            ? 'bg-orange-500 text-slate-950 font-bold'
-            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
-        }`}
-      >
-        <span className="flex items-center gap-3 min-w-0">
-          <History className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="truncate">Log de Eventos</span>
-        </span>
-        <span
-          className={`text-xs font-mono tabular-nums shrink-0 ${
-            activeTab === 'events'
-              ? 'text-slate-950 font-bold'
-              : 'text-slate-400'
-          }`}
-        >
-          {eventsCount}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => onNavigateTab('contract')}
-        aria-current={activeTab === 'contract' ? 'page' : undefined}
-        data-testid={
-          isMobileDrawer ? 'mobile-nav-contract' : 'nav-contract-migration'
-        }
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
-          activeTab === 'contract'
-            ? 'bg-orange-500 text-slate-950 font-bold'
-            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
-        }`}
-      >
-        <span className="flex items-center gap-3 min-w-0">
-          <GitCompareArrows className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="truncate">Contrato &amp; Migração</span>
-        </span>
-        {migrationPendingCount > 0 && (
-          <span
-            className={`text-xs font-mono tabular-nums shrink-0 ${
-              activeTab === 'contract'
-                ? 'text-slate-950 font-bold'
-                : 'text-amber-400 font-bold'
-            }`}
-          >
-            {migrationPendingCount}
-          </span>
-        )}
-      </button>
-
-      <button
-        type="button"
         onClick={() => onNavigateTab('settings')}
-        aria-current={activeTab === 'settings' ? 'page' : undefined}
+        aria-current={isSettingsSection ? 'page' : undefined}
         data-testid={
           isMobileDrawer ? 'mobile-nav-settings' : 'nav-settings-backups'
         }
-        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
-          activeTab === 'settings'
+        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 w-full text-left cursor-pointer ${
+          isSettingsSection
             ? 'bg-orange-500 text-slate-950 font-bold'
             : 'text-slate-300 hover:bg-slate-800/70 hover:text-white font-medium'
         }`}
@@ -480,15 +427,28 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span className="truncate">Configurações &amp; Backups</span>
         </span>
-        <span
-          className={`text-xs font-mono tabular-nums shrink-0 ${
-            activeTab === 'settings'
-              ? 'text-slate-950 font-bold'
-              : 'text-sky-400 font-bold'
-          }`}
-          title={`${cloudBackupsCount} snapshot(s) ativos na nuvem`}
-        >
-          {cloudBackupsCount}
+        <span className="inline-flex items-center gap-1.5 shrink-0">
+          {migrationPendingCount > 0 && (
+            <span
+              title={`${migrationPendingCount} registro(s) pendente(s) em Contrato & Migração (dentro de Configurações)`}
+              className={`inline-flex items-center gap-0.5 text-[11px] font-mono font-bold tabular-nums ${
+                isSettingsSection ? 'text-rose-950' : 'text-amber-400'
+              }`}
+            >
+              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>{migrationPendingCount}</span>
+            </span>
+          )}
+          <span
+            className={`text-xs font-mono tabular-nums ${
+              isSettingsSection
+                ? 'text-slate-950 font-bold'
+                : 'text-sky-400 font-bold'
+            }`}
+            title={`${cloudBackupsCount} snapshot(s) ativos na nuvem · ${eventsCount} evento(s) no log`}
+          >
+            {cloudBackupsCount}
+          </span>
         </span>
       </button>
     </nav>
@@ -750,7 +710,7 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
               onClick={() => onNavigateTab('settings')}
               aria-label="Abrir configurações e backups"
               className={`min-h-[40px] px-2.5 py-2 rounded-lg border text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'settings'
+                isSettingsSection
                   ? 'bg-orange-500/20 border-orange-500/50 text-orange-300'
                   : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-200'
               }`}

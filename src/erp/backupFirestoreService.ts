@@ -122,6 +122,15 @@ export function createFirestoreBackupRestoreAdapter(
     ): Promise<void> {
       await setDoc(doc(db, 'products', docId), stripUndefinedDeep(payload));
     },
+    async writeProductInternalCost(
+      docId: string,
+      payload: Record<string, unknown>
+    ): Promise<void> {
+      await setDoc(
+        doc(db, 'product_internal_costs', docId),
+        stripUndefinedDeep(payload)
+      );
+    },
     async writeQuoteAndMirror(
       canonicalId: string,
       solicitacaoPayload: Record<string, unknown>,
@@ -138,6 +147,9 @@ export function createFirestoreBackupRestoreAdapter(
     },
     async deleteProduct(docId: string): Promise<void> {
       await deleteDoc(doc(db, 'products', docId));
+    },
+    async deleteProductInternalCost(docId: string): Promise<void> {
+      await deleteDoc(doc(db, 'product_internal_costs', docId));
     },
   };
 }

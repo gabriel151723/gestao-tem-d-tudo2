@@ -10,6 +10,7 @@ import {
   type NfeStatus,
 } from './serviceCatalog';
 import { calculateProposalFinancials, toCents, fromCents } from './pricingAndWhatsApp';
+import { formatPdfQuantity, parseFlexibleQuantity } from './numericInputUtils';
 
 export interface QuotePdfLineInput {
   sku?: string;
@@ -283,9 +284,9 @@ export function buildQuotePdfDocumentModel(
 
   const rows: QuotePdfRowModel[] = orderedItems.map((item) => {
     const isService = item.itemType === 'service';
-    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    const qty = parseFlexibleQuantity(item.quantity, 1);
     const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
-    const lineTotal = fromCents(toCents(unitPrice) * qty);
+    const lineTotal = fromCents(Math.round(toCents(unitPrice) * qty));
     const cleanTitle = toPdfUpper(
       String(item.name || (isService ? 'SERVIÇO' : 'PEÇA')).replace(
         /^\d+[\.\)\-]\s*/,
@@ -317,7 +318,7 @@ export function buildQuotePdfDocumentModel(
       itemDescription: cleanDetail,
       code: displayCode,
       brand: displayBrand,
-      quantityFormatted: String(qty).padStart(2, '0'),
+      quantityFormatted: formatPdfQuantity(qty),
       quantity: qty,
       unitPrice,
       unitPriceFormatted: formatMoney(unitPrice),

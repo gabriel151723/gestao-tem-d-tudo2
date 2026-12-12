@@ -38,8 +38,17 @@ import {
   KeyRound,
   Eye,
   EyeOff,
+  Copy,
+  Landmark,
 } from 'lucide-react';
 import { getNextAdhocItemCode } from '../erp/canonicalContract';
+import {
+  formatDecimalForEdit,
+  parseBrazilianDecimalInput,
+  parseFlexibleQuantity,
+  sanitizeDecimalInputDraft,
+} from '../erp/numericInputUtils';
+import { DecimalNumericInput } from './DecimalNumericInput';
 import {
   Product,
   Order,
@@ -62,6 +71,9 @@ import {
   calculateQuoteTotals,
   calculateQuickMarkupPrice,
   formatCurrencyBRL,
+  formatQuantityBr,
+  MIN_LINE_QUANTITY,
+  roundQuantity,
   buildDirectOrderWhatsAppCtaLink,
   parseSolicitacaoItems,
   getOrderDateKey,
@@ -92,6 +104,18 @@ import {
   CnpjLookupField,
   CustomerFleetQuickPicker,
 } from './BrazilLookupInputs';
+import {
+  BID_STATUS_LABELS,
+  type PublicBidItem,
+} from '../erp/biddingModule';
+import {
+  SERVICE_ORDER_STATUS_LABELS,
+  type ServiceOrderRecord,
+} from '../erp/serviceOrderModule';
+import {
+  findLinkedBidsForOrder,
+  findLinkedServiceOrdersForOrder,
+} from '../erp/crossModuleStatusSync';
 import type { OrdersViewFilterState } from '../hooks/useErpNavigation';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import {
@@ -134,6 +158,9 @@ interface OrdersViewProps {
     orderId: string,
     deletePassword: string
   ) => Promise<{ ok: boolean; errorMessage?: string } | void> | void;
+  onDuplicateOrder?: (
+    order: Order
+  ) => Promise<{ ok: boolean; createdOrder?: Order; errorMessage?: string } | void> | void;
   onCreateCustomSolicitacao?: (data: {
     nome_cliente: string;
     whatsapp: string;
@@ -191,6 +218,10 @@ interface OrdersViewProps {
   }) => Promise<{ ok: boolean; message: string; customer?: CustomerItem }>;
   catalogProducts?: Product[];
   catalogServices?: ServiceItem[];
+  linkedBids?: PublicBidItem[];
+  linkedServiceOrders?: ServiceOrderRecord[];
+  onOpenBiddingTab?: () => void;
+  onOpenWorkshopTab?: () => void;
 }
 
 export const OrdersView: React.FC<OrdersViewProps> = ({
@@ -208,6 +239,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onOpenQuoteModal,
   onExportOrdersCsv,
   onDeleteOrder,
+  onDuplicateOrder,
   onCreateCustomSolicitacao,
   onCreateManualBatch,
   onSaveBatchVehiclesToFleet,
@@ -220,8 +252,25 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onQuickSaveCustomer,
   catalogProducts = [],
   catalogServices = [],
+  linkedBids = [],
+  linkedServiceOrders = [],
+  onOpenBiddingTab,
+  onOpenWorkshopTab,
 }) => {
   const isHistoryMode = mode === 'history';
+  const [duplicatingOrderId, setDuplicatingOrderId] = useState<string | null>(
+    null
+  );
+
+  const handleDuplicateOrderClick = async (targetOrder: Order) => {
+    if (!onDuplicateOrder || duplicatingOrderId) return;
+    setDuplicatingOrderId(targetOrder.id);
+    try {
+      await onDuplicateOrder(targetOrder);
+    } finally {
+      setDuplicatingOrderId(null);
+    }
+  };
 
   const [localSearchQuery, setLocalSearchQuery] = useState<string>('');
   const [localDateRange, setLocalDateRange] = useState<{
@@ -390,22 +439,31 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   ].filter((v) => v.trim().length > 0).length;
 
   const manualEstimatedTotal = manualSelectedItems.reduce(
-    (acc, it) => acc + Math.max(1, it.quantity || 1) * Math.max(0, it.unitPrice ?? 0),
+    (acc, it) =>
+      acc +
+      Math.round(
+        Math.round(Math.max(0, it.unitPrice ?? 0) * 100) *
+          parseFlexibleQuantity(it.quantity, 1)
+      ) /
+        100,
     0
   );
-  const manualTotalUnits = manualSelectedItems.reduce(
-    (acc, it) => acc + Math.max(1, it.quantity || 1),
-    0
+  const manualTotalUnits = roundQuantity(
+    manualSelectedItems.reduce(
+      (acc, it) => acc + parseFlexibleQuantity(it.quantity, 1),
+      0
+    ),
+    4
   );
 
   const handleAddManualCatalogProduct = (found: Product, quantity: number) => {
-    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    const safeQty = parseFlexibleQuantity(quantity, 1);
     setNewFormError('');
     const existingItem = manualSelectedItems.find(
       (it) => it.itemType !== 'service' && it.catalogProductId === found.id
     );
     if (existingItem && existingItem.lineId) {
-      const nextQty = existingItem.quantity + safeQty;
+      const nextQty = roundQuantity(existingItem.quantity + safeQty, 4);
       setManualSelectedItems((prev) =>
         prev.map((it) =>
           it.lineId === existingItem.lineId ? { ...it, quantity: nextQty } : it
@@ -413,7 +471,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       );
       setManualQtyInputsByLine((curr) => ({
         ...curr,
-        [existingItem.lineId!]: String(nextQty),
+        [existingItem.lineId!]: formatDecimalForEdit(nextQty),
       }));
       return;
     }
@@ -446,7 +504,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     ]);
     setManualQtyInputsByLine((curr) => ({
       ...curr,
-      [newLineId]: String(safeQty),
+      [newLineId]: formatDecimalForEdit(safeQty),
     }));
   };
 
@@ -454,13 +512,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     found: ServiceItem,
     quantity: number
   ) => {
-    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    const safeQty = parseFlexibleQuantity(quantity, 1);
     setNewFormError('');
     const existingItem = manualSelectedItems.find(
       (it) => it.itemType === 'service' && it.serviceId === found.id
     );
     if (existingItem && existingItem.lineId) {
-      const nextQty = existingItem.quantity + safeQty;
+      const nextQty = roundQuantity(existingItem.quantity + safeQty, 4);
       setManualSelectedItems((prev) =>
         prev.map((it) =>
           it.lineId === existingItem.lineId ? { ...it, quantity: nextQty } : it
@@ -468,7 +526,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       );
       setManualQtyInputsByLine((curr) => ({
         ...curr,
-        [existingItem.lineId!]: String(nextQty),
+        [existingItem.lineId!]: formatDecimalForEdit(nextQty),
       }));
       return;
     }
@@ -495,7 +553,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     ]);
     setManualQtyInputsByLine((curr) => ({
       ...curr,
-      [newLineId]: String(safeQty),
+      [newLineId]: formatDecimalForEdit(safeQty),
     }));
   };
 
@@ -504,10 +562,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     if (!cleanName) return;
     const cleanDescription = adhocItemDescription.trim();
     const cleanBrand = adhocItemType === 'part' ? adhocItemBrand.trim() : '';
-    const safeQty = Math.max(1, Math.floor(Number(adhocItemQty) || 1));
-    const parsedPrice = Number(adhocItemPrice.replace(',', '.'));
+    const safeQty = parseFlexibleQuantity(adhocItemQty, 1);
+    const parsedPrice = parseBrazilianDecimalInput(adhocItemPrice);
     const safePrice =
-      Number.isFinite(parsedPrice) && parsedPrice > 0
+      parsedPrice !== null && parsedPrice > 0
         ? Number(parsedPrice.toFixed(2))
         : 0;
     setNewFormError('');
@@ -533,7 +591,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     ]);
     setManualQtyInputsByLine((curr) => ({
       ...curr,
-      [newLineId]: String(safeQty),
+      [newLineId]: formatDecimalForEdit(safeQty),
     }));
     setAdhocItemName('');
     setAdhocItemDescription('');
@@ -564,15 +622,24 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     );
   };
 
+  const handleUpdateManualItemUnitPrice = (lineId: string, nextPrice: number) => {
+    const safePrice = Number.isFinite(nextPrice) && nextPrice >= 0 ? Number(nextPrice.toFixed(2)) : 0;
+    setManualSelectedItems((prev) =>
+      prev.map((it) =>
+        it.lineId === lineId ? { ...it, unitPrice: safePrice } : it
+      )
+    );
+  };
+
   const handleUpdateManualItemQuantity = (lineId: string, rawVal: string) => {
-    const digitsOnly = rawVal.replace(/\D/g, '');
-    setManualQtyInputsByLine((prev) => ({ ...prev, [lineId]: digitsOnly }));
-    if (digitsOnly !== '') {
-      const parsed = Math.floor(Number(digitsOnly));
-      if (Number.isFinite(parsed) && parsed >= 1) {
+    const sanitized = sanitizeDecimalInputDraft(rawVal);
+    setManualQtyInputsByLine((prev) => ({ ...prev, [lineId]: sanitized }));
+    if (sanitized !== '') {
+      const parsed = parseBrazilianDecimalInput(sanitized);
+      if (parsed !== null && parsed >= MIN_LINE_QUANTITY) {
         setManualSelectedItems((prev) =>
           prev.map((it) =>
-            it.lineId === lineId ? { ...it, quantity: parsed } : it
+            it.lineId === lineId ? { ...it, quantity: roundQuantity(parsed, 4) } : it
           )
         );
       }
@@ -581,9 +648,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
   const handleManualItemQuantityBlur = (lineId: string) => {
     const raw = manualQtyInputsByLine[lineId];
-    const parsed = Math.floor(Number(raw));
-    const safeQty = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
-    setManualQtyInputsByLine((prev) => ({ ...prev, [lineId]: String(safeQty) }));
+    const safeQty = parseFlexibleQuantity(raw, 1);
+    setManualQtyInputsByLine((prev) => ({
+      ...prev,
+      [lineId]: formatDecimalForEdit(safeQty),
+    }));
     setManualSelectedItems((prev) =>
       prev.map((it) =>
         it.lineId === lineId ? { ...it, quantity: safeQty } : it
@@ -594,7 +663,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const handleStepManualItemQuantity = (lineId: string, delta: number) => {
     const target = manualSelectedItems.find((it) => it.lineId === lineId);
     if (!target) return;
-    const nextQty = Math.max(1, (target.quantity || 1) + delta);
+    const nextQty = roundQuantity(
+      Math.max(MIN_LINE_QUANTITY, (target.quantity || 1) + delta),
+      4
+    );
     setManualSelectedItems((prev) =>
       prev.map((it) =>
         it.lineId === lineId ? { ...it, quantity: nextQty } : it
@@ -602,7 +674,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     );
     setManualQtyInputsByLine((curr) => ({
       ...curr,
-      [lineId]: String(nextQty),
+      [lineId]: formatDecimalForEdit(nextQty),
     }));
   };
 
@@ -1013,7 +1085,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       .join(' · ');
 
     const composedPartsSummary = manualSelectedItems
-      .map((it) => `${it.quantity}x ${it.name}`)
+      .map((it) => `${formatQuantityBr(it.quantity)}x ${it.name}`)
       .join(' | ');
 
     setManualSubmitMode(mode);
@@ -1671,6 +1743,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   onRequestDeleteOrder={
                     onDeleteOrder ? (ord) => setOrderToDelete(ord) : undefined
                   }
+                  onDuplicateOrder={
+                    onDuplicateOrder ? handleDuplicateOrderClick : undefined
+                  }
+                  duplicatingOrderId={duplicatingOrderId}
                   onSaveBatchVehiclesToFleet={onSaveBatchVehiclesToFleet}
                   draftIds={draftIds}
                 />
@@ -1702,9 +1778,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             const normalizedOrder: Order = {
               ...order,
               items: effectiveItems,
-              itemsCount: effectiveItems.reduce(
-                (acc, it) => acc + Math.max(1, it.quantity || 1),
-                0
+              itemsCount: Math.max(
+                1,
+                roundQuantity(
+                  effectiveItems.reduce(
+                    (acc, it) => acc + parseFlexibleQuantity(it.quantity, 1),
+                    0
+                  ),
+                  4
+                )
               ),
             };
 
@@ -1734,8 +1816,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             const rawCost = costByOrderId[order.id] ?? '';
             const rawMargin = marginByOrderId[order.id] ?? '35';
             const markupCalc = calculateQuickMarkupPrice(
-              rawCost || 0,
-              rawMargin || 0
+              parseBrazilianDecimalInput(rawCost) ?? 0,
+              parseBrazilianDecimalInput(rawMargin) ?? 0
             );
 
             const currentCanonicalStatus = getEffectiveCanonicalStatus(order);
@@ -1754,6 +1836,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               order.syncMeta?.mirrorStatus === 'pending_recovery';
             const hasLocalDraft =
               draftSyncTick >= 0 && hasQuotePricingDraft(canonicalDocId);
+            const matchedBids = findLinkedBidsForOrder(order, linkedBids);
+            const matchedServiceOrders = findLinkedServiceOrdersForOrder(
+              order,
+              linkedServiceOrders
+            );
 
             return (
               <article
@@ -1838,6 +1925,48 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             </span>
                           </>
                         )}
+                      {matchedBids.map((bid) => (
+                        <React.Fragment key={bid.id}>
+                          <span aria-hidden="true" className="text-slate-600">
+                            &middot;
+                          </span>
+                          <button
+                            type="button"
+                            onClick={onOpenBiddingTab}
+                            data-testid={`order-linked-bid-badge-${order.id}`}
+                            title="Abrir módulo de Licitações (status sincronizado automaticamente)"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300 hover:text-amber-200 underline decoration-amber-500/40 underline-offset-2 cursor-pointer"
+                          >
+                            <Landmark className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Licitação {bid.processNumber} (
+                              {BID_STATUS_LABELS[bid.status] || bid.status})
+                            </span>
+                          </button>
+                        </React.Fragment>
+                      ))}
+                      {matchedServiceOrders.map((os) => (
+                        <React.Fragment key={os.id}>
+                          <span aria-hidden="true" className="text-slate-600">
+                            &middot;
+                          </span>
+                          <button
+                            type="button"
+                            onClick={onOpenWorkshopTab}
+                            data-testid={`order-linked-os-badge-${order.id}`}
+                            title="Abrir Ordem de Serviço na Oficina (status sincronizado automaticamente)"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-300 hover:text-cyan-200 underline decoration-cyan-500/40 underline-offset-2 cursor-pointer"
+                          >
+                            <Wrench className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {os.osNumber} (
+                              {SERVICE_ORDER_STATUS_LABELS[os.status] ||
+                                os.status}
+                              )
+                            </span>
+                          </button>
+                        </React.Fragment>
+                      ))}
                       {order.isSimulation && (
                         <>
                           <span aria-hidden="true" className="text-slate-600">
@@ -2083,6 +2212,28 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         <span>PDF</span>
                       </button>
 
+                      {onDuplicateOrder && (
+                        <button
+                          type="button"
+                          data-testid={`duplicate-order-btn-${order.id}`}
+                          disabled={duplicatingOrderId === order.id}
+                          title="Criar novo orçamento copiando cliente, veículo, itens, preços e condições deste registro"
+                          onClick={() => void handleDuplicateOrderClick(normalizedOrder)}
+                          className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold text-xs transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+                        >
+                          {duplicatingOrderId === order.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                          ) : (
+                            <Copy className="w-4 h-4 text-sky-400" />
+                          )}
+                          <span>
+                            {duplicatingOrderId === order.id
+                              ? 'Duplicando...'
+                              : 'Duplicar'}
+                          </span>
+                        </button>
+                      )}
+
                       {directWaLink ? (
                         <a
                           href={directWaLink}
@@ -2149,8 +2300,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                 .reduce(
                                   (acc, it) =>
                                     acc +
-                                    (Math.round((it.unitPrice ?? 0) * 100) *
-                                      Math.max(1, it.quantity || 1)) /
+                                    Math.round(
+                                      Math.round((it.unitPrice ?? 0) * 100) *
+                                        parseFlexibleQuantity(it.quantity, 1)
+                                    ) /
                                       100,
                                   0
                                 )
@@ -2161,8 +2314,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                 .reduce(
                                   (acc, it) =>
                                     acc +
-                                    (Math.round((it.unitPrice ?? 0) * 100) *
-                                      Math.max(1, it.quantity || 1)) /
+                                    Math.round(
+                                      Math.round((it.unitPrice ?? 0) * 100) *
+                                        parseFlexibleQuantity(it.quantity, 1)
+                                    ) /
                                       100,
                                   0
                                 )
@@ -2177,9 +2332,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   <div className="bg-[#0B0F17] border border-slate-800 rounded-lg divide-y divide-slate-800/70">
                     {effectiveItems.map((item, idx) => {
                       const unit = item.unitPrice ?? 0;
+                      const safeLineQty = parseFlexibleQuantity(item.quantity, 1);
                       const lineTotal =
-                        (Math.round(unit * 100) * Math.max(1, item.quantity || 1)) /
-                        100;
+                        Math.round(Math.round(unit * 100) * safeLineQty) / 100;
                       const isGenericSku =
                         /^PE[CÇ]A-\d+/i.test(item.sku) ||
                         /^ITEM-\d+/i.test(item.sku) ||
@@ -2231,7 +2386,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             <span>
                               Qtd:{' '}
                               <strong className="text-white">
-                                {item.quantity}
+                                {formatQuantityBr(item.quantity)}
                               </strong>{' '}
                               un.
                             </span>
@@ -2254,15 +2409,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         Simular Custo Fornecedor (R$)
                       </label>
                       <input
-                        type="number"
-                        min="0"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         placeholder="0,00"
                         value={rawCost}
+                        onFocus={(e) => e.currentTarget.select()}
                         onChange={(e) =>
                           setCostByOrderId((prev) => ({
                             ...prev,
-                            [order.id]: e.target.value,
+                            [order.id]: sanitizeDecimalInputDraft(
+                              e.target.value
+                            ),
                           }))
                         }
                         className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-1.5 text-xs font-mono text-white outline-none tabular-nums"
@@ -2273,15 +2430,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         Margem de Lucro Desejada (%)
                       </label>
                       <input
-                        type="number"
-                        min="0"
-                        step="1"
+                        type="text"
+                        inputMode="decimal"
                         placeholder="35"
                         value={rawMargin}
+                        onFocus={(e) => e.currentTarget.select()}
                         onChange={(e) =>
                           setMarginByOrderId((prev) => ({
                             ...prev,
-                            [order.id]: e.target.value,
+                            [order.id]: sanitizeDecimalInputDraft(
+                              e.target.value
+                            ),
                           }))
                         }
                         className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-1.5 text-xs font-mono text-white outline-none tabular-nums"
@@ -3262,13 +3421,14 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             <button
                               type="button"
                               aria-label="Diminuir quantidade do item avulso"
-                              disabled={(Math.floor(Number(adhocItemQty)) || 1) <= 1}
+                              disabled={parseFlexibleQuantity(adhocItemQty, 1) <= 1}
                               onClick={() => {
-                                const current = Math.max(
-                                  1,
-                                  Math.floor(Number(adhocItemQty)) || 1
+                                const current = parseFlexibleQuantity(adhocItemQty, 1);
+                                setAdhocItemQty(
+                                  formatDecimalForEdit(
+                                    Math.max(MIN_LINE_QUANTITY, roundQuantity(current - 1, 4))
+                                  )
                                 );
-                                setAdhocItemQty(String(Math.max(1, current - 1)));
                               }}
                               className="w-7 h-8 rounded-md bg-[#111827] hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
                             >
@@ -3276,35 +3436,30 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             </button>
                             <input
                               type="text"
-                              inputMode="numeric"
+                              inputMode="decimal"
                               data-testid="manual-adhoc-qty-input"
                               value={adhocItemQty}
+                              onFocus={(e) => e.currentTarget.select()}
                               onChange={(e) =>
-                                setAdhocItemQty(e.target.value.replace(/\D/g, ''))
+                                setAdhocItemQty(sanitizeDecimalInputDraft(e.target.value))
                               }
                               onBlur={() => {
-                                const parsed = Math.floor(Number(adhocItemQty));
                                 setAdhocItemQty(
-                                  String(
-                                    Number.isFinite(parsed) && parsed >= 1
-                                      ? parsed
-                                      : 1
-                                  )
+                                  formatDecimalForEdit(parseFlexibleQuantity(adhocItemQty, 1))
                                 );
                               }}
                               aria-label="Quantidade do item avulso"
-                              title="Quantidade"
-                              className="w-12 h-8 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1.5 text-xs font-mono text-center text-white outline-none tabular-nums"
+                              title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
+                              className="w-16 h-8 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1.5 text-xs font-mono text-center text-white outline-none tabular-nums"
                             />
                             <button
                               type="button"
                               aria-label="Aumentar quantidade do item avulso"
                               onClick={() => {
-                                const current = Math.max(
-                                  1,
-                                  Math.floor(Number(adhocItemQty)) || 1
+                                const current = parseFlexibleQuantity(adhocItemQty, 1);
+                                setAdhocItemQty(
+                                  formatDecimalForEdit(roundQuantity(current + 1, 4))
                                 );
-                                setAdhocItemQty(String(current + 1));
                               }}
                               className="w-7 h-8 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
                             >
@@ -3312,11 +3467,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             </button>
                           </div>
                           <input
-                            type="number"
-                            min="0"
-                            step="0.01"
+                            type="text"
+                            inputMode="decimal"
                             value={adhocItemPrice}
-                            onChange={(e) => setAdhocItemPrice(e.target.value)}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) =>
+                              setAdhocItemPrice(sanitizeDecimalInputDraft(e.target.value))
+                            }
                             placeholder="Valor R$ (opc.)"
                             aria-label="Valor unitário opcional do item avulso"
                             className="w-28 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none tabular-nums"
@@ -3347,7 +3504,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                         &middot; {manualSelectedItems.length}{' '}
                         {manualSelectedItems.length === 1 ? 'linha' : 'linhas'}{' '}
-                        ({manualTotalUnits} un.)
+                        ({formatQuantityBr(manualTotalUnits)} un.)
                       </span>
                     </div>
                     {manualSelectedItems.length > 0 && (
@@ -3370,9 +3527,12 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                               (p) => p.id === item.catalogProductId
                             )
                           : undefined;
+                        const safeItemQty = parseFlexibleQuantity(item.quantity, 1);
                         const lineSub =
-                          Math.max(1, item.quantity || 1) *
-                          Math.max(0, item.unitPrice ?? 0);
+                          Math.round(
+                            Math.round(Math.max(0, item.unitPrice ?? 0) * 100) *
+                              safeItemQty
+                          ) / 100;
 
                         return (
                           <div
@@ -3420,7 +3580,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                     >
                                       {linkedStockProd.madeToOrder
                                         ? 'Sob Encomenda'
-                                        : `Estoque: ${linkedStockProd.stock} un.`}
+                                        : `Estoque: ${formatQuantityBr(linkedStockProd.stock)} ${linkedStockProd.fiscalUnit || 'un.'}`}
                                     </span>
                                   </>
                                 ) : !isSvc ? (
@@ -3464,7 +3624,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                               </div>
                             </div>
 
-                            <div className="flex items-center justify-end gap-2.5 shrink-0">
+                            <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
                               <div className="flex items-center gap-1">
                                 <span className="text-[11px] text-slate-400 mr-0.5">
                                   Qtd
@@ -3485,15 +3645,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                 </button>
                                 <input
                                   type="text"
-                                  inputMode="numeric"
+                                  inputMode="decimal"
                                   data-testid={`manual-selected-qty-${item.sku}`}
                                   aria-label={`Quantidade de ${item.name}`}
+                                  title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
                                   value={
                                     item.lineId &&
                                     item.lineId in manualQtyInputsByLine
                                       ? manualQtyInputsByLine[item.lineId]
-                                      : String(item.quantity)
+                                      : formatDecimalForEdit(item.quantity)
                                   }
+                                  onFocus={(e) => e.currentTarget.select()}
                                   onChange={(e) =>
                                     handleUpdateManualItemQuantity(
                                       item.lineId!,
@@ -3503,7 +3665,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                   onBlur={() =>
                                     handleManualItemQuantityBlur(item.lineId!)
                                   }
-                                  className="w-12 h-7 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1.5 text-xs font-mono text-center text-white outline-none tabular-nums"
+                                  className="w-16 h-7 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1.5 text-xs font-mono text-center text-white outline-none tabular-nums"
                                 />
                                 <button
                                   type="button"
@@ -3520,17 +3682,38 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                 </button>
                               </div>
 
-                              <div className="text-right min-w-[92px] font-mono tabular-nums">
-                                <div className="text-[11px] text-slate-400">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[11px] text-slate-400">
+                                  Unit. R$
+                                </span>
+                                <DecimalNumericInput
+                                  data-testid={`manual-selected-price-${item.sku}`}
+                                  aria-label={`Preço unitário de ${item.name}`}
+                                  value={item.unitPrice ?? 0}
+                                  min={0}
+                                  maxDecimals={2}
+                                  fixedDecimals={2}
+                                  blankWhenZero
+                                  placeholder="0,00"
+                                  onValueChange={(nextPrice) =>
+                                    handleUpdateManualItemUnitPrice(
+                                      item.lineId!,
+                                      nextPrice
+                                    )
+                                  }
+                                  className="w-24 h-7 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 text-xs font-mono text-right text-white placeholder:text-slate-500 outline-none tabular-nums"
+                                />
+                              </div>
+
+                              <div className="text-right min-w-[84px] font-mono tabular-nums">
+                                <div className="text-[10px] text-slate-500">
+                                  Subtotal
+                                </div>
+                                <div className="text-xs font-bold text-emerald-400">
                                   {(item.unitPrice ?? 0) > 0
-                                    ? `${formatCurrencyBRL(item.unitPrice ?? 0)}/un.`
+                                    ? formatCurrencyBRL(lineSub)
                                     : 'Sob consulta'}
                                 </div>
-                                {(item.unitPrice ?? 0) > 0 && (
-                                  <div className="text-xs font-bold text-white">
-                                    {formatCurrencyBRL(lineSub)}
-                                  </div>
-                                )}
                               </div>
 
                               <button

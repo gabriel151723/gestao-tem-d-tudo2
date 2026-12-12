@@ -24,8 +24,11 @@ import {
   VEHICLE_CATEGORIES,
   downloadCsvFile,
   formatCurrencyBRL,
+  formatQuantityBr,
+  MIN_LINE_QUANTITY,
   type Product,
 } from '../erp/erpLogic';
+import { DecimalNumericInput } from './DecimalNumericInput';
 import type { SupplierItem } from '../erp/customerSupplierRegistrations';
 import {
   formatCestCode,
@@ -36,8 +39,10 @@ import {
 } from '../erp/auxiliaryRegistrations';
 import {
   buildInitialReviewLines,
+  buildSupplierLinksFromHistory,
   computeEffectiveUnitCost,
   computeStockUnitsAdded,
+  computeSuggestedSalePriceFromCost,
   decodeXmlBuffer,
   downloadAccountantXmlZip,
   formatNcmCode,
@@ -45,11 +50,13 @@ import {
   generatePurchaseInvoicesCsv,
   matchNfeSupplier,
   parseNfeXml,
+  PURCHASE_DEFAULT_MARKUP_STORAGE_KEY,
   triggerBinaryDownload,
   type ParsedNfeInvoice,
   type PurchaseImportItemAction,
   type PurchaseImportReviewLine,
   type PurchaseInvoiceRecord,
+  type SupplierProductLink,
 } from '../erp/nfeXmlImporter';
 
 export interface ConfirmPurchaseXmlPayload {
@@ -72,12 +79,14 @@ interface PurchaseXmlImportViewProps {
   products: Product[];
   suppliers: SupplierItem[];
   purchaseInvoices: PurchaseInvoiceRecord[];
+  supplierLinks?: SupplierProductLink[];
   operationNatures?: OperationNatureItem[];
   onConfirmImport: (
     payload: ConfirmPurchaseXmlPayload
   ) => Promise<ConfirmPurchaseXmlResult>;
   onDeletePurchaseInvoice: (
-    invoiceId: string
+    invoiceId: string,
+    options?: { reverseStock?: boolean }
   ) => Promise<{ ok: boolean; message: string }>;
   onNavigateToCatalog?: () => void;
 }
@@ -115,6 +124,7 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
   products,
   suppliers,
   purchaseInvoices,
+  supplierLinks = [],
   operationNatures = [],
   onConfirmImport,
   onDeletePurchaseInvoice,
@@ -143,6 +153,19 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
   const [productSearchByLine, setProductSearchByLine] = useState<
     Record<number, string>
   >({});
+  const [defaultMarkupPercent, setDefaultMarkupPercent] = useState<number>(
+    () => {
+      try {
+        const raw = localStorage.getItem(PURCHASE_DEFAULT_MARKUP_STORAGE_KEY);
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1000
+          ? parsed
+          : 50;
+      } catch {
+        return 50;
+      }
+    }
+  );
 
   // Colar XML manualmente
   const [showPasteBox, setShowPasteBox] = useState(false);
@@ -163,9 +186,50 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
     null
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [reverseStockOnDelete, setReverseStockOnDelete] =
+    useState<boolean>(true);
   const [deletingInvoiceId, setDeletingInvoiceId] = useState<string | null>(
     null
   );
+
+  const effectiveSupplierLinks = useMemo(
+    () => buildSupplierLinksFromHistory(purchaseInvoices, supplierLinks),
+    [purchaseInvoices, supplierLinks]
+  );
+
+  const handleDefaultMarkupChange = (nextMarkup: number) => {
+    const safe = Math.max(0, Math.min(1000, nextMarkup));
+    setDefaultMarkupPercent(safe);
+    try {
+      localStorage.setItem(PURCHASE_DEFAULT_MARKUP_STORAGE_KEY, String(safe));
+    } catch {
+      // ignora erro de armazenamento local
+    }
+  };
+
+  const applyMarkupToReviewLines = (scope: 'new_only' | 'all') => {
+    setReviewLines((prev) =>
+      prev.map((line) => {
+        if (line.action === 'ignore') return line;
+        if (scope === 'new_only' && line.action !== 'create_new') return line;
+        const effCost = computeEffectiveUnitCost(
+          line.item.landedTotal,
+          line.item.quantity,
+          line.conversionFactor
+        );
+        const nextPrice = computeSuggestedSalePriceFromCost(
+          effCost,
+          defaultMarkupPercent
+        );
+        return {
+          ...line,
+          suggestedSalePrice: nextPrice,
+          updateSalePrice: nextPrice > 0,
+          salePriceManuallyEdited: false,
+        };
+      })
+    );
+  };
 
   const activeInboundNatures = useMemo(
     () =>
@@ -183,7 +247,12 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
   ) => {
     setParsedInvoice(invoice);
     setActiveFilename(filename);
-    setReviewLines(buildInitialReviewLines(invoice, products));
+    setReviewLines(
+      buildInitialReviewLines(invoice, products, {
+        supplierLinks: effectiveSupplierLinks,
+        defaultMarkupPercent,
+      })
+    );
     setProductSearchByLine({});
     const existingSupplier = matchNfeSupplier(invoice.supplier, suppliers);
     setAutoCreateSupplier(!existingSupplier);
@@ -463,11 +532,16 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
     );
   };
 
-  const handleConfirmDeleteHistory = async (invoiceId: string) => {
+  const handleConfirmDeleteHistory = async (
+    invoiceId: string,
+    shouldReverseStock: boolean
+  ) => {
     setDeletingInvoiceId(invoiceId);
     setFeedback(null);
     try {
-      const res = await onDeletePurchaseInvoice(invoiceId);
+      const res = await onDeletePurchaseInvoice(invoiceId, {
+        reverseStock: shouldReverseStock,
+      });
       setFeedback({
         type: res.ok ? 'success' : 'error',
         message: res.message,
@@ -845,7 +919,7 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                       Entrada Prevista no Estoque
                     </div>
                     <div className="text-lg font-bold font-mono text-emerald-400 tabular-nums mt-0.5">
-                      +{reviewSummary.totalStockUnits} un.
+                      +{formatQuantityBr(reviewSummary.totalStockUnits)} un.
                     </div>
                     <div className="text-[11px] text-slate-400 mt-1">
                       {reviewSummary.linkedCount} vinculada(s) ·{' '}
@@ -977,20 +1051,95 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                     </div>
                   </div>
                 </div>
+                {/* Duplicatas / Parcelas reais lidas do XML (<cobr><dup>) */}
+                <div
+                  data-testid="xml-installments-preview"
+                  className="bg-[#0D131F] border border-slate-800 rounded-lg px-4 py-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      Financeiro Automático (Contas a Pagar)
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      {parsedInvoice.installments &&
+                      parsedInvoice.installments.length > 0
+                        ? `${parsedInvoice.installments.length} parcela(s) lida(s) direto do XML · ${parsedInvoice.paymentMethodHint || 'Boleto Bancário'}`
+                        : `Sem duplicatas no XML — 1 título padrão (+30 dias · ${parsedInvoice.paymentMethodHint || 'Boleto Bancário'})`}
+                    </span>
+                  </div>
+                  {parsedInvoice.installments &&
+                    parsedInvoice.installments.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {parsedInvoice.installments.map((dup, idx) => (
+                          <div
+                            key={`${dup.number}-${dup.dueDate}-${idx}`}
+                            className="bg-[#0B0F17] border border-slate-700/80 rounded-md px-2.5 py-1.5 text-[11px] font-mono tabular-nums flex items-center gap-2"
+                          >
+                            <span className="text-slate-400">
+                              #{idx + 1} (Dup. {dup.number})
+                            </span>
+                            <span className="text-sky-300 font-semibold">
+                              {formatDateBr(dup.dueDate)}
+                            </span>
+                            <span className="text-emerald-400 font-bold">
+                              {formatCurrencyBRL(dup.amount)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                </div>
               </div>
 
               {/* Tabela Interativa de Conferência de Itens */}
               <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h4 className="text-sm font-bold text-white">
                       Conferência dos Itens da Nota ({reviewLines.length})
                     </h4>
                     <p className="text-xs text-slate-400">
-                      Revise o destino de cada item. Se comprou em caixa/pacote,
-                      ajuste o <strong className="text-slate-200">Fator</strong>{' '}
-                      (ex.: 1 CX × 10 = +10 un. com custo unitário recalculado).
+                      Revise vínculo, fator de conversão (memorizado por
+                      fornecedor) e preço de venda antes de gravar no estoque.
                     </p>
+                  </div>
+
+                  {/* Barra de Margem Padrão para Precificação Rápida */}
+                  <div className="flex flex-wrap items-center gap-2 bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2">
+                    <label
+                      htmlFor="xml-default-markup-input"
+                      className="text-[11px] font-semibold text-slate-300 whitespace-nowrap"
+                    >
+                      Margem padrão (%):
+                    </label>
+                    <DecimalNumericInput
+                      id="xml-default-markup-input"
+                      data-testid="xml-default-markup-input"
+                      min={0}
+                      max={1000}
+                      maxDecimals={2}
+                      emptyFallback={0}
+                      value={defaultMarkupPercent}
+                      onValueChange={handleDefaultMarkupChange}
+                      aria-label="Margem padrão sobre o custo real (%)"
+                      className="w-16 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded px-2 py-1 text-xs font-mono text-orange-300 tabular-nums outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid="apply-markup-new-btn"
+                      onClick={() => applyMarkupToReviewLines('new_only')}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 hover:text-white whitespace-nowrap cursor-pointer"
+                    >
+                      Aplicar em Novas
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="apply-markup-all-btn"
+                      onClick={() => applyMarkupToReviewLines('all')}
+                      className="px-2.5 py-1 rounded bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/40 text-[11px] font-semibold text-orange-300 hover:text-orange-200 whitespace-nowrap cursor-pointer"
+                    >
+                      Aplicar em Todos
+                    </button>
                   </div>
                 </div>
 
@@ -1003,7 +1152,7 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                           Qtd. &amp; Fator
                         </th>
                         <th className="py-3 px-4 whitespace-nowrap">
-                          Custo Real Unit.
+                          Custo Real &amp; Preço Venda
                         </th>
                         <th className="py-3 px-4 min-w-[320px]">
                           Ação no Estoque
@@ -1094,7 +1243,7 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                             {/* Coluna 2: Quantidade e Fator de Conversão */}
                             <td className="py-3.5 px-4 whitespace-nowrap space-y-2">
                               <div className="font-mono text-slate-200 tabular-nums">
-                                {line.item.quantity} {line.item.unit}
+                                {formatQuantityBr(line.item.quantity)} {line.item.unit}
                               </div>
                               {line.action !== 'ignore' && (
                                 <div className="flex items-center gap-1.5">
@@ -1104,42 +1253,118 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                                   >
                                     ×
                                   </label>
-                                  <input
+                                  <DecimalNumericInput
                                     id={`factor-${line.item.itemNumber}`}
-                                    type="number"
-                                    min="1"
-                                    step="1"
+                                    min={MIN_LINE_QUANTITY}
+                                    maxDecimals={4}
+                                    emptyFallback={1}
                                     value={line.conversionFactor}
-                                    onChange={(e) => {
-                                      const val = Math.max(
-                                        1,
-                                        Number.parseFloat(e.target.value) || 1
-                                      );
+                                    onValueChange={(nextFactor) => {
+                                      const nextEffCost =
+                                        computeEffectiveUnitCost(
+                                          line.item.landedTotal,
+                                          line.item.quantity,
+                                          nextFactor
+                                        );
+                                      const shouldAutoRecalcPrice =
+                                        !line.salePriceManuallyEdited &&
+                                        defaultMarkupPercent > 0 &&
+                                        (line.action === 'create_new' ||
+                                          line.updateSalePrice);
                                       updateReviewLine(line.item.itemNumber, {
-                                        conversionFactor: val,
+                                        conversionFactor: nextFactor,
+                                        ...(shouldAutoRecalcPrice
+                                          ? {
+                                              suggestedSalePrice:
+                                                computeSuggestedSalePriceFromCost(
+                                                  nextEffCost,
+                                                  defaultMarkupPercent
+                                                ),
+                                            }
+                                          : {}),
                                       });
                                     }}
                                     aria-label={`Fator de conversão item ${line.item.itemNumber}`}
+                                    title="Fator de conversão (aceita inteiros e decimais, ex.: 10 ou 2,5)"
                                     className="w-16 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded px-2 py-1 text-xs font-mono text-white tabular-nums outline-none"
                                   />
                                   <span className="font-mono text-emerald-400 font-bold tabular-nums">
-                                    = +{unitsToAdd} un.
+                                    = +{formatQuantityBr(unitsToAdd)} {line.item.unit || 'un.'}
                                   </span>
                                 </div>
                               )}
                             </td>
 
-                            {/* Coluna 3: Preço XML e Custo Real Unitário */}
-                            <td className="py-3.5 px-4 whitespace-nowrap space-y-1 font-mono tabular-nums">
-                              <div className="text-emerald-400 font-bold">
-                                {formatCurrencyBRL(effUnitCost)}
+                            {/* Coluna 3: Custo Real Unitário & Preço de Venda */}
+                            <td className="py-3.5 px-4 whitespace-nowrap space-y-2 font-mono tabular-nums">
+                              <div className="space-y-0.5">
+                                <div className="text-emerald-400 font-bold">
+                                  Custo: {formatCurrencyBRL(effUnitCost)}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  XML: {formatCurrencyBRL(line.item.unitPrice)} · Total:{' '}
+                                  {formatCurrencyBRL(line.item.landedTotal)}
+                                </div>
                               </div>
-                              <div className="text-[11px] text-slate-400">
-                                XML: {formatCurrencyBRL(line.item.unitPrice)}
-                              </div>
-                              <div className="text-[11px] text-slate-500">
-                                Total: {formatCurrencyBRL(line.item.landedTotal)}
-                              </div>
+
+                              {line.action !== 'ignore' && (
+                                <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label
+                                      htmlFor={`sale-price-${line.item.itemNumber}`}
+                                      className="text-[11px] font-sans text-slate-300 font-medium"
+                                    >
+                                      Venda (R$)
+                                    </label>
+                                    {effUnitCost > 0 &&
+                                      line.suggestedSalePrice > 0 && (
+                                        <span className="text-[10px] font-mono text-orange-300">
+                                          {line.suggestedSalePrice >= effUnitCost
+                                            ? `+${(((line.suggestedSalePrice - effUnitCost) / effUnitCost) * 100).toFixed(1).replace('.', ',')}%`
+                                            : `${(((line.suggestedSalePrice - effUnitCost) / effUnitCost) * 100).toFixed(1).replace('.', ',')}%`}
+                                        </span>
+                                      )}
+                                  </div>
+                                  <DecimalNumericInput
+                                    id={`sale-price-${line.item.itemNumber}`}
+                                    data-testid={`nfe-sale-price-${line.item.itemNumber}`}
+                                    min={0}
+                                    maxDecimals={2}
+                                    fixedDecimals={2}
+                                    emptyFallback={0}
+                                    blankWhenZero
+                                    placeholder="Sob consulta"
+                                    value={line.suggestedSalePrice}
+                                    onValueChange={(nextPrice) => {
+                                      updateReviewLine(line.item.itemNumber, {
+                                        suggestedSalePrice: nextPrice,
+                                        updateSalePrice: nextPrice > 0,
+                                        salePriceManuallyEdited: true,
+                                      });
+                                    }}
+                                    aria-label={`Preço de venda sugerido item ${line.item.itemNumber}`}
+                                    className="w-28 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded px-2 py-1 text-xs font-mono text-white placeholder-slate-500 tabular-nums outline-none"
+                                  />
+                                  {line.action === 'link_existing' && (
+                                    <label className="flex items-center gap-1.5 text-[11px] font-sans text-slate-300 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={line.updateSalePrice}
+                                        onChange={(e) =>
+                                          updateReviewLine(
+                                            line.item.itemNumber,
+                                            {
+                                              updateSalePrice: e.target.checked,
+                                            }
+                                          )
+                                        }
+                                        className="w-3.5 h-3.5 rounded accent-orange-500 cursor-pointer"
+                                      />
+                                      <span>Gravar preço venda</span>
+                                    </label>
+                                  )}
+                                </div>
+                              )}
                             </td>
 
                             {/* Coluna 4: Ação e Vínculo */}
@@ -1231,12 +1456,25 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                                       <span className="font-mono text-slate-300 tabular-nums">
                                         Estoque:{' '}
                                         <span className="text-slate-400">
-                                          {linkedProduct.stock} un.
+                                          {formatQuantityBr(linkedProduct.stock)} un.
                                         </span>{' '}
                                         &rarr;{' '}
                                         <strong className="text-emerald-400">
-                                          {linkedProduct.stock + unitsToAdd} un.
+                                          {formatQuantityBr(
+                                            linkedProduct.stock + unitsToAdd
+                                          )}{' '}
+                                          un.
                                         </strong>
+                                        {typeof linkedProduct.referencePrice ===
+                                          'number' &&
+                                        linkedProduct.referencePrice > 0 ? (
+                                          <span className="text-slate-400 ml-2">
+                                            · Venda atual:{' '}
+                                            {formatCurrencyBRL(
+                                              linkedProduct.referencePrice
+                                            )}
+                                          </span>
+                                        ) : null}
                                       </span>
                                       <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
                                         <input
@@ -1503,7 +1741,7 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                   Unidades Lançadas no Estoque
                 </div>
                 <div className="text-base font-bold font-mono text-orange-400 tabular-nums mt-0.5">
-                  +{historyTotals.totalUnits} un.
+                  +{formatQuantityBr(historyTotals.totalUnits)} un.
                 </div>
               </div>
             </div>
@@ -1571,7 +1809,7 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                               {inv.itemsCount === 1 ? 'item' : 'itens'}
                             </span>
                             <span className="text-emerald-400">
-                              +{inv.totalStockAdded} un. no estoque
+                              +{formatQuantityBr(inv.totalStockAdded)} un. no estoque
                             </span>
                             {(inv.entryCfop || inv.entryOperationNatureDescription) && (
                               <span className="text-sky-300">
@@ -1610,11 +1848,14 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                           )}
                           <button
                             type="button"
-                            onClick={() =>
-                              setConfirmDeleteId(
-                                isConfirmingDelete ? null : inv.id
-                              )
-                            }
+                            onClick={() => {
+                              if (isConfirmingDelete) {
+                                setConfirmDeleteId(null);
+                              } else {
+                                setConfirmDeleteId(inv.id);
+                                setReverseStockOnDelete(inv.totalStockAdded > 0);
+                              }
+                            }}
                             aria-label={`Remover registro da NF-e ${inv.invoiceNumber}`}
                             className="px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 border border-rose-500/30 text-rose-300 hover:text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                           >
@@ -1625,11 +1866,32 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                     </div>
 
                     {isConfirmingDelete && (
-                      <div className="px-4 py-3 bg-rose-950/50 border-t border-rose-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-100">
-                        <span>
-                          Remover este histórico permite reimportar o XML depois
-                          (não desfaz alterações manuais no estoque).
-                        </span>
+                      <div className="px-4 py-3 bg-rose-950/50 border-t border-rose-500/30 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-100">
+                        <div className="space-y-1.5">
+                          <p>
+                            Remover esta NF-e cancela as contas a pagar
+                            vinculadas no Financeiro e libera o XML para nova
+                            importação.
+                          </p>
+                          {inv.totalStockAdded > 0 && (
+                            <label className="inline-flex items-center gap-2 text-rose-50 font-semibold cursor-pointer">
+                              <input
+                                type="checkbox"
+                                data-testid={`reverse-stock-checkbox-${inv.invoiceNumber}`}
+                                checked={reverseStockOnDelete}
+                                onChange={(e) =>
+                                  setReverseStockOnDelete(e.target.checked)
+                                }
+                                className="w-4 h-4 rounded accent-orange-500 cursor-pointer"
+                              />
+                              <span>
+                                Estornar automaticamente +
+                                {formatQuantityBr(inv.totalStockAdded)} un.
+                                lançadas no estoque por esta NF-e
+                              </span>
+                            </label>
+                          )}
+                        </div>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -1641,16 +1903,24 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                           </button>
                           <button
                             type="button"
+                            data-testid={`confirm-delete-nfe-${inv.invoiceNumber}`}
                             disabled={deletingInvoiceId === inv.id}
                             onClick={() =>
-                              void handleConfirmDeleteHistory(inv.id)
+                              void handleConfirmDeleteHistory(
+                                inv.id,
+                                inv.totalStockAdded > 0 && reverseStockOnDelete
+                              )
                             }
                             className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             {deletingInvoiceId === inv.id && (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             )}
-                            <span>Confirmar Remoção</span>
+                            <span>
+                              {inv.totalStockAdded > 0 && reverseStockOnDelete
+                                ? 'Remover e Estornar Estoque'
+                                : 'Confirmar Remoção'}
+                            </span>
                           </button>
                         </div>
                       </div>
@@ -1664,6 +1934,24 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
                             {formatNfeAccessKey(inv.accessKey)}
                           </span>
                         </div>
+                        {inv.installments && inv.installments.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                            <span className="text-slate-400 font-sans">
+                              Parcelas do XML ({inv.installments.length}x):
+                            </span>
+                            {inv.installments.map((dup, idx) => (
+                              <span
+                                key={`${inv.id}-dup-${idx}`}
+                                className="bg-[#0B0F17] border border-slate-800 rounded px-2 py-0.5 text-slate-200 tabular-nums"
+                              >
+                                {formatDateBr(dup.dueDate)} ·{' '}
+                                <span className="text-emerald-400">
+                                  {formatCurrencyBRL(dup.amount)}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         <div className="overflow-x-auto">
                           <table className="w-full text-left border-collapse text-xs">
                             <thead>

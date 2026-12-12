@@ -25,6 +25,8 @@ import {
   STOCK_STATUSES,
   getStockStatusFromQuantity,
   formatCurrencyBRL,
+  formatQuantityBr,
+  roundQuantity,
 } from '../erp/erpLogic';
 import { formatNcmCode } from '../erp/nfeXmlImporter';
 import { smartSearchProducts } from '../erp/smartSearch';
@@ -311,11 +313,13 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   };
 
   const renderStockStatusIndicator = (product: Product) => {
+    const unitLabel = product.fiscalUnit || 'un.';
+    const formattedStock = formatQuantityBr(product.stock ?? 0);
     if (product.madeToOrder) {
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400">
           <Clock className="w-3.5 h-3.5 shrink-0" />
-          <span>Sob Encomenda ({product.stock} un. físico)</span>
+          <span>Sob Encomenda ({formattedStock} {unitLabel} físico)</span>
         </span>
       );
     }
@@ -324,14 +328,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>Disponível ({product.stock} un.)</span>
+          <span>Disponível ({formattedStock} {unitLabel})</span>
         </span>
       );
     }
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400">
         <Clock className="w-3.5 h-3.5 shrink-0" />
-        <span>Sob Encomenda (0 un.)</span>
+        <span>Sob Encomenda (0 {unitLabel})</span>
       </span>
     );
   };
@@ -905,14 +909,21 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           />
                         </div>
                         {typeof product.referencePrice === 'number' &&
-                          product.referencePrice > 0 && (
-                            <div className="text-[11px] font-mono text-emerald-400 mt-0.5 tabular-nums">
-                              Venda: {formatCurrencyBRL(product.referencePrice)}
-                            </div>
-                          )}
+                        product.referencePrice > 0 ? (
+                          <div className="text-[11px] font-mono text-emerald-400 mt-0.5 tabular-nums">
+                            Venda: {formatCurrencyBRL(product.referencePrice)}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                            Venda: Sob consulta
+                          </div>
+                        )}
                         {typeof product.costPrice === 'number' &&
                           product.costPrice > 0 && (
-                            <div className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">
+                            <div
+                              title="Custo interno privado (visível apenas para administradores)"
+                              className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums"
+                            >
                               Custo: {formatCurrencyBRL(product.costPrice)}
                             </div>
                           )}
@@ -1058,7 +1069,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                               onClick={() =>
                                 handleQuickStockStep(
                                   product,
-                                  Math.max(0, (product.stock || 0) - 1)
+                                  roundQuantity(
+                                    Math.max(0, (product.stock || 0) - 1),
+                                    4
+                                  )
                                 )
                               }
                               aria-label={`Reduzir estoque de ${product.sku}`}
@@ -1066,14 +1080,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                             >
                               <Minus className="w-3 h-3" />
                             </button>
-                            <span className="font-mono text-xs font-bold text-white min-w-[48px] text-center tabular-nums inline-flex items-center justify-center gap-1">
+                            <span className="font-mono text-xs font-bold text-white min-w-[56px] text-center tabular-nums inline-flex items-center justify-center gap-1">
                               {busyStockProductId === product.id ? (
                                 <Loader2
                                   className="w-3.5 h-3.5 animate-spin text-orange-400"
                                   aria-label="Sincronizando saldo"
                                 />
                               ) : (
-                                `${product.stock} un`
+                                `${formatQuantityBr(product.stock ?? 0)} ${product.fiscalUnit || 'un'}`
                               )}
                             </span>
                             <button
@@ -1082,7 +1096,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                               onClick={() =>
                                 handleQuickStockStep(
                                   product,
-                                  (product.stock || 0) + 1
+                                  roundQuantity((product.stock || 0) + 1, 4)
                                 )
                               }
                               aria-label={`Aumentar estoque de ${product.sku}`}

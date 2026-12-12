@@ -15,6 +15,7 @@ import {
   type BidModality,
 } from './biddingModule';
 import { normalizeSearchText, smartSearchCatalogUnified } from './smartSearch';
+import { parseFlexibleQuantity } from './numericInputUtils';
 
 export interface PncpIdentifier {
   cnpj: string;
@@ -322,7 +323,7 @@ export function matchPncpItemToCatalog(
       .trim()
       .toUpperCase()
       .slice(0, 16) || 'UN';
-  const quantity = Math.max(1, Math.floor(Number(rawItem.quantidade) || 1));
+  const quantity = parseFlexibleQuantity(rawItem.quantidade, 1);
   const refPrice = Math.max(0, Number(rawItem.valorUnitarioEstimado) || 0);
   const isServiceHint =
     String(rawItem.materialOuServico || '').toUpperCase() === 'S' ||

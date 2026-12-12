@@ -1,10 +1,12 @@
 import {
   calculateQuoteTotals,
   formatCurrencyBRL,
+  formatQuantityBr,
   getEffectiveCanonicalStatus,
   getOrderPendingAgeInfo,
   isCanonicalActiveStatus,
   parseOrderTimestampMs,
+  parseSolicitacaoItems,
   type CanonicalQuoteStatus,
   type Order,
   type OrderItem,
@@ -120,6 +122,142 @@ export function cloneOrderItemsForAnotherVehicle(items: OrderItem[]): OrderItem[
     ...item,
     lineId: generateQuoteLineId(idx),
   }));
+}
+
+export interface DuplicateQuotePayload {
+  customer: {
+    name: string;
+    whatsapp: string;
+    document?: string;
+    contactName?: string;
+    address?: string;
+    neighborhood?: string;
+    zipCode?: string;
+    cityState?: string;
+  };
+  defaults: {
+    sellerName?: string;
+    paymentTerms?: string;
+    deliveryLeadTime?: string;
+    freightCost: number;
+    discountPercent: number;
+  };
+  vehicles: Array<{
+    model: string;
+    engine?: string;
+    year?: string;
+    licensePlate?: string;
+    chassis?: string;
+    vehicleSummary: string;
+    items: OrderItem[];
+    rawPartsText: string;
+    notes?: string;
+  }>;
+  openFirstInPricingModal: boolean;
+}
+
+/**
+ * Monta um payload limpo para duplicar qualquer orçamento (ativo, concluído ou cancelado)
+ * como um novo orçamento com código sequencial próprio, novos `lineId`s, sem vínculo
+ * de lote antigo, sem baixa de estoque e sem validade vencida.
+ */
+export function buildDuplicateQuotePayload(
+  sourceOrder: Order
+): DuplicateQuotePayload {
+  const rawItems = Array.isArray(sourceOrder.items) ? sourceOrder.items : [];
+  const effectiveItems: OrderItem[] =
+    rawItems.length === 1 && rawItems[0].name.includes('|')
+      ? parseSolicitacaoItems(
+          rawItems[0].name,
+          undefined,
+          rawItems[0].unitPrice ?? 0
+        ).map((item) => {
+          const qtyMatch = item.name.match(/^(\d+(?:[.,]\d+)?)\s*[xX×]\s+(.+)$/);
+          if (!qtyMatch) return item;
+          const parsedQty = Number(qtyMatch[1].replace(',', '.'));
+          if (!Number.isFinite(parsedQty) || parsedQty <= 0) return item;
+          return {
+            ...item,
+            quantity: Math.round(parsedQty * 1000) / 1000,
+            name: qtyMatch[2].trim() || item.name,
+          };
+        })
+      : rawItems;
+
+  const clonedItems = cloneOrderItemsForAnotherVehicle(effectiveItems);
+  const rawPartsText = clonedItems
+    .map((it) => `${formatQuantityBr(it.quantity)}x ${it.name}`)
+    .join(' | ');
+
+  const vehicleModel =
+    (sourceOrder.vehicleModel || '').trim() ||
+    (sourceOrder.vehicleInfo || '').trim() ||
+    'Veículo / Equipamento';
+  const vehicleSummary =
+    (sourceOrder.vehicleInfo || '').trim() || vehicleModel;
+
+  return {
+    customer: {
+      name: (sourceOrder.customerName || '').trim() || 'Cliente',
+      whatsapp: (sourceOrder.customerPhone || '').trim(),
+      ...(sourceOrder.customerDocument?.trim()
+        ? { document: sourceOrder.customerDocument.trim() }
+        : {}),
+      ...(sourceOrder.customerContact?.trim()
+        ? { contactName: sourceOrder.customerContact.trim() }
+        : {}),
+      ...(sourceOrder.customerAddress?.trim()
+        ? { address: sourceOrder.customerAddress.trim() }
+        : {}),
+      ...(sourceOrder.customerNeighborhood?.trim()
+        ? { neighborhood: sourceOrder.customerNeighborhood.trim() }
+        : {}),
+      ...(sourceOrder.customerZipCode?.trim()
+        ? { zipCode: sourceOrder.customerZipCode.trim() }
+        : {}),
+      ...(sourceOrder.cityState?.trim()
+        ? { cityState: sourceOrder.cityState.trim() }
+        : {}),
+    },
+    defaults: {
+      ...(sourceOrder.sellerName?.trim()
+        ? { sellerName: sourceOrder.sellerName.trim() }
+        : {}),
+      ...(sourceOrder.paymentTerms?.trim()
+        ? { paymentTerms: sourceOrder.paymentTerms.trim() }
+        : {}),
+      ...(sourceOrder.deliveryLeadTime?.trim()
+        ? { deliveryLeadTime: sourceOrder.deliveryLeadTime.trim() }
+        : {}),
+      freightCost: Math.max(0, Number(sourceOrder.freightCost ?? 0) || 0),
+      discountPercent: Math.min(
+        100,
+        Math.max(0, Number(sourceOrder.discountPercent ?? 0) || 0)
+      ),
+    },
+    vehicles: [
+      {
+        model: vehicleModel,
+        ...(sourceOrder.vehicleEngine?.trim()
+          ? { engine: sourceOrder.vehicleEngine.trim() }
+          : {}),
+        ...(sourceOrder.vehicleYear?.trim()
+          ? { year: sourceOrder.vehicleYear.trim() }
+          : {}),
+        ...(sourceOrder.licensePlate?.trim()
+          ? { licensePlate: sourceOrder.licensePlate.trim().toUpperCase() }
+          : {}),
+        ...(sourceOrder.chassis?.trim()
+          ? { chassis: sourceOrder.chassis.trim().toUpperCase() }
+          : {}),
+        vehicleSummary,
+        items: clonedItems,
+        rawPartsText: rawPartsText || 'Itens duplicados do orçamento original',
+        ...(sourceOrder.notes?.trim() ? { notes: sourceOrder.notes.trim() } : {}),
+      },
+    ],
+    openFirstInPricingModal: true,
+  };
 }
 
 /**

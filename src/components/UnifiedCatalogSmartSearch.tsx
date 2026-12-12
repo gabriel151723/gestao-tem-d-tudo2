@@ -12,8 +12,16 @@ import {
 } from 'lucide-react';
 import {
   formatCurrencyBRL,
+  formatQuantityBr,
+  MIN_LINE_QUANTITY,
+  roundQuantity,
   type Product,
 } from '../erp/erpLogic';
+import {
+  formatDecimalForEdit,
+  parseFlexibleQuantity,
+  sanitizeDecimalInputDraft,
+} from '../erp/numericInputUtils';
 import type { ServiceItem } from '../erp/serviceCatalog';
 import {
   getHighlightSegments,
@@ -100,25 +108,31 @@ export const UnifiedCatalogSmartSearch: React.FC<
   const getQtyInput = (key: string): string =>
     key in qtyInputByKey ? qtyInputByKey[key] : '1';
 
-  const getQty = (key: string): number => {
-    const raw = qtyInputByKey[key];
-    if (raw === undefined || raw.trim() === '') return 1;
-    const parsed = Math.floor(Number(raw));
-    return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
-  };
+  const getQty = (key: string): number =>
+    parseFlexibleQuantity(qtyInputByKey[key], 1);
 
   const handleQtyChange = (key: string, raw: string) => {
-    const digitsOnly = raw.replace(/\D/g, '');
-    setQtyInputByKey((prev) => ({ ...prev, [key]: digitsOnly }));
+    const sanitized = sanitizeDecimalInputDraft(raw);
+    setQtyInputByKey((prev) => ({ ...prev, [key]: sanitized }));
   };
 
   const handleQtyBlur = (key: string) => {
-    setQtyInputByKey((prev) => ({ ...prev, [key]: String(getQty(key)) }));
+    setQtyInputByKey((prev) => ({
+      ...prev,
+      [key]: formatDecimalForEdit(getQty(key)),
+    }));
   };
 
   const stepQty = (key: string, delta: number) => {
-    const next = Math.max(1, getQty(key) + delta);
-    setQtyInputByKey((prev) => ({ ...prev, [key]: String(next) }));
+    const current = getQty(key);
+    const next = roundQuantity(
+      Math.max(MIN_LINE_QUANTITY, current + delta),
+      4
+    );
+    setQtyInputByKey((prev) => ({
+      ...prev,
+      [key]: formatDecimalForEdit(next),
+    }));
   };
 
   const triggerAddedFeedback = (key: string) => {
@@ -436,8 +450,8 @@ export const UnifiedCatalogSmartSearch: React.FC<
                               {prod.madeToOrder
                                 ? 'Sob Encomenda'
                                 : prod.stock > 0
-                                  ? `Estoque: ${prod.stock} un.`
-                                  : 'Sem estoque (0 un.)'}
+                                  ? `Estoque: ${formatQuantityBr(prod.stock)} ${prod.fiscalUnit || 'un.'}`
+                                  : `Sem estoque (0 ${prod.fiscalUnit || 'un.'})`}
                             </span>
                           </div>
 
@@ -539,13 +553,21 @@ export const UnifiedCatalogSmartSearch: React.FC<
                               id={`smart-qty-${itemKey}`}
                               data-testid={`smart-qty-part-${prod.id}`}
                               type="text"
-                              inputMode="numeric"
+                              inputMode="decimal"
                               value={getQtyInput(itemKey)}
+                              onFocus={(e) => e.currentTarget.select()}
                               onChange={(e) =>
                                 handleQtyChange(itemKey, e.target.value)
                               }
                               onBlur={() => handleQtyBlur(itemKey)}
-                              className="w-12 h-8 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-md px-1.5 text-xs font-mono text-white text-center outline-none tabular-nums"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleAddPartClick(prod);
+                                }
+                              }}
+                              title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
+                              className="w-16 h-8 bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-md px-1.5 text-xs font-mono text-white text-center outline-none tabular-nums"
                             />
                             <button
                               type="button"
@@ -688,13 +710,21 @@ export const UnifiedCatalogSmartSearch: React.FC<
                             id={`smart-qty-${itemKey}`}
                             data-testid={`smart-qty-service-${svc.id}`}
                             type="text"
-                            inputMode="numeric"
+                            inputMode="decimal"
                             value={getQtyInput(itemKey)}
+                            onFocus={(e) => e.currentTarget.select()}
                             onChange={(e) =>
                               handleQtyChange(itemKey, e.target.value)
                             }
                             onBlur={() => handleQtyBlur(itemKey)}
-                            className="w-12 h-8 bg-[#0B0F17] border border-slate-700 focus:border-cyan-500 rounded-md px-1.5 text-xs font-mono text-white text-center outline-none tabular-nums"
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddServiceClick(svc);
+                              }
+                            }}
+                            title="Digite qualquer quantidade (ex.: 1, 2,5 ou 10)"
+                            className="w-16 h-8 bg-[#0B0F17] border border-slate-700 focus:border-cyan-500 rounded-md px-1.5 text-xs font-mono text-white text-center outline-none tabular-nums"
                           />
                           <button
                             type="button"

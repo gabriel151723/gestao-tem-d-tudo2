@@ -22,15 +22,20 @@ import {
   validateStatusTransition,
 } from './canonicalContract';
 import {
+  MIN_LINE_QUANTITY,
   buildValidatedWhatsAppLink,
   calculateProposalFinancials,
   ensureQuoteLineId,
+  formatQuantityBr,
   fromCents,
+  parseStrictFiniteNumber,
+  roundQuantity,
   toCents,
   validateBrazilianWhatsAppPhone,
 } from './pricingAndWhatsApp';
 import { smartSearchProducts } from './smartSearch';
 import { formatPaymentDetailsSummary } from './serviceCatalog';
+import { parseFlexibleQuantity } from './numericInputUtils';
 
 export {
   ACTIVE_CANONICAL_STATUSES,
@@ -52,6 +57,10 @@ export {
   type CanonicalQuoteRecord,
   type CanonicalQuoteStatus,
   type CanonicalSyncMeta,
+  MIN_LINE_QUANTITY,
+  formatQuantityBr,
+  parseStrictFiniteNumber,
+  roundQuantity,
 };
 
 export const PRODUCTS_STORAGE_KEY = 'mangueiras_products_db';
@@ -622,17 +631,22 @@ export function decodeApplicationVehicleMeta(
 }
 
 /**
- * Garante estritamente apenas os 9 campos permitidos pelas regras de segurança
+ * Garante estritamente apenas os campos públicos permitidos pelas regras de segurança
  * da coleção "products" no Firestore compartilhado com a Landing Page,
  * incorporando Modelo, Ano, Placa e Chassi de forma estruturada.
+ *
+ * IMPORTANTE: `costPrice` (custo interno de compra) NÃO é mais gravado na coleção pública
+ * `products` — ele é salvo exclusivamente na coleção privada `product_internal_costs/{id}`.
+ * Já `referencePrice` (preço real de venda/referência) é persistido quando > 0.
  */
 export function toFirestoreProductPayload(
   input: Partial<Product> & { sku: string; name: string }
 ): FirestoreProductPayload {
   const cleanId = sanitizeDocumentId(input.id || input.sku).slice(0, 128);
+  const rawStock = parseStrictFiniteNumber(input.stock ?? 0);
   const safeStock = Math.min(
     1000000,
-    Math.max(0, Math.floor(Number(input.stock ?? 0) || 0))
+    Math.max(0, roundQuantity(rawStock !== null ? rawStock : 0, 4))
   );
   const encodedApplicationRaw = encodeApplicationWithVehicleMeta({
     application: input.application,
@@ -662,11 +676,13 @@ export function toFirestoreProductPayload(
     payload.madeToOrder = true;
   }
   if (
-    typeof input.costPrice === 'number' &&
-    Number.isFinite(input.costPrice) &&
-    input.costPrice >= 0
+    typeof input.referencePrice === 'number' &&
+    Number.isFinite(input.referencePrice) &&
+    input.referencePrice > 0
   ) {
-    payload.costPrice = fromCents(toCents(Math.min(10000000, input.costPrice)));
+    payload.referencePrice = fromCents(
+      toCents(Math.min(10000000, input.referencePrice))
+    );
   }
   if (typeof input.brand === 'string' && input.brand.trim().length > 0) {
     payload.brand = input.brand.trim().slice(0, 80);
@@ -711,6 +727,49 @@ export function toFirestoreProductPayload(
   return payload;
 }
 
+export interface FirestoreProductInternalCostPayload {
+  productId: string;
+  costPrice: number;
+  updatedAt: string;
+  updatedByUid: string;
+  updatedByEmail?: string;
+  notes?: string;
+}
+
+/**
+ * Serializa o documento privado de custo interno para `product_internal_costs/{productId}`
+ * respeitando estritamente `isValidProductInternalCost` em `firestore.rules`.
+ */
+export function toFirestoreProductInternalCostPayload(input: {
+  productId: string;
+  costPrice: number;
+  updatedByUid: string;
+  updatedByEmail?: string;
+  notes?: string;
+  updatedAt?: string;
+}): FirestoreProductInternalCostPayload {
+  const cleanId = sanitizeDocumentId(input.productId).slice(0, 128);
+  const safeCost = fromCents(
+    toCents(Math.min(10000000, Math.max(0, Number(input.costPrice) || 0)))
+  );
+  const payload: FirestoreProductInternalCostPayload = {
+    productId: cleanId,
+    costPrice: safeCost,
+    updatedAt: (input.updatedAt || new Date().toISOString()).trim().slice(0, 80),
+    updatedByUid: String(input.updatedByUid || '').trim().slice(0, 128),
+  };
+  if (
+    typeof input.updatedByEmail === 'string' &&
+    input.updatedByEmail.trim().length >= 3
+  ) {
+    payload.updatedByEmail = input.updatedByEmail.trim().slice(0, 200);
+  }
+  if (typeof input.notes === 'string' && input.notes.trim().length > 0) {
+    payload.notes = input.notes.trim().slice(0, 500);
+  }
+  return payload;
+}
+
 export const CATEGORY_DEFAULT_UNIT_COST: Record<string, number> = {
   'Linha Pesada / Diesel (Caminhões e Ônibus)': 620.0,
   'Máquinas Pesadas & Agrícolas (Tratores, Guindastes, Motoniveladoras)': 780.0,
@@ -722,37 +781,36 @@ export const CATEGORY_DEFAULT_UNIT_COST: Record<string, number> = {
 
 export const DEFAULT_WAREHOUSE_CAPACITY_UNITS = 250;
 
+/**
+ * Retorna o valor unitário real do produto para avaliação de estoque:
+ * prioriza `referencePrice` real (> 0), depois `costPrice` real (> 0), e caso nenhum
+ * tenha sido informado retorna `0` (nunca inventa preços fictícios por categoria).
+ */
 export function getEstimatedProductUnitValue(product: Partial<Product>): number {
   const explicitPrice = Number(product.referencePrice ?? 0);
   if (Number.isFinite(explicitPrice) && explicitPrice > 0) {
-    return explicitPrice;
+    return fromCents(toCents(explicitPrice));
   }
-  const skuKey = String(product.sku || product.id || '').trim().toUpperCase();
-  const knownProduct = INITIAL_PRODUCTS.find(
-    (p) => p.sku.toUpperCase() === skuKey || p.id.toUpperCase() === skuKey
-  );
-  if (knownProduct?.referencePrice && knownProduct.referencePrice > 0) {
-    return knownProduct.referencePrice;
+  const explicitCost = Number(product.costPrice ?? 0);
+  if (Number.isFinite(explicitCost) && explicitCost > 0) {
+    return fromCents(toCents(explicitCost));
   }
-  const categoryCost = product.category
-    ? CATEGORY_DEFAULT_UNIT_COST[product.category]
-    : undefined;
-  return categoryCost ?? 450.0;
+  return 0;
 }
 
 export function normalizeFirestoreProduct(
   docId: string,
   raw: Record<string, unknown>
 ): Product {
-  const stockNum = Math.max(0, Number(raw.stock ?? 0) || 0);
+  const stockNum = roundQuantity(Math.max(0, Number(raw.stock ?? 0) || 0), 4);
   const id = String(raw.id || docId);
   const sku = String(raw.sku || docId);
   const category = String(raw.category || VEHICLE_CATEGORIES[0]);
   const rawPrice = Number(raw.referencePrice ?? raw.unitPrice ?? 0);
   const referencePrice =
     Number.isFinite(rawPrice) && rawPrice > 0
-      ? rawPrice
-      : getEstimatedProductUnitValue({ id, sku, category });
+      ? fromCents(toCents(rawPrice))
+      : undefined;
 
   const decoded = decodeApplicationVehicleMeta(
     String(raw.application || ''),
@@ -845,7 +903,7 @@ export function normalizeFirestoreProduct(
       raw.madeToOrder === true
         ? 'Sob Encomenda'
         : getStockStatusFromQuantity(stockNum),
-    referencePrice,
+    ...(typeof referencePrice === 'number' ? { referencePrice } : {}),
     vehicleModel,
     vehicleYear,
     licensePlate,
@@ -895,7 +953,10 @@ export function normalizeFirestoreOrder(
         : typeof it?.descricao === 'string' && it.descricao.trim()
           ? { description: it.descricao.trim().slice(0, 500) }
           : {}),
-      quantity: Math.max(1, Number(it?.quantity ?? it?.qty ?? 1) || 1),
+      quantity: parseFlexibleQuantity(
+        it?.quantity ?? it?.qty,
+        1
+      ),
       unitPrice: Number(it?.unitPrice ?? it?.price ?? 0) || 0,
       ...(it?.itemType === 'service' ? { itemType: 'service' as const, madeToOrder: true } : {}),
       ...(typeof it?.brand === 'string' && it.brand ? { brand: it.brand } : {}),
@@ -912,7 +973,7 @@ export function normalizeFirestoreOrder(
       {
         sku: 'COTACAO-LP',
         name: raw.itemsSummary.trim(),
-        quantity: Math.max(1, Number(raw.itemsCount ?? 1) || 1),
+        quantity: parseFlexibleQuantity(raw.itemsCount, 1),
         unitPrice: 0,
       },
     ];
@@ -923,7 +984,7 @@ export function normalizeFirestoreOrder(
       {
         sku: String(raw.sku || 'MNG-ITEM'),
         name: String(raw.productName || raw.itemsText || 'Itens solicitados via Landing Page'),
-        quantity: Math.max(1, Number(raw.itemsCount ?? 1) || 1),
+        quantity: parseFlexibleQuantity(raw.itemsCount, 1),
         unitPrice: 0,
       },
     ];
@@ -1337,6 +1398,8 @@ export function validateProductInput(input: {
   chassis?: string;
   application?: string;
   stock?: string | number;
+  costPrice?: string | number;
+  referencePrice?: string | number;
 }): ValidationResult {
   const errors: Record<string, string> = {};
 
@@ -1461,16 +1524,45 @@ export function validateProductInput(input: {
       'A aplicação detalhada deve ter no máximo 600 caracteres.';
   }
 
-  const parsedStock = Number(input.stock ?? 0);
+  const isStockEmpty =
+    input.stock === undefined ||
+    input.stock === null ||
+    (typeof input.stock === 'string' && input.stock.trim() === '');
+  const parsedStock = isStockEmpty ? null : parseStrictFiniteNumber(input.stock);
   if (
-    input.stock === '' ||
-    Number.isNaN(parsedStock) ||
+    isStockEmpty ||
+    parsedStock === null ||
     !Number.isFinite(parsedStock) ||
     parsedStock < 0
   ) {
-    errors.stock = 'O estoque deve ser um número inteiro maior ou igual a 0.';
+    errors.stock =
+      'O estoque deve ser um número maior ou igual a 0 (aceita decimais como 1,5).';
   } else if (parsedStock > 1000000) {
     errors.stock = 'O estoque máximo permitido por item é 1.000.000 unidades.';
+  }
+
+  if (
+    input.costPrice !== undefined &&
+    input.costPrice !== null &&
+    String(input.costPrice).trim() !== ''
+  ) {
+    const parsedCost = parseStrictFiniteNumber(input.costPrice);
+    if (parsedCost === null || parsedCost < 0 || parsedCost > 10000000) {
+      errors.costPrice =
+        'Informe um custo interno válido (maior ou igual a zero, ex.: 145,50).';
+    }
+  }
+
+  if (
+    input.referencePrice !== undefined &&
+    input.referencePrice !== null &&
+    String(input.referencePrice).trim() !== ''
+  ) {
+    const parsedRef = parseStrictFiniteNumber(input.referencePrice);
+    if (parsedRef === null || parsedRef < 0 || parsedRef > 10000000) {
+      errors.referencePrice =
+        'Informe um preço de venda válido (maior ou igual a zero, ex.: 229,90).';
+    }
   }
 
   return {
@@ -1792,9 +1884,12 @@ export function calculateDashboardMetrics(
   nowMs: number = Date.now()
 ): DashboardMetrics {
   const totalProducts = products.length;
-  const totalUnitsInStock = products.reduce(
-    (sum, p) => sum + Math.max(0, Number(p.stock) || 0),
-    0
+  const totalUnitsInStock = roundQuantity(
+    products.reduce(
+      (sum, p) => sum + Math.max(0, Number(p.stock) || 0),
+      0
+    ),
+    4
   );
   const availableProducts = products.filter(
     (p) => !p.madeToOrder && (p.stock ?? 0) > 0
@@ -1931,9 +2026,12 @@ export function calculateDashboardMetrics(
   const categoryBreakdown: CategoryStockItem[] = allCategories.map((category) => {
     const categoryProducts = products.filter((p) => p.category === category);
     const count = categoryProducts.length;
-    const totalStock = categoryProducts.reduce(
-      (acc, p) => acc + Math.max(0, Number(p.stock) || 0),
-      0
+    const totalStock = roundQuantity(
+      categoryProducts.reduce(
+        (acc, p) => acc + Math.max(0, Number(p.stock) || 0),
+        0
+      ),
+      4
     );
     const percentage =
       totalProducts > 0 ? Math.round((count / totalProducts) * 100) : 0;
@@ -2010,7 +2108,11 @@ export function calculateQuoteTotals(
       item.unitPrice ??
       0;
     const safeUnit = Number.isFinite(Number(rawUnit)) && Number(rawUnit) >= 0 ? Number(rawUnit) : 0;
-    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    const rawQty = Number(item.quantity);
+    const qty =
+      Number.isFinite(rawQty) && rawQty > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+        : 1;
     return {
       lineId,
       sku: item.sku,
@@ -2107,8 +2209,12 @@ export function generateWhatsAppQuoteMessage(
       item.unitPrice ??
       0;
     const safeUnit = Number.isFinite(Number(rawUnit)) && Number(rawUnit) >= 0 ? Number(rawUnit) : 0;
-    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    const lineTotalCents = toCents(safeUnit) * qty;
+    const rawQty = Number(item.quantity);
+    const qty =
+      Number.isFinite(rawQty) && rawQty > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+        : 1;
+    const lineTotalCents = Math.round(toCents(safeUnit) * qty);
     const lineTotal = fromCents(lineTotalCents);
     if (item.itemType === 'service') {
       servicesSubtotalCents += lineTotalCents;
@@ -2128,8 +2234,8 @@ export function generateWhatsAppQuoteMessage(
     const typeTag = item.itemType === 'service' ? '[SERVIÇO] ' : '';
     const mtoTag =
       item.itemType !== 'service' && item.madeToOrder ? ' (Sob Encomenda)' : '';
-    if (qty > 1 && !/\(\s*Qtd:/i.test(cleanName)) {
-      return `• ${idx + 1}. ${typeTag}${skuLabel}${cleanName}${mtoTag} (${qty} un.): *${formatCurrencyBRL(lineTotal)}*`;
+    if (qty !== 1 && !/\(\s*Qtd:/i.test(cleanName)) {
+      return `• ${idx + 1}. ${typeTag}${skuLabel}${cleanName}${mtoTag} (${formatQuantityBr(qty)} un.): *${formatCurrencyBRL(lineTotal)}*`;
     }
     return `• ${idx + 1}. ${typeTag}${skuLabel}${cleanName}${mtoTag}: *${formatCurrencyBRL(lineTotal)}*`;
   });
@@ -2621,10 +2727,14 @@ export function buildSolicitacaoWhatsAppLink(
 
   const itemLines = parsedItems.map((it, idx) => {
     const val = Number(it.unitPrice ?? 0);
-    const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
-    const lineTotal = fromCents(toCents(val) * qty);
+    const rawQty = Number(it.quantity);
+    const qty =
+      Number.isFinite(rawQty) && rawQty > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+        : 1;
+    const lineTotal = fromCents(Math.round(toCents(val) * qty));
     const skuTag = it.catalogSku ? `[${it.catalogSku}] ` : '';
-    const qtyTag = qty > 1 ? ` (${qty} un.)` : '';
+    const qtyTag = qty !== 1 ? ` (${formatQuantityBr(qty)} un.)` : '';
     const mtoTag = it.madeToOrder ? ' (Sob Encomenda)' : '';
     if (lineTotal > 0) {
       return `• ${idx + 1}. ${skuTag}${it.name}${mtoTag}${qtyTag}: *${formatCurrencyBRL(lineTotal)}*`;
@@ -2632,13 +2742,14 @@ export function buildSolicitacaoWhatsAppLink(
     return `• ${idx + 1}. ${skuTag}${it.name}${mtoTag}${qtyTag}`;
   });
 
-  const subtotalPecasCents = parsedItems.reduce(
-    (acc, it) =>
-      acc +
-      toCents(Math.max(0, Number(it.unitPrice) || 0)) *
-        Math.max(1, Math.floor(Number(it.quantity) || 1)),
-    0
-  );
+  const subtotalPecasCents = parsedItems.reduce((acc, it) => {
+    const rawQty = Number(it.quantity);
+    const qty =
+      Number.isFinite(rawQty) && rawQty > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+        : 1;
+    return acc + Math.round(toCents(Math.max(0, Number(it.unitPrice) || 0)) * qty);
+  }, 0);
   const subtotalPecas = fromCents(subtotalPecasCents);
   const effectiveFinal =
     hasIndividualPrices
@@ -2942,7 +3053,11 @@ export function normalizeSolicitacaoOrcamento(
       const itemObj = entry as Record<string, unknown>;
       const sku = String(itemObj.sku || `PECA-${i + 1}`).trim();
       const name = String(itemObj.name || 'Peça solicitada').trim();
-      const quantity = Math.max(1, Math.floor(Number(itemObj.quantity ?? 1) || 1));
+      const rawQty = Number(itemObj.quantity ?? 1);
+      const quantity =
+        Number.isFinite(rawQty) && rawQty > 0
+          ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+          : 1;
       const unitPrice = Math.max(0, Number(itemObj.unitPrice ?? 0) || 0);
       cleanList.push({
         sku,
@@ -3030,10 +3145,13 @@ export function toFirestoreSolicitacaoPayload(
       : undefined;
   const safeProposalItems =
     Array.isArray(sol.itens_proposta) && sol.itens_proposta.length > 0
-      ? sol.itens_proposta.slice(0, 100).map((it, idx) => ({
+      ? sol.itens_proposta.slice(0, 300).map((it, idx) => ({
           sku: String(it.sku || `PECA-${idx + 1}`).trim().slice(0, 64),
           name: String(it.name || 'Peça solicitada').trim().slice(0, 200),
-          quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+          quantity:
+            Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+              ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+              : 1,
           unitPrice: Math.max(0, Number(Number(it.unitPrice ?? 0).toFixed(2)) || 0),
           ...(it.itemType === 'service' ? { itemType: 'service', madeToOrder: true } : {}),
           ...(it.brand ? { brand: String(it.brand).trim().slice(0, 60) } : {}),
@@ -3099,11 +3217,14 @@ export function toFirestoreSolicitacaoPayload(
 export function toFirestoreOrderPayload(order: Order): Record<string, unknown> {
   const cleanId = sanitizeDocumentId(order.id).slice(0, 128);
   const safeItems = (Array.isArray(order.items) ? order.items : [])
-    .slice(0, 100)
+    .slice(0, 300)
     .map((it, idx) => ({
       sku: String(it.sku || `ITEM-${idx + 1}`).trim().slice(0, 64),
       name: String(it.name || 'Peça solicitada').trim().slice(0, 200),
-      quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+      quantity:
+        Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+          ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+          : 1,
       unitPrice: Math.max(0, Number(Number(it.unitPrice ?? 0).toFixed(2)) || 0),
       ...(it.itemType === 'service' ? { itemType: 'service', madeToOrder: true } : {}),
       ...(it.brand ? { brand: String(it.brand).trim().slice(0, 60) } : {}),
@@ -3116,13 +3237,16 @@ export function toFirestoreOrderPayload(order: Order): Record<string, unknown> {
         : {}),
     }));
 
-  const calculatedItemsCount = safeItems.reduce(
-    (acc, it) => acc + Math.max(1, it.quantity || 1),
-    0
+  const calculatedItemsCount = roundQuantity(
+    safeItems.reduce((acc, it) => acc + Math.max(MIN_LINE_QUANTITY, it.quantity || 1), 0),
+    4
   );
   const itemsCount = Math.min(
     10000,
-    Math.max(1, Math.floor(Number(order.itemsCount || calculatedItemsCount) || 1))
+    Math.max(
+      1,
+      roundQuantity(Number(order.itemsCount || calculatedItemsCount) || 1, 4)
+    )
   );
   const freightCost = Math.min(
     10000000,
@@ -3208,7 +3332,20 @@ export function convertSolicitacaoToCompletedOrder(
     customerPhone: formatWhatsAppNumber55(solicitacao.whatsapp),
     cityState: 'Atendimento Direto / WhatsApp',
     vehicleInfo: solicitacao.dados_veiculo,
-    itemsCount: parsedItems.reduce((acc, it) => acc + Math.max(1, it.quantity || 1), 0),
+    itemsCount: Math.max(
+      1,
+      roundQuantity(
+        parsedItems.reduce(
+          (acc, it) =>
+            acc +
+            (Number.isFinite(it.quantity) && it.quantity >= MIN_LINE_QUANTITY
+              ? it.quantity
+              : 1),
+          0
+        ),
+        4
+      )
+    ),
     items: parsedItems,
     status: 'Venda Concluída',
     canonicalStatus: 'venda_concluida',
@@ -3311,7 +3448,20 @@ export function convertSolicitacaoToOrderForPricing(
     customerPhone: formatWhatsAppNumber55(solicitacao.whatsapp),
     cityState: 'Solicitação Direta / Landing Page',
     vehicleInfo: solicitacao.dados_veiculo,
-    itemsCount: parsedItems.reduce((acc, it) => acc + Math.max(1, it.quantity || 1), 0),
+    itemsCount: Math.max(
+      1,
+      roundQuantity(
+        parsedItems.reduce(
+          (acc, it) =>
+            acc +
+            (Number.isFinite(it.quantity) && it.quantity >= MIN_LINE_QUANTITY
+              ? it.quantity
+              : 1),
+          0
+        ),
+        4
+      )
+    ),
     items: parsedItems,
     status: mappedStatus,
     canonicalStatus: resolvedCanonicalStatus,
@@ -4450,7 +4600,11 @@ export function deductCatalogStockForOrder(
 
   for (const item of items) {
     if (item.madeToOrder || item.itemType === 'service') continue;
-    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    const rawQty = Number(item.quantity);
+    const qty =
+      Number.isFinite(rawQty) && rawQty > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+        : 1;
     const candidateKeys = [
       item.catalogProductId,
       item.catalogSku,
@@ -4467,7 +4621,10 @@ export function deductCatalogStockForOrder(
 
     if (matchedProduct && !matchedProduct.madeToOrder && !matchedProduct.demo) {
       const key = matchedProduct.id;
-      qtyByProductKey.set(key, (qtyByProductKey.get(key) || 0) + qty);
+      qtyByProductKey.set(
+        key,
+        roundQuantity((qtyByProductKey.get(key) || 0) + qty, 4)
+      );
     }
   }
 
@@ -4483,7 +4640,7 @@ export function deductCatalogStockForOrder(
   for (const [productId, requestedQty] of qtyByProductKey.entries()) {
     const product = products.find((p) => p.id === productId);
     if (!product) continue;
-    const available = Math.max(0, Math.floor(Number(product.stock) || 0));
+    const available = roundQuantity(Math.max(0, Number(product.stock) || 0), 4);
     if (requestedQty > available) {
       return {
         updatedProducts: products,
@@ -4500,8 +4657,8 @@ export function deductCatalogStockForOrder(
     const toDeduct = qtyByProductKey.get(product.id);
     if (!toDeduct || toDeduct <= 0) return product;
 
-    const previousStock = Math.max(0, Math.floor(Number(product.stock) || 0));
-    const newStock = previousStock - toDeduct;
+    const previousStock = roundQuantity(Math.max(0, Number(product.stock) || 0), 4);
+    const newStock = roundQuantity(Math.max(0, previousStock - toDeduct), 4);
     const updatedItem: Product = {
       ...product,
       stock: newStock,

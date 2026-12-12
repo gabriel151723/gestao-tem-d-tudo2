@@ -12,6 +12,8 @@ import {
   numberToPortugueseCurrencyWords,
   type PublicBidItem,
 } from './biddingModule';
+import { formatPdfQuantity, parseFlexibleQuantity } from './numericInputUtils';
+import { fromCents, toCents } from './pricingAndWhatsApp';
 
 export interface BidProposalPdfRow {
   itemNumber: string;
@@ -99,9 +101,9 @@ export function buildBidProposalPdfModel(
   const financials = calculateBidFinancials(bid.items);
 
   const rows: BidProposalPdfRow[] = bid.items.map((item, idx) => {
-    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    const qty = parseFlexibleQuantity(item.quantity, 1);
     const unitVal = Math.max(0, Number(item.bidUnitPrice) || 0);
-    const lineTotal = unitVal * qty;
+    const lineTotal = fromCents(Math.round(toCents(unitVal) * qty));
     return {
       itemNumber: toPdfUpper(item.itemNumber || String(idx + 1).padStart(2, '0')),
       description: toPdfUpper(item.description),
@@ -109,7 +111,7 @@ export function buildBidProposalPdfModel(
         item.brandModel || (item.itemType === 'service' ? 'SERVIÇO' : 'CONFORME EDITAL')
       ),
       unit: toPdfUpper(item.unit || 'UN'),
-      quantityFormatted: String(qty).padStart(2, '0'),
+      quantityFormatted: formatPdfQuantity(qty),
       unitPriceFormatted: formatMoneyBRL(unitVal),
       lineTotalFormatted: formatMoneyBRL(lineTotal),
     };

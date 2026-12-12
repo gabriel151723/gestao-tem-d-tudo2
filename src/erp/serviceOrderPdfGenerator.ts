@@ -8,6 +8,8 @@ import {
   calculateServiceOrderFinancials,
   type ServiceOrderRecord,
 } from './serviceOrderModule';
+import { formatPdfQuantity, parseFlexibleQuantity } from './numericInputUtils';
+import { fromCents, toCents } from './pricingAndWhatsApp';
 
 /**
  * Gera e baixa o PDF oficial da Ordem de Serviço (OS) para impressão na oficina,
@@ -134,15 +136,19 @@ export function generateServiceOrderPdf(
   }
 
   // Tabela de Peças e Serviços
-  const tableRows = os.items.map((item, idx) => [
-    String(idx + 1).padStart(2, '0'),
-    item.itemType === 'service' ? 'SERVIÇO' : 'PEÇA',
-    item.sku || '—',
-    `${item.description.toUpperCase()}${item.brand ? ` (${item.brand.toUpperCase()})` : ''}`,
-    String(item.quantity).padStart(2, '0'),
-    formatCurrencyBRL(item.unitPrice),
-    formatCurrencyBRL(item.unitPrice * item.quantity),
-  ]);
+  const tableRows = os.items.map((item, idx) => {
+    const qty = parseFlexibleQuantity(item.quantity, 1);
+    const lineTotal = fromCents(Math.round(toCents(item.unitPrice) * qty));
+    return [
+      String(idx + 1).padStart(2, '0'),
+      item.itemType === 'service' ? 'SERVIÇO' : 'PEÇA',
+      item.sku || '—',
+      `${item.description.toUpperCase()}${item.brand ? ` (${item.brand.toUpperCase()})` : ''}`,
+      formatPdfQuantity(qty),
+      formatCurrencyBRL(item.unitPrice),
+      formatCurrencyBRL(lineTotal),
+    ];
+  });
 
   autoTable(doc, {
     startY: y,

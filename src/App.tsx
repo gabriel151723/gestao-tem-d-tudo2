@@ -67,12 +67,16 @@ import {
   calculateDashboardMetrics,
   createSystemEvent,
   toFirestoreProductPayload,
+  toFirestoreProductInternalCostPayload,
   normalizeFirestoreProduct,
   normalizeFirestoreOrder,
   normalizeSolicitacaoOrcamento,
   convertSolicitacaoToOrderForPricing,
   getStockStatusFromQuantity,
   formatCurrencyBRL,
+  formatQuantityBr,
+  roundQuantity,
+  MIN_LINE_QUANTITY,
   getLocalDateKeyYYYYMMDD,
   generateProductsCsv,
   generateOrdersCsv,
@@ -131,6 +135,7 @@ import {
 } from './erp/canonicalSyncEngine';
 import {
   buildBatchIdFromBaseCode,
+  buildDuplicateQuotePayload,
   formatBatchVehicleProtocol,
   formatBatchVehicleQuoteId,
   getBatchSiblingOrders,
@@ -252,10 +257,16 @@ const ServiceOrdersView = lazy(() =>
 );
 import {
   FINANCIAL_ENTRIES_STORAGE_KEY,
+  getTodayIsoDate,
   isFinancialEntryOverdue,
   normalizeFirestoreFinancialEntry,
+  planBidFinancialSync,
+  planOrderFinancialSync,
+  planPurchaseInvoiceFinancialSync,
+  planServiceOrderFinancialSync,
   toFirestoreFinancialEntryPayload,
   type FinancialEntry,
+  type FinancialSyncPlan,
 } from './erp/financialModule';
 import {
   SERVICE_ORDERS_STORAGE_KEY,
@@ -265,19 +276,32 @@ import {
   type ServiceOrderRecord,
   type ServiceOrderStatus,
 } from './erp/serviceOrderModule';
+import {
+  findLinkedOrderById,
+  planLinkedBidsSyncFromOrderStatus,
+  planLinkedOrderTransitionFromBidStatus,
+  planLinkedOrderTransitionFromServiceOrderStatus,
+  planLinkedServiceOrdersSyncFromOrderStatus,
+} from './erp/crossModuleStatusSync';
 import type {
   ConfirmPurchaseXmlPayload,
   ConfirmPurchaseXmlResult,
 } from './components/PurchaseXmlImportView';
 import {
   PURCHASE_INVOICES_STORAGE_KEY,
+  SUPPLIER_PRODUCT_LINKS_STORAGE_KEY,
   buildPurchaseInvoiceDocId,
+  buildSupplierProductLinkId,
   computeEffectiveUnitCost,
   computeStockUnitsAdded,
   normalizeFirestorePurchaseInvoice,
+  normalizeFirestoreSupplierProductLink,
+  planPurchaseInvoiceStockReversal,
   toFirestorePurchaseInvoicePayload,
+  toFirestoreSupplierProductLinkPayload,
   type PurchaseInvoiceItemRecord,
   type PurchaseInvoiceRecord,
+  type SupplierProductLink,
 } from './erp/nfeXmlImporter';
 import {
   CERTIFICATES_STORAGE_KEY,
@@ -605,7 +629,7 @@ export default function App() {
   };
 
   // Cache local apenas para leitura rápida inicial; fonte oficial é sempre o Firestore
-  const [products, setProducts] = useState<Product[]>(() => {
+  const [rawProducts, setRawProducts] = useState<Product[]>(() => {
     try {
       const saved = localStorage.getItem(PRODUCTS_STORAGE_KEY);
       if (saved) {
@@ -630,6 +654,25 @@ export default function App() {
     }
   });
 
+  // Custos internos de compra mantidos exclusivamente na coleção privada `product_internal_costs` (somente admin)
+  const [privateProductCosts, setPrivateProductCosts] = useState<
+    Record<string, number>
+  >({});
+
+  const products = useMemo<Product[]>(() => {
+    if (Object.keys(privateProductCosts).length === 0) return rawProducts;
+    return rawProducts.map((prod) => {
+      const privateCost =
+        privateProductCosts[prod.id] ?? privateProductCosts[prod.sku];
+      if (typeof privateCost === 'number' && Number.isFinite(privateCost)) {
+        return prod.costPrice === privateCost
+          ? prod
+          : { ...prod, costPrice: privateCost };
+      }
+      return prod;
+    });
+  }, [rawProducts, privateProductCosts]);
+
   const [productCodeLastNumber, setProductCodeLastNumber] = useState<number>(
     () => {
       try {
@@ -641,9 +684,9 @@ export default function App() {
           Number.isFinite(parsedCounter) && parsedCounter > 0
             ? parsedCounter
             : 0;
-        return getHighestSequentialProductCode(products, safeCounter);
+        return getHighestSequentialProductCode(rawProducts, safeCounter);
       } catch {
-        return getHighestSequentialProductCode(products, 0);
+        return getHighestSequentialProductCode(rawProducts, 0);
       }
     }
   );
@@ -821,6 +864,21 @@ export default function App() {
     }
   });
 
+  const [supplierLinks, setSupplierLinks] = useState<SupplierProductLink[]>(
+    () => {
+      try {
+        const saved = localStorage.getItem(SUPPLIER_PRODUCT_LINKS_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    }
+  );
+
   const [financialEntries, setFinancialEntries] = useState<FinancialEntry[]>(
     () => {
       try {
@@ -835,6 +893,10 @@ export default function App() {
       }
     }
   );
+  const latestFinancialEntriesRef = useRef<FinancialEntry[]>(financialEntries);
+  useEffect(() => {
+    latestFinancialEntriesRef.current = financialEntries;
+  }, [financialEntries]);
 
   const [serviceOrders, setServiceOrders] = useState<ServiceOrderRecord[]>(
     () => {
@@ -2110,6 +2172,42 @@ export default function App() {
       }
     );
 
+    const supplierLinksQuery = query(
+      collection(db, 'supplier_product_links'),
+      where('conversionFactor', '>', 0),
+      limit(500)
+    );
+
+    const unsubscribeSupplierLinks = onSnapshot(
+      supplierLinksQuery,
+      (snapshot) => {
+        const loaded: SupplierProductLink[] = [];
+        snapshot.forEach((docSnap) => {
+          const parsed = normalizeFirestoreSupplierProductLink(
+            docSnap.id,
+            docSnap.data() as Record<string, unknown>
+          );
+          if (parsed) loaded.push(parsed);
+        });
+        setSupplierLinks(loaded);
+        try {
+          localStorage.setItem(
+            SUPPLIER_PRODUCT_LINKS_STORAGE_KEY,
+            JSON.stringify(loaded)
+          );
+        } catch {
+          // Ignore storage quota
+        }
+      },
+      (error) => {
+        reportFirestoreError(
+          error,
+          OperationType.LIST,
+          'supplier_product_links'
+        );
+      }
+    );
+
     const financialEntriesQuery = query(
       collection(db, 'financial_entries'),
       where('type', 'in', ['receivable', 'payable']),
@@ -2261,7 +2359,7 @@ export default function App() {
         setFirestoreConnected(true);
         initialProductsLoadedRef.current = true;
         if (snapshot.empty) {
-          setProducts([]);
+          setRawProducts([]);
           try {
             localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify([]));
           } catch {
@@ -2319,7 +2417,7 @@ export default function App() {
           });
         }
 
-        setProducts(loadedProducts);
+        setRawProducts(loadedProducts);
         try {
           localStorage.setItem(
             PRODUCTS_STORAGE_KEY,
@@ -2332,6 +2430,35 @@ export default function App() {
       },
       (error) => {
         reportFirestoreError(error, OperationType.LIST, 'products');
+      }
+    );
+
+    const productInternalCostsQuery = query(
+      collection(db, 'product_internal_costs'),
+      where('costPrice', '>=', 0),
+      limit(500)
+    );
+
+    const unsubscribeProductInternalCosts = onSnapshot(
+      productInternalCostsQuery,
+      (snapshot) => {
+        const nextCosts: Record<string, number> = {};
+        for (const docSnap of snapshot.docs) {
+          const data = docSnap.data() as Record<string, unknown>;
+          const val = Number(data.costPrice);
+          const pid = String(data.productId || docSnap.id).trim();
+          if (pid && Number.isFinite(val) && val >= 0) {
+            nextCosts[pid] = Math.round(val * 100) / 100;
+          }
+        }
+        setPrivateProductCosts(nextCosts);
+      },
+      (error) => {
+        reportFirestoreError(
+          error,
+          OperationType.LIST,
+          'product_internal_costs'
+        );
       }
     );
 
@@ -2613,11 +2740,13 @@ export default function App() {
       unsubscribePublicBids();
       unsubscribeCertificates();
       unsubscribePurchaseInvoices();
+      unsubscribeSupplierLinks();
       unsubscribeFinancialEntries();
       unsubscribeServiceOrders();
       unsubscribeSellers();
       unsubscribeOperationNatures();
       unsubscribeProducts();
+      unsubscribeProductInternalCosts();
       unsubscribeOrders();
       unsubscribeSolicitacoes();
     };
@@ -2721,6 +2850,50 @@ export default function App() {
     navigateToTab('form');
   };
 
+  const persistPrivateProductCost = useCallback(
+    async (
+      productId: string,
+      costPrice: number | undefined,
+      notes?: string
+    ): Promise<void> => {
+      if (!currentUser) return;
+      if (
+        typeof costPrice === 'number' &&
+        Number.isFinite(costPrice) &&
+        costPrice >= 0
+      ) {
+        const costPayload = toFirestoreProductInternalCostPayload({
+          productId,
+          costPrice,
+          updatedByUid: currentUser.uid,
+          ...(currentUser.email ? { updatedByEmail: currentUser.email } : {}),
+          ...(notes ? { notes } : {}),
+        });
+        await setDoc(
+          doc(db, 'product_internal_costs', costPayload.productId),
+          costPayload
+        );
+        setPrivateProductCosts((prev) => ({
+          ...prev,
+          [costPayload.productId]: costPayload.costPrice,
+        }));
+      } else {
+        try {
+          await deleteDoc(doc(db, 'product_internal_costs', productId));
+        } catch {
+          // Documento pode não existir ainda
+        }
+        setPrivateProductCosts((prev) => {
+          if (!(productId in prev)) return prev;
+          const next = { ...prev };
+          delete next[productId];
+          return next;
+        });
+      }
+    },
+    [currentUser]
+  );
+
   const handleSaveProduct = async (productData: {
     id: string;
     sku: string;
@@ -2744,6 +2917,7 @@ export default function App() {
     demo: boolean;
     madeToOrder?: boolean;
     costPrice?: number;
+    referencePrice?: number;
   }): Promise<{ ok: boolean; errorMessage?: string }> => {
     setIsSavingProduct(true);
     setProductSaveError(null);
@@ -2767,8 +2941,17 @@ export default function App() {
     const payload = toFirestoreProductPayload(resolvedProductData);
 
     try {
-      // Persiste primeiro no Firestore — sem falsa confirmação antes da gravação real
+      // 1. Persiste dados públicos (incluindo referencePrice real, SEM costPrice) em `products`
       await setDoc(doc(db, 'products', payload.id), payload);
+
+      // 2. Persiste (ou remove) o custo interno na coleção privada `product_internal_costs`
+      await persistPrivateProductCost(
+        payload.id,
+        resolvedProductData.costPrice,
+        isEditing
+          ? 'Atualizado no cadastro de produto'
+          : 'Cadastrado na criação do produto'
+      );
 
       deletedProductIdsRef.current.delete(payload.id);
       deletedProductIdsRef.current.delete(payload.sku);
@@ -2781,7 +2964,7 @@ export default function App() {
         // Ignore
       }
 
-      const savedProduct: Product = {
+      const savedPublicProduct: Product = {
         ...payload,
         application: resolvedProductData.application,
         vehicleModel: resolvedProductData.vehicleModel,
@@ -2792,16 +2975,17 @@ export default function App() {
           ? 'Sob Encomenda'
           : getStockStatusFromQuantity(payload.stock),
         madeToOrder: Boolean(resolvedProductData.madeToOrder),
-        costPrice: resolvedProductData.costPrice,
-        referencePrice: previousProduct?.referencePrice,
+        ...(typeof payload.referencePrice === 'number'
+          ? { referencePrice: payload.referencePrice }
+          : {}),
       };
 
-      setProducts((prev) => {
+      setRawProducts((prev) => {
         const exists = prev.some((p) => p.id === payload.id);
         const next = (
           exists
-            ? prev.map((p) => (p.id === payload.id ? savedProduct : p))
-            : [savedProduct, ...prev]
+            ? prev.map((p) => (p.id === payload.id ? savedPublicProduct : p))
+            : [savedPublicProduct, ...prev]
         ).sort(compareProductCodes);
         try {
           localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(next));
@@ -2820,6 +3004,7 @@ export default function App() {
           ? ` · Placa ${resolvedProductData.licensePlate}`
           : ''
       }`;
+      const unitLabel = payload.fiscalUnit || 'un.';
 
       appendEvent({
         category: 'Produtos',
@@ -2832,8 +3017,8 @@ export default function App() {
         reference: payload.sku,
         delta:
           isEditing && previousProduct
-            ? `Estoque: ${previousProduct.stock} un. → ${payload.stock} un.`
-            : `Saldo inicial: ${payload.stock} un.`,
+            ? `Estoque: ${formatQuantityBr(previousProduct.stock)} ${unitLabel} → ${formatQuantityBr(payload.stock)} ${unitLabel}`
+            : `Saldo inicial: ${formatQuantityBr(payload.stock)} ${unitLabel}`,
       });
 
       setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
@@ -2866,6 +3051,8 @@ export default function App() {
 
     try {
       await deleteDoc(doc(db, 'products', productId));
+      // Remove também eventual documento privado de custo interno
+      await persistPrivateProductCost(productId, undefined);
 
       if (highWaterBeforeDelete > 0) {
         void persistProductCodeCounter(highWaterBeforeDelete, true);
@@ -2884,7 +3071,7 @@ export default function App() {
         // Ignore
       }
 
-      setProducts((prev) => {
+      setRawProducts((prev) => {
         const next = prev.filter(
           (p) => p.id !== productId && p.sku !== productId
         );
@@ -2922,10 +3109,10 @@ export default function App() {
     product: Product,
     nextStock: number
   ): Promise<{ ok: boolean; errorMessage?: string }> => {
-    const previousStock = product.stock ?? 0;
+    const previousStock = roundQuantity(product.stock ?? 0, 4);
     const safeStock = Math.min(
       1000000,
-      Math.max(0, Math.floor(Number(nextStock) || 0))
+      Math.max(0, roundQuantity(Number(nextStock) || 0, 4))
     );
     if (previousStock === safeStock) return { ok: true };
 
@@ -2935,9 +3122,23 @@ export default function App() {
     });
 
     try {
+      // Migra silenciosamente eventual custo legado antes de gravar payload público sem costPrice
+      if (
+        typeof product.costPrice === 'number' &&
+        Number.isFinite(product.costPrice) &&
+        product.costPrice >= 0 &&
+        privateProductCosts[product.id] === undefined
+      ) {
+        await persistPrivateProductCost(
+          product.id,
+          product.costPrice,
+          'Migração automática de custo interno para coleção privada'
+        );
+      }
+
       await setDoc(doc(db, 'products', payload.id), payload);
 
-      setProducts((prev) =>
+      setRawProducts((prev) =>
         prev.map((p) =>
           p.id === payload.id
             ? {
@@ -2951,6 +3152,7 @@ export default function App() {
         )
       );
 
+      const unitLabel = product.fiscalUnit || 'un.';
       appendEvent({
         category: 'Estoque',
         action:
@@ -2959,7 +3161,7 @@ export default function App() {
             : 'Baixa / Redução de Saldo em Estoque',
         description: `Ajuste de saldo físico para "${product.name}" (${product.category}).`,
         reference: product.sku,
-        delta: `${previousStock} un. → ${safeStock} un.`,
+        delta: `${formatQuantityBr(previousStock)} ${unitLabel} → ${formatQuantityBr(safeStock)} ${unitLabel}`,
       });
 
       setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
@@ -2994,6 +3196,7 @@ export default function App() {
     for (const prod of deletedProducts) {
       try {
         await deleteDoc(doc(db, 'products', prod.id));
+        await persistPrivateProductCost(prod.id, undefined);
         succeededIds.add(prod.id);
         deletedProductIdsRef.current.add(prod.id);
         deletedProductIdsRef.current.add(prod.sku);
@@ -3008,7 +3211,7 @@ export default function App() {
     }
 
     if (succeededIds.size > 0) {
-      setProducts((prev) => {
+      setRawProducts((prev) => {
         const remaining = prev.filter((p) => !succeededIds.has(p.id));
         try {
           localStorage.setItem(
@@ -3067,6 +3270,18 @@ export default function App() {
     for (const prod of affectedProducts) {
       const payload = toFirestoreProductPayload(prod);
       try {
+        if (
+          typeof prod.costPrice === 'number' &&
+          Number.isFinite(prod.costPrice) &&
+          prod.costPrice >= 0 &&
+          privateProductCosts[prod.id] === undefined
+        ) {
+          await persistPrivateProductCost(
+            prod.id,
+            prod.costPrice,
+            'Migração automática de custo interno para coleção privada'
+          );
+        }
         await setDoc(doc(db, 'products', payload.id), payload);
         succeededMap.set(prod.id, prod);
       } catch (error) {
@@ -3080,7 +3295,7 @@ export default function App() {
     }
 
     if (succeededMap.size > 0) {
-      setProducts((prev) => {
+      setRawProducts((prev) => {
         const next = prev.map((p) => succeededMap.get(p.id) ?? p);
         try {
           localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(next));
@@ -3109,6 +3324,71 @@ export default function App() {
     return { ok: true };
   };
 
+  const applyFinancialSyncPlan = async (
+    plan: FinancialSyncPlan,
+    auditContext: { action: string; reference: string; description?: string }
+  ): Promise<{ upsertedCount: number; canceledCount: number }> => {
+    const combined = [...plan.upsert, ...plan.cancel];
+    if (combined.length === 0) {
+      return { upsertedCount: 0, canceledCount: 0 };
+    }
+    try {
+      const CHUNK = 400;
+      for (let i = 0; i < combined.length; i += CHUNK) {
+        const slice = combined.slice(i, i + CHUNK);
+        const batch = writeBatch(db);
+        for (const item of slice) {
+          const safeId = normalizeRegistrationDocId(item.id, 'FIN');
+          batch.set(
+            doc(db, 'financial_entries', safeId),
+            toFirestoreFinancialEntryPayload({ ...item, id: safeId })
+          );
+        }
+        await batch.commit();
+      }
+
+      const byId = new Map<string, FinancialEntry>();
+      for (const existing of latestFinancialEntriesRef.current) {
+        byId.set(existing.id, existing);
+      }
+      for (const item of combined) {
+        const safeId = normalizeRegistrationDocId(item.id, 'FIN');
+        byId.set(safeId, { ...item, id: safeId });
+      }
+      const nextEntries = Array.from(byId.values());
+      latestFinancialEntriesRef.current = nextEntries;
+      setFinancialEntries(nextEntries);
+
+      const summaryParts: string[] = [];
+      if (plan.upsert.length > 0) {
+        summaryParts.push(
+          `${plan.upsert.length} lançamento(s) criado(s)/atualizado(s)`
+        );
+      }
+      if (plan.cancel.length > 0) {
+        summaryParts.push(`${plan.cancel.length} lançamento(s) cancelado(s)`);
+      }
+
+      appendEvent({
+        category: 'Orçamentos',
+        action: auditContext.action,
+        reference: auditContext.reference,
+        description:
+          auditContext.description ||
+          `Sincronização financeira automática: ${summaryParts.join(' · ')}.`,
+        delta: summaryParts.join(' · '),
+      });
+
+      return {
+        upsertedCount: plan.upsert.length,
+        canceledCount: plan.cancel.length,
+      };
+    } catch (error) {
+      reportFirestoreError(error, OperationType.WRITE, 'financial_entries');
+      return { upsertedCount: 0, canceledCount: 0 };
+    }
+  };
+
   // ===========================================================================
   // HANDLERS TRANSACIONAIS CANÔNICOS (MÁQUINA DE ESTADOS, PROPOSTA, MIGRAÇÃO)
   // ===========================================================================
@@ -3126,12 +3406,17 @@ export default function App() {
   const handleTransitionOrderStatus = async (
     order: Order,
     targetStatus: CanonicalQuoteStatus,
-    options?: { reason?: string; authorizedByAdmin?: boolean }
+    options?: {
+      reason?: string;
+      authorizedByAdmin?: boolean;
+      skipCrossModuleSync?: boolean;
+    }
   ): Promise<{ ok: boolean; errorMessage?: string }> => {
     const canonicalId =
       order.canonicalId ||
       order.solicitacaoId ||
       order.id.replace(/^ord-from-/, '');
+    const previousOrderStatus = getEffectiveCanonicalStatus(order);
     const expectedVersion = Math.max(1, Number(order.version ?? 1) || 1);
 
     setOrdersOperationFeedback(null);
@@ -3162,20 +3447,103 @@ export default function App() {
         return { ok: false, errorMessage: message };
       }
 
+      const effectiveOrderForFinancial = result.record
+        ? canonicalQuoteToOrder(result.record)
+        : order;
+
       if (result.record) {
-        const updatedOrder = canonicalQuoteToOrder(result.record);
         setOrders((prev) =>
           prev.map((o) =>
             (o.canonicalId || o.solicitacaoId || o.id) === canonicalId
               ? {
-                  ...updatedOrder,
+                  ...effectiveOrderForFinancial,
                   recognizedDuplicateIds:
                     o.recognizedDuplicateIds ||
-                    updatedOrder.recognizedDuplicateIds,
+                    effectiveOrderForFinancial.recognizedDuplicateIds,
                 }
               : o
           )
         );
+      }
+
+      const orderFinancialPlan = planOrderFinancialSync({
+        order: effectiveOrderForFinancial,
+        action: 'status_changed',
+        targetStatus,
+        existingEntries: latestFinancialEntriesRef.current,
+        linkedBids: publicBids,
+        linkedServiceOrders: serviceOrders,
+        reason: options?.reason,
+        saleDateIso: getTodayIsoDate(),
+      });
+      await applyFinancialSyncPlan(orderFinancialPlan, {
+        action:
+          targetStatus === 'venda_concluida'
+            ? 'Financeiro Sincronizado (Venda Concluída)'
+            : 'Financeiro Estornado/Cancelado (Mudança de Status)',
+        reference: effectiveOrderForFinancial.protocol || canonicalId,
+      });
+
+      // Sincronização bidirecional automática Pedido -> Licitações e OS vinculadas
+      if (!options?.skipCrossModuleSync) {
+        const syncNowIso = new Date().toISOString();
+        const bidSyncPlans = planLinkedBidsSyncFromOrderStatus({
+          order: effectiveOrderForFinancial,
+          targetOrderStatus: targetStatus,
+          previousOrderStatus,
+          bids: publicBids,
+          nowIso: syncNowIso,
+        });
+        for (const plan of bidSyncPlans) {
+          try {
+            await setDoc(
+              doc(db, 'public_bids', plan.bid.id),
+              toFirestorePublicBidPayload(plan.updatedBid)
+            );
+            appendEvent({
+              category: 'Sistema',
+              action: 'Licitação Sincronizada pelo Pedido',
+              description: plan.reason,
+              reference: plan.bid.processNumber || plan.bid.id,
+              delta: `${plan.previousStatus} → ${plan.nextStatus}`,
+            });
+          } catch (syncErr) {
+            reportFirestoreError(
+              syncErr,
+              OperationType.WRITE,
+              `public_bids/${plan.bid.id}`
+            );
+          }
+        }
+
+        const osSyncPlans = planLinkedServiceOrdersSyncFromOrderStatus({
+          order: effectiveOrderForFinancial,
+          targetOrderStatus: targetStatus,
+          previousOrderStatus,
+          serviceOrders,
+          nowIso: syncNowIso,
+        });
+        for (const plan of osSyncPlans) {
+          try {
+            await setDoc(
+              doc(db, 'service_orders', plan.serviceOrder.id),
+              toFirestoreServiceOrderPayload(plan.updatedServiceOrder)
+            );
+            appendEvent({
+              category: 'Orçamentos',
+              action: 'OS Sincronizada pelo Pedido',
+              description: plan.reason,
+              reference: plan.serviceOrder.osNumber || plan.serviceOrder.id,
+              delta: `${plan.previousStatus} → ${plan.nextStatus}`,
+            });
+          } catch (syncErr) {
+            reportFirestoreError(
+              syncErr,
+              OperationType.WRITE,
+              `service_orders/${plan.serviceOrder.id}`
+            );
+          }
+        }
       }
 
       appendEvent({
@@ -3187,7 +3555,7 @@ export default function App() {
           options?.reason ? ` — Motivo: ${options.reason}` : ''
         }.`,
         reference: order.protocol,
-        delta: `${CANONICAL_STATUS_METADATA[getEffectiveCanonicalStatus(order)].shortLabel} → ${CANONICAL_STATUS_METADATA[targetStatus].shortLabel}`,
+        delta: `${CANONICAL_STATUS_METADATA[previousOrderStatus].shortLabel} → ${CANONICAL_STATUS_METADATA[targetStatus].shortLabel}`,
       });
 
       if (
@@ -4062,7 +4430,10 @@ export default function App() {
           ...(it.description?.trim()
             ? { description: it.description.trim() }
             : {}),
-          quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+          quantity:
+            Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+              ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+              : 1,
           unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
           ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost)
             ? { unitCost: Math.max(0, it.unitCost) }
@@ -4358,7 +4729,10 @@ export default function App() {
             ...(it.description?.trim()
               ? { description: it.description.trim() }
               : {}),
-            quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+            quantity:
+              Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+                ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+                : 1,
             unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
             ...(typeof it.unitCost === 'number' &&
             Number.isFinite(it.unitCost) &&
@@ -4534,7 +4908,10 @@ export default function App() {
               ...(it.description?.trim()
                 ? { description: it.description.trim() }
                 : {}),
-              quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+              quantity:
+                Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+                  ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+                  : 1,
               unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
               ...(typeof it.unitCost === 'number' &&
               Number.isFinite(it.unitCost) &&
@@ -4684,6 +5061,38 @@ export default function App() {
     }
 
     return { ok: true, createdOrders };
+  };
+
+  const handleDuplicateOrder = async (
+    sourceOrder: Order
+  ): Promise<{ ok: boolean; createdOrder?: Order; errorMessage?: string }> => {
+    const duplicatePayload = buildDuplicateQuotePayload(sourceOrder);
+    const result = await handleCreateManualBatch(duplicatePayload);
+    if (result.ok && result.createdOrders && result.createdOrders.length > 0) {
+      const created = result.createdOrders[0];
+      if (activeTab === 'history') {
+        navigateToTab('orders');
+      }
+      setOrdersOperationFeedback({
+        type: 'success',
+        message: `Orçamento ${created.protocol} duplicado a partir de ${sourceOrder.protocol} (${sourceOrder.customerName}) e aberto para ajustes.`,
+      });
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Orçamento Duplicado',
+        description: `Novo orçamento ${created.protocol} criado a partir de ${sourceOrder.protocol} (${sourceOrder.customerName}).`,
+        reference: created.protocol,
+        delta: `Cópia de ${sourceOrder.protocol}`,
+      });
+      return { ok: true, createdOrder: created };
+    }
+    const errMsg =
+      result.errorMessage || 'Não foi possível duplicar este orçamento.';
+    setOrdersOperationFeedback({
+      type: 'error',
+      message: errMsg,
+    });
+    return { ok: false, errorMessage: errMsg };
   };
 
   const handleSaveBatchVehiclesToFleet = async (
@@ -4902,6 +5311,18 @@ export default function App() {
         return nextSol;
       });
 
+      if (removed) {
+        const deleteFinPlan = planOrderFinancialSync({
+          order: removed,
+          action: 'deleted',
+          existingEntries: latestFinancialEntriesRef.current,
+        });
+        await applyFinancialSyncPlan(deleteFinPlan, {
+          action: 'Financeiro Cancelado (Pedido Excluído)',
+          reference: removed.protocol || orderId,
+        });
+      }
+
       appendEvent({
         category: 'Orçamentos',
         action: 'Orçamento Excluído Manualmente pelo Administrador',
@@ -5069,9 +5490,35 @@ export default function App() {
 
   const handleSavePublicBid = async (bid: PublicBidItem, isNew: boolean) => {
     const safeId = normalizeRegistrationDocId(bid.id, 'LIC');
-    const payload = toFirestorePublicBidPayload({ ...bid, id: safeId });
+    const normalizedBid: PublicBidItem = { ...bid, id: safeId };
+    const payload = toFirestorePublicBidPayload(normalizedBid);
     try {
       await setDoc(doc(db, 'public_bids', safeId), payload);
+      const bidFinPlan = planBidFinancialSync({
+        bid: normalizedBid,
+        action: 'saved',
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      await applyFinancialSyncPlan(bidFinPlan, {
+        action: 'Financeiro Sincronizado (Licitação)',
+        reference: bid.processNumber || safeId,
+      });
+      const orderSyncPlan = planLinkedOrderTransitionFromBidStatus({
+        bid: normalizedBid,
+        nextBidStatus: normalizedBid.status,
+        orders: deduplicatedOrders,
+      });
+      if (orderSyncPlan) {
+        await handleTransitionOrderStatus(
+          orderSyncPlan.order,
+          orderSyncPlan.targetStatus,
+          {
+            reason: orderSyncPlan.reason,
+            authorizedByAdmin: orderSyncPlan.authorizedByAdmin,
+            skipCrossModuleSync: true,
+          }
+        );
+      }
       appendEvent({
         category: 'Sistema',
         action: isNew ? 'Licitação Cadastrada' : 'Licitação Atualizada',
@@ -5094,6 +5541,31 @@ export default function App() {
     };
     try {
       await setDoc(doc(db, 'public_bids', bidId), toFirestorePublicBidPayload(updated));
+      const bidFinPlan = planBidFinancialSync({
+        bid: updated,
+        action: 'saved',
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      await applyFinancialSyncPlan(bidFinPlan, {
+        action: 'Financeiro Atualizado (Etapa de Licitação)',
+        reference: existing.processNumber || bidId,
+      });
+      const orderSyncPlan = planLinkedOrderTransitionFromBidStatus({
+        bid: updated,
+        nextBidStatus: nextStatus,
+        orders: deduplicatedOrders,
+      });
+      if (orderSyncPlan) {
+        await handleTransitionOrderStatus(
+          orderSyncPlan.order,
+          orderSyncPlan.targetStatus,
+          {
+            reason: orderSyncPlan.reason,
+            authorizedByAdmin: orderSyncPlan.authorizedByAdmin,
+            skipCrossModuleSync: true,
+          }
+        );
+      }
       appendEvent({
         category: 'Sistema',
         action: 'Etapa de Licitação Alterada',
@@ -5109,6 +5581,17 @@ export default function App() {
     const existing = publicBids.find((b) => b.id === bidId);
     try {
       await deleteDoc(doc(db, 'public_bids', bidId));
+      if (existing) {
+        const bidFinPlan = planBidFinancialSync({
+          bid: existing,
+          action: 'deleted',
+          existingEntries: latestFinancialEntriesRef.current,
+        });
+        await applyFinancialSyncPlan(bidFinPlan, {
+          action: 'Financeiro Cancelado (Licitação Excluída)',
+          reference: existing.processNumber || bidId,
+        });
+      }
       appendEvent({
         category: 'Sistema',
         action: 'Licitação Excluída',
@@ -5131,7 +5614,10 @@ export default function App() {
           ? `SVR-AV-${String(idx + 1).padStart(2, '0')}`
           : `PC-AV-${String(idx + 1).padStart(2, '0')}`),
       name: item.description,
-      quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
+      quantity:
+        Number.isFinite(Number(item.quantity)) && Number(item.quantity) > 0
+          ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(item.quantity), 4))
+          : 1,
       unitPrice: Math.max(0, Number(item.bidUnitPrice) || 0),
       unitCost: Math.max(0, Number(item.costUnitPrice) || 0),
       itemType: item.itemType,
@@ -5191,6 +5677,16 @@ export default function App() {
     };
     try {
       await setDoc(doc(db, 'public_bids', bid.id), toFirestorePublicBidPayload(updatedBid));
+      const bidLinkFinPlan = planBidFinancialSync({
+        bid: updatedBid,
+        action: 'linked_to_order',
+        linkedOrderProtocol: createdProtocol,
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      await applyFinancialSyncPlan(bidLinkFinPlan, {
+        action: 'Financeiro Reconciliado (Licitação Vinculada a Pedido)',
+        reference: createdProtocol,
+      });
     } catch (err) {
       reportFirestoreError(err, OperationType.WRITE, `public_bids/${bid.id}`);
     }
@@ -5430,6 +5926,9 @@ export default function App() {
       let totalStockAdded = 0;
 
       const recordedItems: PurchaseInvoiceItemRecord[] = [];
+      const supplierLinksToPersist = new Map<string, SupplierProductLink>();
+      const supplierLinkKey =
+        invoice.supplier.cnpjDigits || resolvedSupplierId || '';
 
       for (const line of reviewLines) {
         const unitsAdded =
@@ -5441,6 +5940,13 @@ export default function App() {
           line.item.quantity,
           line.conversionFactor
         );
+        const safeSalePrice =
+          line.updateSalePrice &&
+          typeof line.suggestedSalePrice === 'number' &&
+          Number.isFinite(line.suggestedSalePrice) &&
+          line.suggestedSalePrice > 0
+            ? Math.round(line.suggestedSalePrice * 100) / 100
+            : 0;
 
         if (line.action === 'link_existing') {
           const target = workingProductsMap.get(line.matchedProductId);
@@ -5450,7 +5956,10 @@ export default function App() {
               message: `Item #${line.item.itemNumber} (${line.item.name}) não possui peça válida vinculada.`,
             };
           }
-          const nextStock = Math.min(1000000, (target.stock || 0) + unitsAdded);
+          const nextStock = Math.min(
+            1000000,
+            roundQuantity((target.stock || 0) + unitsAdded, 4)
+          );
           const suggestedFiscal = suggestProductSaleFiscalDefaults({
             supplierCfop: line.item.cfop,
             cest: line.item.cest,
@@ -5466,6 +5975,7 @@ export default function App() {
             ...(line.updateCostAndNcm && effCost > 0
               ? { costPrice: effCost }
               : {}),
+            ...(safeSalePrice > 0 ? { referencePrice: safeSalePrice } : {}),
             ...(line.updateCostAndNcm && line.item.ncm
               ? { ncm: line.item.ncm }
               : {}),
@@ -5488,8 +5998,36 @@ export default function App() {
           workingProductsMap.set(updatedProduct.id, updatedProduct);
           productsToPersist.set(updatedProduct.id, updatedProduct);
 
+          if (supplierLinkKey && line.item.supplierCode.trim().length >= 2) {
+            const linkId = buildSupplierProductLinkId(
+              supplierLinkKey,
+              line.item.supplierCode
+            );
+            supplierLinksToPersist.set(linkId, {
+              id: linkId,
+              supplierCnpjDigits: supplierLinkKey,
+              supplierName: invoice.supplier.name,
+              supplierCode: line.item.supplierCode,
+              supplierCodeNorm: line.item.supplierCode
+                .toUpperCase()
+                .replace(/[^A-Z0-9]/g, ''),
+              supplierUnit: line.item.unit,
+              productId: updatedProduct.id,
+              productSku: updatedProduct.sku,
+              conversionFactor: line.conversionFactor,
+              ...(effCost > 0 ? { lastUnitCost: effCost } : {}),
+              ...(safeSalePrice > 0
+                ? { lastSalePrice: safeSalePrice }
+                : updatedProduct.referencePrice &&
+                    updatedProduct.referencePrice > 0
+                  ? { lastSalePrice: updatedProduct.referencePrice }
+                  : {}),
+              updatedAt: nowIso,
+            });
+          }
+
           linkedItemsCount += 1;
-          totalStockAdded += unitsAdded;
+          totalStockAdded = roundQuantity(totalStockAdded + unitsAdded, 4);
           recordedItems.push({
             itemNumber: line.item.itemNumber,
             supplierCode: line.item.supplierCode,
@@ -5542,6 +6080,7 @@ export default function App() {
             stockStatus: getStockStatusFromQuantity(unitsAdded),
             demo: false,
             ...(effCost > 0 ? { costPrice: effCost } : {}),
+            ...(safeSalePrice > 0 ? { referencePrice: safeSalePrice } : {}),
             ...(line.newProductBrand.trim()
               ? { brand: line.newProductBrand.trim().slice(0, 80) }
               : {}),
@@ -5557,8 +6096,31 @@ export default function App() {
           workingProductsMap.set(newProduct.id, newProduct);
           productsToPersist.set(newProduct.id, newProduct);
 
+          if (supplierLinkKey && line.item.supplierCode.trim().length >= 2) {
+            const linkId = buildSupplierProductLinkId(
+              supplierLinkKey,
+              line.item.supplierCode
+            );
+            supplierLinksToPersist.set(linkId, {
+              id: linkId,
+              supplierCnpjDigits: supplierLinkKey,
+              supplierName: invoice.supplier.name,
+              supplierCode: line.item.supplierCode,
+              supplierCodeNorm: line.item.supplierCode
+                .toUpperCase()
+                .replace(/[^A-Z0-9]/g, ''),
+              supplierUnit: line.item.unit,
+              productId: newProduct.id,
+              productSku: newProduct.sku,
+              conversionFactor: line.conversionFactor,
+              ...(effCost > 0 ? { lastUnitCost: effCost } : {}),
+              ...(safeSalePrice > 0 ? { lastSalePrice: safeSalePrice } : {}),
+              updatedAt: nowIso,
+            });
+          }
+
           createdItemsCount += 1;
-          totalStockAdded += unitsAdded;
+          totalStockAdded = roundQuantity(totalStockAdded + unitsAdded, 4);
           recordedItems.push({
             itemNumber: line.item.itemNumber,
             supplierCode: line.item.supplierCode,
@@ -5604,16 +6166,44 @@ export default function App() {
         }
       }
 
-      // 3. Persiste produtos atualizados/criados no Firestore
+      // 3. Persiste produtos atualizados/criados no Firestore (público) e custos internos em `product_internal_costs` (privado)
       for (const prod of productsToPersist.values()) {
         const productPayload = toFirestoreProductPayload(prod);
         await setDoc(doc(db, 'products', productPayload.id), productPayload);
+        if (
+          typeof prod.costPrice === 'number' &&
+          Number.isFinite(prod.costPrice) &&
+          prod.costPrice >= 0
+        ) {
+          await persistPrivateProductCost(
+            productPayload.id,
+            prod.costPrice,
+            `Entrada NF-e nº ${invoice.invoiceNumber} (${invoice.supplier.name})`
+          );
+        }
         deletedProductIdsRef.current.delete(productPayload.id);
         deletedProductIdsRef.current.delete(productPayload.sku);
       }
 
       if (createdAnyProduct) {
         void persistProductCodeCounter(seqHighWater, true);
+      }
+
+      // 3b. Memoriza vínculo fornecedor -> peça + fator de conversão para futuras NF-es
+      for (const link of supplierLinksToPersist.values()) {
+        try {
+          const linkPayload = toFirestoreSupplierProductLinkPayload(link);
+          await setDoc(
+            doc(db, 'supplier_product_links', String(linkPayload.id)),
+            linkPayload
+          );
+        } catch (linkError) {
+          reportFirestoreError(
+            linkError,
+            OperationType.WRITE,
+            `supplier_product_links/${link.id}`
+          );
+        }
       }
 
       // 4. Salva histórico imutável da NF-e de compra no Firestore
@@ -5648,6 +6238,12 @@ export default function App() {
         taxesAndOtherTotal: invoice.taxesAndOtherTotal,
         discountTotal: invoice.discountTotal,
         totalAmount: invoice.totalAmount,
+        ...(invoice.installments && invoice.installments.length > 0
+          ? { installments: invoice.installments }
+          : {}),
+        ...(invoice.paymentMethodHint
+          ? { paymentMethodHint: invoice.paymentMethodHint }
+          : {}),
         itemsCount: recordedItems.length,
         linkedItemsCount,
         createdItemsCount,
@@ -5665,20 +6261,41 @@ export default function App() {
         toFirestorePurchaseInvoicePayload(invoiceRecord)
       );
 
+      const nfeFinPlan = planPurchaseInvoiceFinancialSync({
+        invoice: invoiceRecord,
+        action: 'imported',
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      const nfeFinResult = await applyFinancialSyncPlan(nfeFinPlan, {
+        action: 'Conta a Pagar Gerada Automaticamente (XML NF-e)',
+        reference: `NF-${invoice.invoiceNumber}`,
+      });
+
       appendEvent({
         category: 'Estoque',
         action: 'Entrada de Compra via XML (NF-e)',
-        description: `NF-e nº ${invoice.invoiceNumber} (${invoice.supplier.name}) importada: ${linkedItemsCount} peça(s) atualizada(s), ${createdItemsCount} nova(s) cadastrada(s).`,
+        description: `NF-e nº ${invoice.invoiceNumber} (${invoice.supplier.name}) importada: ${linkedItemsCount} peça(s) atualizada(s), ${createdItemsCount} nova(s) cadastrada(s)${
+          nfeFinResult.upsertedCount > 0
+            ? `, ${nfeFinResult.upsertedCount} parcela(s) lançada(s) em Contas a Pagar`
+            : ''
+        }.`,
         reference: `NF-${invoice.invoiceNumber}`,
-        delta: `+${totalStockAdded} un. (${formatCurrencyBRL(invoice.totalAmount)})`,
+        delta: `+${formatQuantityBr(totalStockAdded)} un. (${formatCurrencyBRL(invoice.totalAmount)})`,
       });
 
       setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
 
+      const finSummary =
+        nfeFinResult.upsertedCount > 1
+          ? ` e ${nfeFinResult.upsertedCount} parcelas de Conta a Pagar lançadas automaticamente no Financeiro`
+          : nfeFinResult.upsertedCount === 1
+            ? ' e Conta a Pagar lançada automaticamente no Financeiro'
+            : '';
+
       return {
         ok: true,
         invoiceId: invoiceDocId,
-        message: `NF-e nº ${invoice.invoiceNumber} importada com sucesso! +${totalStockAdded} un. lançadas no estoque (${linkedItemsCount} vinculada(s), ${createdItemsCount} nova(s) peça(s)).`,
+        message: `NF-e nº ${invoice.invoiceNumber} importada com sucesso! +${formatQuantityBr(totalStockAdded)} un. lançadas no estoque (${linkedItemsCount} vinculada(s), ${createdItemsCount} nova(s) peça(s))${finSummary}.`,
       };
     } catch (error) {
       const friendly = reportFirestoreError(
@@ -5694,19 +6311,85 @@ export default function App() {
   };
 
   const handleDeletePurchaseInvoice = async (
-    invoiceId: string
+    invoiceId: string,
+    options?: { reverseStock?: boolean }
   ): Promise<{ ok: boolean; message: string }> => {
+    const existingInvoice = purchaseInvoices.find((inv) => inv.id === invoiceId);
+    const shouldReverseStock = Boolean(options?.reverseStock && existingInvoice);
+
     try {
+      let stockReversalSummary = '';
+      if (shouldReverseStock && existingInvoice) {
+        const reversalPlan = planPurchaseInvoiceStockReversal(
+          existingInvoice,
+          products
+        );
+        for (const revItem of reversalPlan.items) {
+          const payload = toFirestoreProductPayload(revItem.updatedProduct);
+          await setDoc(doc(db, 'products', payload.id), payload);
+        }
+        if (reversalPlan.totalAppliedUnits > 0) {
+          const clampedNote =
+            reversalPlan.clampedCount > 0
+              ? ` (${reversalPlan.clampedCount} peça(s) travada(s) em 0 para não ficar negativo)`
+              : '';
+          stockReversalSummary = ` Estoque estornado em -${formatQuantityBr(reversalPlan.totalAppliedUnits)} un. (${reversalPlan.items.length} peça(s))${clampedNote}.`;
+          appendEvent({
+            category: 'Estoque',
+            action: 'Estorno de Estoque (Exclusão de NF-e)',
+            description: `Estornadas ${formatQuantityBr(reversalPlan.totalAppliedUnits)} un. em ${reversalPlan.items.length} peça(s) pela exclusão da NF-e nº ${existingInvoice.invoiceNumber}.${clampedNote}`,
+            reference: `NF-${existingInvoice.invoiceNumber}`,
+            delta: `-${formatQuantityBr(reversalPlan.totalAppliedUnits)} un.`,
+          });
+        }
+      }
+
       await deleteDoc(doc(db, 'purchase_invoices', invoiceId));
+      const deleteNfeFinPlan = planPurchaseInvoiceFinancialSync({
+        invoice:
+          existingInvoice ||
+          ({
+            id: invoiceId,
+            accessKey: '',
+            invoiceNumber: invoiceId,
+            series: '1',
+            issueDate: getTodayIsoDate(),
+            issueMonth: getTodayIsoDate().slice(0, 7),
+            supplierName: '',
+            productsTotal: 0,
+            totalAmount: 0,
+            freightTotal: 0,
+            taxesAndOtherTotal: 0,
+            discountTotal: 0,
+            itemsCount: 0,
+            linkedItemsCount: 0,
+            createdItemsCount: 0,
+            ignoredItemsCount: 0,
+            totalStockAdded: 0,
+            importedByUid: 'admin',
+            importedAt: new Date().toISOString(),
+            items: [],
+          } satisfies PurchaseInvoiceRecord),
+        action: 'deleted',
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      const finCancelResult = await applyFinancialSyncPlan(deleteNfeFinPlan, {
+        action: 'Conta a Pagar Cancelada (NF-e Excluída)',
+        reference: existingInvoice ? `NF-${existingInvoice.invoiceNumber}` : invoiceId,
+      });
       appendEvent({
         category: 'Sistema',
         action: 'Histórico de NF-e de Compra Removido',
-        description: `Registro ${invoiceId} removido do histórico de importações XML.`,
-        reference: invoiceId,
+        description: `Registro ${invoiceId} removido do histórico de importações XML.${stockReversalSummary}`,
+        reference: existingInvoice ? `NF-${existingInvoice.invoiceNumber}` : invoiceId,
       });
+      const finCancelNote =
+        finCancelResult.canceledCount > 0
+          ? ` ${finCancelResult.canceledCount} parcela(s) cancelada(s) no Financeiro.`
+          : '';
       return {
         ok: true,
-        message: 'Registro de NF-e removido do histórico com sucesso.',
+        message: `Registro de NF-e removido do histórico com sucesso.${stockReversalSummary}${finCancelNote}`,
       };
     } catch (error) {
       const friendly = reportFirestoreError(
@@ -5756,7 +6439,7 @@ export default function App() {
         category: 'Orçamentos',
         action: 'Sincronização Financeira Automática',
         reference: `${newEntries.length} título(s)`,
-        description: 'Títulos gerados automaticamente de pedidos, XMLs e licitações.',
+        description: 'Títulos gerados automaticamente de pedidos, XMLs, licitações e OS.',
       });
     } catch (error) {
       reportFirestoreError(error, OperationType.WRITE, 'financial_entries');
@@ -5779,9 +6462,35 @@ export default function App() {
 
   const handleSaveServiceOrder = async (os: ServiceOrderRecord) => {
     const safeId = normalizeRegistrationDocId(os.id, 'OS');
-    const payload = toFirestoreServiceOrderPayload({ ...os, id: safeId });
+    const normalizedOs: ServiceOrderRecord = { ...os, id: safeId };
+    const payload = toFirestoreServiceOrderPayload(normalizedOs);
     try {
       await setDoc(doc(db, 'service_orders', safeId), payload);
+      const osFinPlan = planServiceOrderFinancialSync({
+        os: normalizedOs,
+        action: 'saved',
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      await applyFinancialSyncPlan(osFinPlan, {
+        action: 'Financeiro Sincronizado (Ordem de Serviço)',
+        reference: os.osNumber || safeId,
+      });
+      const orderSyncPlan = planLinkedOrderTransitionFromServiceOrderStatus({
+        serviceOrder: normalizedOs,
+        nextOsStatus: normalizedOs.status,
+        orders: deduplicatedOrders,
+      });
+      if (orderSyncPlan) {
+        await handleTransitionOrderStatus(
+          orderSyncPlan.order,
+          orderSyncPlan.targetStatus,
+          {
+            reason: orderSyncPlan.reason,
+            authorizedByAdmin: orderSyncPlan.authorizedByAdmin,
+            skipCrossModuleSync: true,
+          }
+        );
+      }
       appendEvent({
         category: 'Orçamentos',
         action: 'Ordem de Serviço Salva',
@@ -5811,6 +6520,31 @@ export default function App() {
         doc(db, 'service_orders', os.id),
         toFirestoreServiceOrderPayload(updated)
       );
+      const osFinPlan = planServiceOrderFinancialSync({
+        os: updated,
+        action: 'saved',
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      await applyFinancialSyncPlan(osFinPlan, {
+        action: 'Financeiro Atualizado (Status da OS)',
+        reference: os.osNumber || os.id,
+      });
+      const orderSyncPlan = planLinkedOrderTransitionFromServiceOrderStatus({
+        serviceOrder: updated,
+        nextOsStatus: nextStatus,
+        orders: deduplicatedOrders,
+      });
+      if (orderSyncPlan) {
+        await handleTransitionOrderStatus(
+          orderSyncPlan.order,
+          orderSyncPlan.targetStatus,
+          {
+            reason: orderSyncPlan.reason,
+            authorizedByAdmin: orderSyncPlan.authorizedByAdmin,
+            skipCrossModuleSync: true,
+          }
+        );
+      }
       appendEvent({
         category: 'Orçamentos',
         action: 'Status da OS Atualizado',
@@ -5823,8 +6557,32 @@ export default function App() {
   };
 
   const handleDeleteServiceOrder = async (osId: string) => {
+    const existingOs = serviceOrders.find((item) => item.id === osId);
     try {
       await deleteDoc(doc(db, 'service_orders', osId));
+      const osFinPlan = planServiceOrderFinancialSync({
+        os:
+          existingOs ||
+          ({
+            id: osId,
+            osNumber: osId,
+            status: 'cancelada',
+            customerName: '',
+            vehicleModel: '',
+            reportedDefect: '',
+            warrantyDays: 0,
+            entryDate: getTodayIsoDate(),
+            items: [],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          } as ServiceOrderRecord),
+        action: 'deleted',
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      await applyFinancialSyncPlan(osFinPlan, {
+        action: 'Financeiro Cancelado (OS Excluída)',
+        reference: existingOs?.osNumber || osId,
+      });
       appendEvent({
         category: 'Orçamentos',
         action: 'Ordem de Serviço Excluída',
@@ -5847,7 +6605,10 @@ export default function App() {
           ? `SRV-OS-${String(idx + 1).padStart(2, '0')}`
           : `PC-OS-${String(idx + 1).padStart(2, '0')}`),
       name: item.description,
-      quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
+      quantity:
+        Number.isFinite(Number(item.quantity)) && Number(item.quantity) > 0
+          ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(item.quantity), 4))
+          : 1,
       unitPrice: Math.max(0, Number(item.unitPrice) || 0),
       ...(typeof item.unitCost === 'number' && item.unitCost > 0
         ? { unitCost: item.unitCost }
@@ -5904,6 +6665,16 @@ export default function App() {
         doc(db, 'service_orders', os.id),
         toFirestoreServiceOrderPayload(updatedOs)
       );
+      const osLinkFinPlan = planServiceOrderFinancialSync({
+        os: updatedOs,
+        action: 'linked_to_order',
+        linkedOrderProtocol: createdProtocol,
+        existingEntries: latestFinancialEntriesRef.current,
+      });
+      await applyFinancialSyncPlan(osLinkFinPlan, {
+        action: 'Financeiro Reconciliado (OS Vinculada a Pedido)',
+        reference: createdProtocol,
+      });
     } catch (err) {
       reportFirestoreError(err, OperationType.WRITE, `service_orders/${os.id}`);
     }
@@ -5919,6 +6690,33 @@ export default function App() {
     () => serviceOrders.filter((os) => isOpenWorkshopStatus(os.status)).length,
     [serviceOrders]
   );
+
+  const handleOpenLinkedOrder = (linkedOrderId?: string) => {
+    if (!linkedOrderId) {
+      navigateToTab('orders');
+      return;
+    }
+    const matched = findLinkedOrderById(linkedOrderId, deduplicatedOrders);
+    const searchKey = matched?.protocol || linkedOrderId;
+    if (
+      matched &&
+      !isCanonicalActiveStatus(getEffectiveCanonicalStatus(matched))
+    ) {
+      setHistoryOrdersFilters((prev) => ({
+        ...prev,
+        status: 'Todos',
+        searchTerm: searchKey,
+      }));
+      navigateToTab('history');
+      return;
+    }
+    setActiveOrdersFilters((prev) => ({
+      ...prev,
+      status: 'Todos',
+      searchTerm: searchKey,
+    }));
+    navigateToTab('orders');
+  };
 
   const viewTitles: Record<ActiveTab, string> = {
     dashboard: 'Visão Geral / Dashboard Operacional',
@@ -6156,6 +6954,7 @@ export default function App() {
             }}
             onExportOrdersCsv={handleExportOrdersCsv}
             onDeleteOrder={handleDeleteOrder}
+            onDuplicateOrder={handleDuplicateOrder}
             onCreateCustomSolicitacao={handleCreateCustomSolicitacao}
             onCreateManualBatch={handleCreateManualBatch}
             onSaveBatchVehiclesToFleet={handleSaveBatchVehiclesToFleet}
@@ -6167,6 +6966,10 @@ export default function App() {
             onQuickSaveCustomer={handleQuickSaveCustomerFromQuote}
             catalogProducts={products}
             catalogServices={services}
+            linkedBids={publicBids}
+            linkedServiceOrders={serviceOrders}
+            onOpenBiddingTab={() => navigateToTab('bidding')}
+            onOpenWorkshopTab={() => navigateToTab('workshop')}
           />
         )}
 
@@ -6194,9 +6997,14 @@ export default function App() {
             }}
             onExportOrdersCsv={handleExportOrdersCsv}
             onDeleteOrder={handleDeleteOrder}
+            onDuplicateOrder={handleDuplicateOrder}
             onSaveBatchVehiclesToFleet={handleSaveBatchVehiclesToFleet}
             onSwitchToActiveTab={() => navigateToTab('orders')}
             companyProfile={companyProfile}
+            linkedBids={publicBids}
+            linkedServiceOrders={serviceOrders}
+            onOpenBiddingTab={() => navigateToTab('bidding')}
+            onOpenWorkshopTab={() => navigateToTab('workshop')}
           />
         )}
 
@@ -6211,7 +7019,7 @@ export default function App() {
             onUpdateServiceOrderStatus={handleUpdateServiceOrderStatus}
             onDeleteServiceOrder={handleDeleteServiceOrder}
             onCreateOrderFromServiceOrder={handleCreateOrderFromServiceOrder}
-            onOpenOrdersTab={() => navigateToTab('orders')}
+            onOpenOrdersTab={handleOpenLinkedOrder}
           />
         )}
 
@@ -6221,6 +7029,7 @@ export default function App() {
             orders={orders}
             purchaseInvoices={purchaseInvoices}
             bids={publicBids}
+            serviceOrders={serviceOrders}
             customers={customers}
             suppliers={suppliers}
             onSaveEntry={handleSaveFinancialEntry}
@@ -6252,7 +7061,7 @@ export default function App() {
             onUpdateBidStatus={handleUpdateBidStatus}
             onDeleteBid={handleDeletePublicBid}
             onCreateOrderFromBid={handleCreateOrderFromBid}
-            onOpenOrdersTab={() => navigateToTab('orders')}
+            onOpenOrdersTab={handleOpenLinkedOrder}
             onSaveCertificate={handleSaveCertificate}
             onToggleCertificateActive={handleToggleCertificateActive}
             onDeleteCertificate={handleDeleteCertificate}
@@ -6269,6 +7078,7 @@ export default function App() {
             products={products}
             suppliers={suppliers}
             purchaseInvoices={purchaseInvoices}
+            supplierLinks={supplierLinks}
             operationNatures={operationNatures}
             onConfirmImport={handleConfirmPurchaseXmlImport}
             onDeletePurchaseInvoice={handleDeletePurchaseInvoice}
@@ -6355,35 +7165,49 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'events' && (
-          <EventLogView
-            events={events}
-            filters={eventLogFilters}
-            onFiltersChange={(next) =>
-              setEventLogFilters((prev) => ({ ...prev, ...next }))
-            }
-            onResetEvents={handleResetEvents}
-            onPruneEvents={handlePruneEvents}
-          />
-        )}
-
-        {activeTab === 'contract' && (
-          <ContractMigrationView
-            inventory={migrationInventory}
-            rawSolicitacoes={rawSolicitacoesDocs}
-            rawOrders={rawOrdersDocs}
-            busyDocId={migrationBusyDocId}
-            actionFeedback={migrationFeedback}
-            onDismissFeedback={() => setMigrationFeedback(null)}
-            onMigrateSingle={handleMigrateSingle}
-            onMigrateAllLegacy={handleMigrateAllLegacy}
-            onRollbackSingle={handleRollbackSingle}
-            onRecoverMirror={handleRecoverMirror}
-          />
-        )}
-
-        {activeTab === 'settings' && (
+        {(activeTab === 'settings' ||
+          activeTab === 'events' ||
+          activeTab === 'contract') && (
           <SettingsBackupsView
+            initialSubTab={
+              activeTab === 'events'
+                ? 'events'
+                : activeTab === 'contract'
+                  ? 'contract'
+                  : 'general'
+            }
+            onSelectSubTab={(subTab) => {
+              if (subTab === 'events') navigateToTab('events');
+              else if (subTab === 'contract') navigateToTab('contract');
+              else navigateToTab('settings');
+            }}
+            eventsCount={events.length}
+            migrationPendingCount={migrationPendingCount}
+            eventsContent={
+              <EventLogView
+                events={events}
+                filters={eventLogFilters}
+                onFiltersChange={(next) =>
+                  setEventLogFilters((prev) => ({ ...prev, ...next }))
+                }
+                onResetEvents={handleResetEvents}
+                onPruneEvents={handlePruneEvents}
+              />
+            }
+            contractContent={
+              <ContractMigrationView
+                inventory={migrationInventory}
+                rawSolicitacoes={rawSolicitacoesDocs}
+                rawOrders={rawOrdersDocs}
+                busyDocId={migrationBusyDocId}
+                actionFeedback={migrationFeedback}
+                onDismissFeedback={() => setMigrationFeedback(null)}
+                onMigrateSingle={handleMigrateSingle}
+                onMigrateAllLegacy={handleMigrateAllLegacy}
+                onRollbackSingle={handleRollbackSingle}
+                onRecoverMirror={handleRecoverMirror}
+              />
+            }
             soundSettings={soundSettings}
             onUpdateSoundSettings={handleUpdateSoundSettings}
             browserNotificationSettings={browserNotificationSettings}

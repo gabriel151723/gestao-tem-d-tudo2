@@ -82,6 +82,7 @@ test('INITIAL_PRODUCTS contains 12 realistic auto parts matching Firestore schem
       'id',
       'name',
       'oem',
+      'referencePrice',
       'sku',
       'stock',
       'system',

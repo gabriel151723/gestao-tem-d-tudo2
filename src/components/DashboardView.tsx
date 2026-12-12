@@ -20,6 +20,7 @@ import {
   Order,
   QuoteStatusKey,
   formatCurrencyBRL,
+  formatQuantityBr,
   isCanonicalActiveStatus,
   getEffectiveCanonicalStatus,
   sortActiveOrdersWithOverdueFirst,
@@ -288,7 +289,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="mt-3">
             <div className="flex items-baseline gap-2">
               <span className="text-3xl font-bold font-mono text-white tabular-nums">
-                {metrics.totalUnitsInStock}
+                {formatQuantityBr(metrics.totalUnitsInStock, 3)}
               </span>
               <span className="text-xs font-mono text-slate-400">unidades</span>
             </div>

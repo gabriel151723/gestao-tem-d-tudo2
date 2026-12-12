@@ -10,7 +10,7 @@ import {
   Cell,
 } from 'recharts';
 import { BarChart3 } from 'lucide-react';
-import { CategoryStockItem } from '../erp/erpLogic';
+import { CategoryStockItem, formatQuantityBr } from '../erp/erpLogic';
 
 interface StockByCategoryChartProps {
   data: CategoryStockItem[];
@@ -44,7 +44,7 @@ export const StockByCategoryChart: React.FC<StockByCategoryChartProps> = ({
         <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
           <span className="inline-flex items-center gap-1.5 text-slate-300">
             <span className="w-2.5 h-2.5 rounded-xs bg-orange-500 inline-block" />
-            <span>Unidades em Estoque ({totalUnitsInStock} un.)</span>
+            <span>Unidades em Estoque ({formatQuantityBr(totalUnitsInStock, 3)} un.)</span>
           </span>
           <span className="inline-flex items-center gap-1.5 text-slate-300">
             <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block" />
@@ -90,7 +90,7 @@ export const StockByCategoryChart: React.FC<StockByCategoryChartProps> = ({
               formatter={(value, name) => {
                 const safeVal = Number(value ?? 0);
                 if (name === 'totalStock') {
-                  return [`${safeVal} unidades`, 'Saldo em Estoque'];
+                  return [`${formatQuantityBr(safeVal, 3)} unidades`, 'Saldo em Estoque'];
                 }
                 return [`${safeVal} peças`, 'SKUs Cadastrados'];
               }}

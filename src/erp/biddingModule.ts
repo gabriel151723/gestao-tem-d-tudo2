@@ -12,11 +12,16 @@ import {
   normalizeRegistrationDocId,
   type OperationNatureType,
 } from './auxiliaryRegistrations';
-import { toCents, fromCents } from './pricingAndWhatsApp';
+import {
+  MIN_LINE_QUANTITY,
+  fromCents,
+  roundQuantity,
+  toCents,
+} from './pricingAndWhatsApp';
 
 export const PUBLIC_BIDS_STORAGE_KEY = 'tem_de_tudo_public_bids_v1';
 export const CERTIFICATES_STORAGE_KEY = 'tem_de_tudo_certificates_v1';
-export const MAX_BID_ITEMS = 100;
+export const MAX_BID_ITEMS = 300;
 
 export type BidModality =
   | 'pregao_eletronico'
@@ -181,14 +186,18 @@ export function calculateBidFinancials(
   let servicesCents = 0;
 
   for (const item of items) {
-    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    const rawQty = Number(item.quantity);
+    const qty =
+      Number.isFinite(rawQty) && rawQty > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+        : 1;
     const refUnit = Math.max(0, Number(item.referenceUnitPrice) || 0);
     const bidUnit = Math.max(0, Number(item.bidUnitPrice) || 0);
     const costUnit = Math.max(0, Number(item.costUnitPrice) || 0);
 
-    const lineRef = toCents(refUnit) * qty;
-    const lineBid = toCents(bidUnit) * qty;
-    const lineCost = toCents(costUnit) * qty;
+    const lineRef = Math.round(toCents(refUnit) * qty);
+    const lineBid = Math.round(toCents(bidUnit) * qty);
+    const lineCost = Math.round(toCents(costUnit) * qty);
 
     refCents += lineRef;
     offeredCents += lineBid;
@@ -355,9 +364,12 @@ function normalizeBidLineItem(raw: unknown, index: number): BidLineItem | null {
   const brandModel =
     typeof obj.brandModel === 'string' ? obj.brandModel.trim().slice(0, 120) : '';
   const unit = String(obj.unit || 'UN').trim().toUpperCase().slice(0, 16) || 'UN';
+  const rawQty = Number(obj.quantity);
   const quantity = Math.min(
     100000,
-    Math.max(1, Math.floor(Number(obj.quantity) || 1))
+    Number.isFinite(rawQty) && rawQty > 0
+      ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+      : 1
   );
   const referenceUnitPrice = Math.min(
     100000000,

@@ -13,8 +13,14 @@ import {
 } from 'lucide-react';
 import {
   formatCurrencyBRL,
+  MIN_LINE_QUANTITY,
   type Product,
 } from '../erp/erpLogic';
+import {
+  parseBrazilianDecimalInput,
+  parseFlexibleQuantity,
+  sanitizeDecimalInputDraft,
+} from '../erp/numericInputUtils';
 import type { CompanyProfile, ServiceItem } from '../erp/serviceCatalog';
 import type { CustomerItem } from '../erp/customerSupplierRegistrations';
 import { formatIsoDateBr, getTodayIsoDate } from '../erp/financialModule';
@@ -31,6 +37,7 @@ import {
   type ServiceOrderStatus,
 } from '../erp/serviceOrderModule';
 import { generateServiceOrderPdf } from '../erp/serviceOrderPdfGenerator';
+import { DecimalNumericInput } from './DecimalNumericInput';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 
@@ -49,7 +56,7 @@ export interface ServiceOrdersViewProps {
   onCreateOrderFromServiceOrder: (
     os: ServiceOrderRecord
   ) => Promise<string | null>;
-  onOpenOrdersTab: () => void;
+  onOpenOrdersTab: (linkedOrderId?: string) => void;
 }
 
 type WorkshopFilter = 'all' | 'open' | 'pronta' | 'entregue' | 'cancelada';
@@ -317,8 +324,12 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
 
   const handleAddManualLine = () => {
     if (!form || !manualDesc.trim()) return;
-    const qty = Math.max(1, Math.floor(Number(manualQty) || 1));
-    const price = Math.max(0, Number(String(manualPrice).replace(',', '.')) || 0);
+    const qty = parseFlexibleQuantity(manualQty, 1);
+    const parsedPrice = parseBrazilianDecimalInput(manualPrice);
+    const price =
+      parsedPrice !== null && parsedPrice >= 0
+        ? Number(parsedPrice.toFixed(2))
+        : 0;
     const newLine: ServiceOrderLine = {
       id: `os-man-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       itemType: manualType,
@@ -332,10 +343,10 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
     setManualPrice('');
   };
 
-  const handleUpdateLineField = (
+  const handleUpdateLineNumericField = (
     lineId: string,
     field: 'quantity' | 'unitPrice',
-    raw: string
+    nextValue: number
   ) => {
     setForm((prev) => {
       if (!prev) return prev;
@@ -346,12 +357,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
           if (field === 'quantity') {
             return {
               ...it,
-              quantity: Math.max(1, Math.floor(Number(raw) || 1)),
+              quantity: parseFlexibleQuantity(nextValue, 1),
             };
           }
           return {
             ...it,
-            unitPrice: Math.max(0, Number(String(raw).replace(',', '.')) || 0),
+            unitPrice:
+              Number.isFinite(nextValue) && nextValue >= 0
+                ? Number(nextValue.toFixed(2))
+                : 0,
           };
         }),
       };
@@ -756,7 +770,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                     {os.linkedOrderId ? (
                       <button
                         type="button"
-                        onClick={onOpenOrdersTab}
+                        onClick={() => onOpenOrdersTab(os.linkedOrderId)}
                         className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1097,15 +1111,17 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
                     Garantia (dias)
                   </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="730"
-                    value={form.warrantyDays}
-                    onChange={(e) =>
-                      setForm({ ...form, warrantyDays: e.target.value })
+                  <DecimalNumericInput
+                    value={Math.max(0, Math.round(Number(form.warrantyDays) || 0))}
+                    onValueChange={(nextVal) =>
+                      setForm({ ...form, warrantyDays: String(Math.round(nextVal)) })
                     }
-                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-orange-500"
+                    min={0}
+                    max={730}
+                    maxDecimals={0}
+                    emptyFallback={0}
+                    data-testid="os-warranty-days-input"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono tabular-nums text-white outline-none focus:border-orange-500"
                   />
                 </div>
               </div>
@@ -1181,21 +1197,27 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                       className="sm:col-span-5 bg-[#111827] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
                     />
                     <input
-                      type="number"
-                      min="1"
+                      type="text"
+                      inputMode="decimal"
                       value={manualQty}
-                      onChange={(e) => setManualQty(e.target.value)}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) =>
+                        setManualQty(sanitizeDecimalInputDraft(e.target.value))
+                      }
                       placeholder="Qtd"
-                      className="sm:col-span-1 bg-[#111827] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white text-center outline-none"
+                      title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
+                      className="sm:col-span-1 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs font-mono text-white text-center outline-none"
                     />
                     <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
                       value={manualPrice}
-                      onChange={(e) => setManualPrice(e.target.value)}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) =>
+                        setManualPrice(sanitizeDecimalInputDraft(e.target.value))
+                      }
                       placeholder="Unit. R$"
-                      className="sm:col-span-2 bg-[#111827] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white outline-none"
+                      className="sm:col-span-2 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-1.5 text-xs font-mono text-white outline-none"
                     />
                     <button
                       type="button"
@@ -1263,38 +1285,47 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                               )}
                             </td>
                             <td className="py-2 px-3">
-                              <input
-                                type="number"
-                                min="1"
+                              <DecimalNumericInput
                                 value={it.quantity}
-                                onChange={(e) =>
-                                  handleUpdateLineField(
+                                min={MIN_LINE_QUANTITY}
+                                maxDecimals={4}
+                                emptyFallback={1}
+                                placeholder="1"
+                                title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
+                                onValueChange={(nextQty) =>
+                                  handleUpdateLineNumericField(
                                     it.id,
                                     'quantity',
-                                    e.target.value
+                                    nextQty
                                   )
                                 }
-                                className="w-16 bg-[#111827] border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-white text-center outline-none"
+                                className="w-16 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded px-1.5 py-1 text-xs font-mono text-white text-center outline-none"
                               />
                             </td>
                             <td className="py-2 px-3">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
+                              <DecimalNumericInput
                                 value={it.unitPrice}
-                                onChange={(e) =>
-                                  handleUpdateLineField(
+                                min={0}
+                                maxDecimals={2}
+                                fixedDecimals={2}
+                                blankWhenZero
+                                placeholder="0,00"
+                                onValueChange={(nextPrice) =>
+                                  handleUpdateLineNumericField(
                                     it.id,
                                     'unitPrice',
-                                    e.target.value
+                                    nextPrice
                                   )
                                 }
-                                className="w-24 bg-[#111827] border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-white text-right outline-none"
+                                className="w-24 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded px-1.5 py-1 text-xs font-mono text-white placeholder:text-slate-500 text-right outline-none"
                               />
                             </td>
                             <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-300 font-semibold">
-                              {formatCurrencyBRL(it.unitPrice * it.quantity)}
+                              {formatCurrencyBRL(
+                                Math.round(
+                                  Math.round(it.unitPrice * 100) * it.quantity
+                                ) / 100
+                              )}
                             </td>
                             <td className="py-2 px-3 text-right">
                               <button
@@ -1324,14 +1355,18 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                     </label>
                     <input
                       id="os-discount"
-                      type="number"
-                      step="0.01"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
                       value={form.discountValue}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) =>
-                        setForm({ ...form, discountValue: e.target.value })
+                        setForm({
+                          ...form,
+                          discountValue: sanitizeDecimalInputDraft(e.target.value),
+                        })
                       }
-                      className="w-28 bg-[#111827] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white text-right outline-none"
+                      className="w-28 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded px-2 py-1 text-xs font-mono text-white text-right outline-none"
                     />
                   </div>
 

@@ -18,6 +18,7 @@ import {
   normalizeSolicitacaoOrcamento,
   normalizeFirestoreOrder,
   toFirestoreProductPayload,
+  toFirestoreProductInternalCostPayload,
   toFirestoreSolicitacaoPayload,
   toFirestoreOrderPayload,
   parseOrderTimestampMs,
@@ -166,12 +167,17 @@ export interface RestoreExecutionReport {
 export interface BackupRestorePersistenceAdapter {
   saveBackupSnapshot(doc: ErpCloudBackupDocument): Promise<void>;
   writeProduct(docId: string, payload: Record<string, unknown>): Promise<void>;
+  writeProductInternalCost?(
+    docId: string,
+    payload: Record<string, unknown>
+  ): Promise<void>;
   writeQuoteAndMirror(
     canonicalId: string,
     solicitacaoPayload: Record<string, unknown>,
     orderMirrorPayload: Record<string, unknown>
   ): Promise<void>;
   deleteProduct?(docId: string): Promise<void>;
+  deleteProductInternalCost?(docId: string): Promise<void>;
 }
 
 /**
@@ -613,7 +619,8 @@ function areProductsEquivalent(a: Product, b: Product): boolean {
     a.application === b.application &&
     Number(a.stock || 0) === Number(b.stock || 0) &&
     Boolean(a.madeToOrder) === Boolean(b.madeToOrder) &&
-    Number(a.costPrice ?? 0) === Number(b.costPrice ?? 0)
+    Number(a.costPrice ?? 0) === Number(b.costPrice ?? 0) &&
+    Number(a.referencePrice ?? 0) === Number(b.referencePrice ?? 0)
   );
 }
 
@@ -931,7 +938,28 @@ export async function executeSafeRestoreWithAdapter(params: {
           throw new Error('Registro de produto não encontrado no snapshot.');
         }
         const payload = toFirestoreProductPayload(entry.data);
-        await adapter.writeProduct(payload.id, payload as unknown as Record<string, unknown>);
+        await adapter.writeProduct(
+          payload.id,
+          payload as unknown as Record<string, unknown>
+        );
+        if (
+          adapter.writeProductInternalCost &&
+          typeof entry.data.costPrice === 'number' &&
+          Number.isFinite(entry.data.costPrice) &&
+          entry.data.costPrice >= 0
+        ) {
+          const costPayload = toFirestoreProductInternalCostPayload({
+            productId: payload.id,
+            costPrice: entry.data.costPrice,
+            updatedByUid: actor.uid || 'backup-restore',
+            updatedByEmail: actor.email || undefined,
+            notes: `Restaurado do backup ${plan.snapshotId}`,
+          });
+          await adapter.writeProductInternalCost(
+            payload.id,
+            costPayload as unknown as Record<string, unknown>
+          );
+        }
       } else {
         const entry = quoteEntryMap.get(diffItem.id);
         if (!entry) {

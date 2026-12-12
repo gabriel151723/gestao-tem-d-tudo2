@@ -28,6 +28,7 @@ import {
 import { fromCents, toCents } from '../erp/pricingAndWhatsApp';
 import type { PublicBidItem } from '../erp/biddingModule';
 import type { PurchaseInvoiceRecord } from '../erp/nfeXmlImporter';
+import type { ServiceOrderRecord } from '../erp/serviceOrderModule';
 import type {
   CustomerItem,
   SupplierItem,
@@ -51,6 +52,11 @@ import {
   type FinancialEntryStatus,
   type FinancialEntryType,
 } from '../erp/financialModule';
+import {
+  formatDecimalForEdit,
+  parseBrazilianDecimalInput,
+  sanitizeDecimalInputDraft,
+} from '../erp/numericInputUtils';
 import { normalizeRegistrationDocId } from '../erp/auxiliaryRegistrations';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 
@@ -59,6 +65,7 @@ export interface FinancialViewProps {
   orders: Order[];
   purchaseInvoices: PurchaseInvoiceRecord[];
   bids: PublicBidItem[];
+  serviceOrders?: ServiceOrderRecord[];
   customers: CustomerItem[];
   suppliers: SupplierItem[];
   onSaveEntry: (entry: FinancialEntry) => Promise<void>;
@@ -116,6 +123,7 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
   orders,
   purchaseInvoices,
   bids,
+  serviceOrders = [],
   customers,
   suppliers,
   onSaveEntry,
@@ -163,9 +171,10 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
         orders,
         purchaseInvoices,
         bids,
+        serviceOrders,
         existingEntries: entries,
       }),
-    [orders, purchaseInvoices, bids, entries]
+    [orders, purchaseInvoices, bids, serviceOrders, entries]
   );
 
   const filteredEntries = useMemo(() => {
@@ -254,10 +263,10 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
       counterpartyDocument: entry.counterpartyDocument || '',
       issueDate: entry.issueDate,
       dueDate: entry.dueDate,
-      amount: String(entry.amount),
+      amount: formatDecimalForEdit(entry.amount, { fixedDecimals: 2 }),
       paymentMethod: entry.paymentMethod || 'PIX',
       status: entry.status,
-      paidAmount: String(entry.paidAmount),
+      paidAmount: formatDecimalForEdit(entry.paidAmount, { fixedDecimals: 2 }),
       paidDate: entry.paidDate || '',
       notes: entry.notes || '',
       sourceType: entry.sourceType,
@@ -271,7 +280,8 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
 
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericAmount = Number(String(formState.amount).replace(',', '.'));
+    const parsedAmount = parseBrazilianDecimalInput(formState.amount);
+    const numericAmount = parsedAmount ?? NaN;
     const validation = validateFinancialEntryDraft({
       type: formState.type,
       category: formState.category,
@@ -288,9 +298,8 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
 
     const nowIso = new Date().toISOString();
     const safeAmount = fromCents(toCents(numericAmount));
-    let safePaidAmount = fromCents(
-      Math.max(0, toCents(Number(String(formState.paidAmount).replace(',', '.')) || 0))
-    );
+    const parsedPaid = parseBrazilianDecimalInput(formState.paidAmount) ?? 0;
+    let safePaidAmount = fromCents(Math.max(0, toCents(parsedPaid)));
     let resolvedStatus = formState.status;
     let resolvedPaidDate = formState.paidDate || undefined;
 
@@ -358,7 +367,9 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
   const openSettleModal = (entry: FinancialEntry) => {
     const remaining = getEntryRemainingAmount(entry);
     setSettlingEntry(entry);
-    setSettleAmountInput(remaining.toFixed(2));
+    setSettleAmountInput(
+      formatDecimalForEdit(remaining, { fixedDecimals: 2 })
+    );
     setSettleDateInput(getTodayIsoDate());
     setSettleMethodInput(entry.paymentMethod || 'PIX');
   };
@@ -366,8 +377,8 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
   const handleConfirmSettle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settlingEntry) return;
-    const payVal = Number(String(settleAmountInput).replace(',', '.'));
-    if (!Number.isFinite(payVal) || payVal <= 0) return;
+    const payVal = parseBrazilianDecimalInput(settleAmountInput);
+    if (payVal === null || !Number.isFinite(payVal) || payVal <= 0) return;
 
     const amountCents = toCents(settlingEntry.amount);
     const newPaidCents = Math.min(
@@ -437,7 +448,7 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
             Financeiro · Contas a Receber, Pagar e Fluxo de Caixa
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Controle títulos de vendas, empenhos de licitações, NF-es de compra e despesas fixas em um único livro-caixa.
+            Vendas concluídas, compras XML, licitações empenhadas e OS entregues sincronizam automaticamente em tempo real.
           </p>
         </div>
 
@@ -1095,17 +1106,17 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
                     Valor Total (R$) *
                   </label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
+                    type="text"
+                    inputMode="decimal"
                     value={formState.amount}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) =>
                       setFormState((prev) => ({
                         ...prev,
-                        amount: e.target.value,
+                        amount: sanitizeDecimalInputDraft(e.target.value),
                       }))
                     }
-                    placeholder="0.00"
+                    placeholder="0,00"
                     className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-orange-500"
                   />
                   {formErrors.amount && (
@@ -1221,16 +1232,17 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
                     Valor Já Pago / Recebido (R$)
                   </label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
                     value={formState.paidAmount}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) =>
                       setFormState((prev) => ({
                         ...prev,
-                        paidAmount: e.target.value,
+                        paidAmount: sanitizeDecimalInputDraft(e.target.value),
                       }))
                     }
+                    placeholder="0,00"
                     className="w-full sm:w-52 bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-orange-500"
                   />
                 </div>
@@ -1322,12 +1334,14 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
                     Valor Recebido / Pago (R$)
                   </label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={getEntryRemainingAmount(settlingEntry)}
+                    type="text"
+                    inputMode="decimal"
                     value={settleAmountInput}
-                    onChange={(e) => setSettleAmountInput(e.target.value)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) =>
+                      setSettleAmountInput(sanitizeDecimalInputDraft(e.target.value))
+                    }
+                    placeholder="0,00"
                     className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-emerald-500"
                     required
                   />

@@ -14,11 +14,13 @@ import {
   CheckCircle2,
   AlertTriangle,
   ExternalLink,
+  Copy,
 } from 'lucide-react';
 import {
   CANONICAL_STATUS_METADATA,
   calculateQuoteTotals,
   formatCurrencyBRL,
+  formatQuantityBr,
   getAllowedTransitionsForStatus,
   getEffectiveCanonicalStatus,
   parseSolicitacaoItems,
@@ -59,6 +61,8 @@ interface BatchOrderCardProps {
     targetStatus: CanonicalQuoteStatus
   ) => void;
   onRequestDeleteOrder?: (order: Order) => void;
+  onDuplicateOrder?: (order: Order) => Promise<void> | void;
+  duplicatingOrderId?: string | null;
   onSaveBatchVehiclesToFleet?: (
     batch: QuoteBatchGroup
   ) => Promise<{ ok: boolean; message: string }>;
@@ -153,6 +157,8 @@ export const BatchOrderCard: React.FC<BatchOrderCardProps> = ({
   onAddVehicleToBatch,
   onRequestTransitionStatus,
   onRequestDeleteOrder,
+  onDuplicateOrder,
+  duplicatingOrderId,
   onSaveBatchVehiclesToFleet,
   draftIds,
 }) => {
@@ -534,7 +540,7 @@ export const BatchOrderCard: React.FC<BatchOrderCardProps> = ({
                       {order.items.length === 1 ? 'item' : 'itens'} (
                       {order.items
                         .slice(0, 2)
-                        .map((it) => `${it.quantity}x ${it.name}`)
+                        .map((it) => `${formatQuantityBr(it.quantity)}x ${it.name}`)
                         .join(', ')}
                       {order.items.length > 2
                         ? ` +${order.items.length - 2}`
@@ -575,6 +581,24 @@ export const BatchOrderCard: React.FC<BatchOrderCardProps> = ({
                     <FileDown className="w-3.5 h-3.5 text-orange-400" />
                     <span>PDF</span>
                   </button>
+
+                  {onDuplicateOrder && (
+                    <button
+                      type="button"
+                      data-testid={`duplicate-batch-order-btn-${order.id}`}
+                      disabled={duplicatingOrderId === order.id}
+                      onClick={() => void onDuplicateOrder(order)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 inline-flex items-center gap-1 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      title="Criar novo orçamento copiando cliente, veículo, peças e preços deste registro"
+                    >
+                      {duplicatingOrderId === order.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-sky-400" />
+                      )}
+                      <span>Duplicar</span>
+                    </button>
+                  )}
 
                   {onRequestTransitionStatus && allowedTransitions.length > 0 && (
                     <select

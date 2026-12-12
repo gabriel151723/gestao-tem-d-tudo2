@@ -62,11 +62,11 @@
         },
         "costPrice": {
           "type": "number",
-          "description": "Custo interno unitário de referência da peça (>= 0)."
+          "description": "Campo legado opcional mantido apenas por retrocompatibilidade; novos custos internos são gravados exclusivamente na coleção privada product_internal_costs."
         },
         "referencePrice": {
           "type": "number",
-          "description": "Preço de venda de referência unitário da peça (>= 0)."
+          "description": "Preço real de venda/referência unitário da peça (>= 0), opcional (ausente = Sob consulta)."
         },
         "brand": {
           "type": "string",
@@ -213,11 +213,11 @@
         },
         "items": {
           "type": "array",
-          "description": "Lista estruturada de peças do pedido (até 100 itens)."
+          "description": "Lista estruturada de peças do pedido (até 300 itens)."
         },
         "catalogLinks": {
           "type": "array",
-          "description": "Vínculos explícitos com peças do catálogo products (até 100 itens)."
+          "description": "Vínculos explícitos com peças do catálogo products (até 300 itens)."
         },
         "canonicalStatus": {
           "type": "string",
@@ -411,7 +411,7 @@
         },
         "items": {
           "type": "array",
-          "description": "Lista canônica estruturada de peças e quantidades (até 100 itens)."
+          "description": "Lista canônica estruturada de peças e quantidades (até 300 itens)."
         },
         "itemsCount": {
           "type": "number",
@@ -1460,7 +1460,10 @@
         },
         "paymentForecastDate": { "type": "string", "maxLength": 40 },
         "linkedOrderId": { "type": "string", "maxLength": 128 },
-        "items": { "type": "array" },
+        "items": {
+          "type": "array",
+          "description": "Lista estruturada de itens do edital/licitação (até 300 itens)."
+        },
         "notes": { "type": "string", "maxLength": 1000 },
         "createdAt": { "type": "string", "minLength": 1, "maxLength": 80 },
         "updatedAt": { "type": "string", "minLength": 1, "maxLength": 80 }
@@ -1542,11 +1545,20 @@
         "taxesAndOtherTotal": { "type": "number" },
         "discountTotal": { "type": "number" },
         "totalAmount": { "type": "number" },
+        "installments": {
+          "type": "array",
+          "description": "Duplicatas/parcelas reais extraídas do bloco <cobr><dup> do XML da NF-e (até 60 parcelas)."
+        },
+        "paymentMethodHint": {
+          "type": "string",
+          "description": "Forma de pagamento sugerida pela tag <pag><detPag><tPag> do XML.",
+          "maxLength": 80
+        },
         "itemsCount": { "type": "integer" },
         "linkedItemsCount": { "type": "integer" },
         "createdItemsCount": { "type": "integer" },
         "ignoredItemsCount": { "type": "integer" },
-        "totalStockAdded": { "type": "integer" },
+        "totalStockAdded": { "type": "number" },
         "items": {
           "type": "array",
           "description": "Itens da NF-e com vínculo no catálogo, fator de conversão, NCM e custo real unitário."
@@ -1711,6 +1723,46 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SupplierProductLink": {
+      "title": "SupplierProductLink",
+      "description": "Memória administrativa de vínculo entre código do fornecedor em XML de NF-e, peça interna do catálogo e fator de conversão.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "supplierCnpjDigits": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "supplierCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "supplierCodeNorm": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "supplierUnit": { "type": "string", "maxLength": 12 },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productSku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "conversionFactor": { "type": "number" },
+        "lastUnitCost": { "type": "number" },
+        "lastSalePrice": { "type": "number" },
+        "updatedAt": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "required": [
+        "id",
+        "supplierCnpjDigits",
+        "supplierName",
+        "supplierCode",
+        "supplierCodeNorm",
+        "productId",
+        "productSku",
+        "conversionFactor",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1827,6 +1879,12 @@
         "$ref": "#/entities/ServiceOrder"
       },
       "description": "Ordens de Serviço (OS) da oficina para controle de pátio, peças, serviços executados e garantia."
+    },
+    "/supplier_product_links/{linkId}": {
+      "schema": {
+        "$ref": "#/entities/SupplierProductLink"
+      },
+      "description": "Memória administrativa que relaciona código do fornecedor (XML) à peça interna e ao fator de conversão para compras futuras sem retrabalho."
     }
   }
 }

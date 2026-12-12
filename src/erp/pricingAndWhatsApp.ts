@@ -148,8 +148,34 @@ export function validateMonetaryInput(
   };
 }
 
+export const MIN_LINE_QUANTITY = 0.001;
+export const MAX_LINE_QUANTITY = 100_000;
+
 /**
- * Valida quantidade inteira positiva de uma linha de orçamento.
+ * Arredonda quantidades fracionadas (ex.: 1,5 m; 2,25 L; 0,5 kg) eliminando
+ * ruído de ponto flutuante IEEE 754 (ex.: 10 - 1.3 = 8.700000000000001 -> 8.7).
+ */
+export function roundQuantity(value: number, maxDecimals = 4): number {
+  if (!Number.isFinite(value)) return 0;
+  const factor = Math.pow(10, Math.max(0, Math.min(6, Math.floor(maxDecimals))));
+  const rounded = Math.round((value + Number.EPSILON * Math.sign(value)) * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * Formata uma quantidade inteira ou fracionada no padrão brasileiro
+ * (ex.: 30 -> "30", 1.5 -> "1,5", 2.25 -> "2,25").
+ */
+export function formatQuantityBr(value: number, maxDecimals = 3): string {
+  const safe = roundQuantity(Number.isFinite(value) ? value : 0, maxDecimals);
+  return safe.toLocaleString('pt-BR', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: Math.max(0, Math.min(4, maxDecimals)),
+  });
+}
+
+/**
+ * Valida quantidade positiva (inteira ou fracionada, ex.: 30, 1,5, 0,25) de uma linha de orçamento.
  */
 export function validateLineQuantity(raw: unknown, label = 'Quantidade'): {
   valid: boolean;
@@ -160,16 +186,25 @@ export function validateLineQuantity(raw: unknown, label = 'Quantidade'): {
   if (parsed === null || !Number.isFinite(parsed)) {
     return { valid: false, quantity: 0, error: `${label} inválida ou não numérica.` };
   }
-  if (!Number.isInteger(parsed)) {
-    return { valid: false, quantity: parsed, error: `${label} deve ser um número inteiro.` };
+  if (parsed <= 0) {
+    return { valid: false, quantity: parsed, error: `${label} deve ser maior que zero.` };
   }
-  if (parsed < 1) {
-    return { valid: false, quantity: parsed, error: `${label} deve ser no mínimo 1.` };
+  const rounded = roundQuantity(parsed, 4);
+  if (rounded < MIN_LINE_QUANTITY) {
+    return {
+      valid: false,
+      quantity: rounded,
+      error: `${label} deve ser no mínimo ${formatQuantityBr(MIN_LINE_QUANTITY, 3)}.`,
+    };
   }
-  if (parsed > 100_000) {
-    return { valid: false, quantity: parsed, error: `${label} excede o limite de 100.000 unidades.` };
+  if (rounded > MAX_LINE_QUANTITY) {
+    return {
+      valid: false,
+      quantity: rounded,
+      error: `${label} excede o limite de 100.000 unidades.`,
+    };
   }
-  return { valid: true, quantity: parsed };
+  return { valid: true, quantity: rounded };
 }
 
 /**
@@ -377,8 +412,8 @@ export function calculateProposalFinancials(
     const safeQty = qtyCheck.valid ? qtyCheck.quantity : 0;
     const unitPriceCents = priceCheck.valid ? priceCheck.cents : 0;
     const unitCostCents = costCheck.valid ? costCheck.cents : 0;
-    const lineSubtotalCents = unitPriceCents * safeQty;
-    const lineCostCents = unitCostCents * safeQty;
+    const lineSubtotalCents = Math.round(unitPriceCents * safeQty);
+    const lineCostCents = Math.round(unitCostCents * safeQty);
     const lineProfitBeforeDiscountCents = lineSubtotalCents - lineCostCents;
     const lineMarginBeforeDiscountPercent =
       lineSubtotalCents > 0
@@ -408,7 +443,7 @@ export function calculateProposalFinancials(
       partsLineCount += 1;
     }
 
-    totalUnits += safeQty;
+    totalUnits = roundQuantity(totalUnits + safeQty, 4);
     itemsSubtotalCents += lineSubtotalCents;
     internalCostTotalCents += lineCostCents;
 

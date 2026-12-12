@@ -48,10 +48,17 @@ import {
   calculateProposalFinancials,
   ensureQuoteLineId,
   generateQuoteLineId,
+  MIN_LINE_QUANTITY,
   parseStrictFiniteNumber,
+  roundQuantity,
   validateBrazilianWhatsAppPhone,
   type CommercialProposalSummaryView,
 } from '../erp/pricingAndWhatsApp';
+import {
+  formatDecimalForEdit,
+  parseFlexibleQuantity,
+  sanitizeDecimalInputDraft,
+} from '../erp/numericInputUtils';
 import type {
   ActiveDraftState,
   BatchCommercialTermsPayload,
@@ -403,8 +410,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       initCostInputs[lid] =
         Number.isFinite(costVal) && costVal > 0 ? String(costVal) : '';
 
-      initQtyInputs[lid] = String(
-        Math.max(1, Math.floor(Number(item.quantity) || 1))
+      initQtyInputs[lid] = formatDecimalForEdit(
+        parseFlexibleQuantity(item.quantity, 1)
       );
     }
 
@@ -846,7 +853,9 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     return {
       ...it,
       lineId,
-      quantity: computedLine ? Math.max(1, computedLine.quantity) : Math.max(1, it.quantity),
+      quantity: computedLine
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(computedLine.quantity, 4))
+        : parseFlexibleQuantity(it.quantity, 1),
       unitPrice: computedLine ? computedLine.unitPrice : 0,
       ...(computedLine && computedLine.unitCost > 0
         ? { unitCost: computedLine.unitCost }
@@ -929,9 +938,15 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     customerName: effectiveCustomerName,
     customerPhone: effectiveCustomerPhone,
     items: itemsWithUpdatedValues,
-    itemsCount: itemsWithUpdatedValues.reduce(
-      (acc, it) => acc + Math.max(1, it.quantity || 1),
-      0
+    itemsCount: Math.max(
+      1,
+      roundQuantity(
+        itemsWithUpdatedValues.reduce(
+          (acc, it) => acc + parseFlexibleQuantity(it.quantity, 1),
+          0
+        ),
+        4
+      )
     ),
   };
 
@@ -961,24 +976,32 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   const handlePriceInputChange = (lineId: string, rawVal: string) => {
     setHasUnsavedChanges(true);
     setLocalError(null);
-    setPriceInputsByLine((prev) => ({ ...prev, [lineId]: rawVal }));
+    setPriceInputsByLine((prev) => ({
+      ...prev,
+      [lineId]: sanitizeDecimalInputDraft(rawVal),
+    }));
   };
 
   const handleCostInputChange = (lineId: string, rawVal: string) => {
     setHasUnsavedChanges(true);
     setLocalError(null);
-    setCostInputsByLine((prev) => ({ ...prev, [lineId]: rawVal }));
+    setCostInputsByLine((prev) => ({
+      ...prev,
+      [lineId]: sanitizeDecimalInputDraft(rawVal),
+    }));
   };
 
   const handleQuantityInputChange = (lineId: string, rawVal: string) => {
     setHasUnsavedChanges(true);
     setLocalError(null);
-    setQtyInputsByLine((prev) => ({ ...prev, [lineId]: rawVal }));
-    const parsed = parseStrictFiniteNumber(rawVal);
-    if (parsed !== null && Number.isInteger(parsed) && parsed >= 1) {
+    const sanitized = sanitizeDecimalInputDraft(rawVal);
+    setQtyInputsByLine((prev) => ({ ...prev, [lineId]: sanitized }));
+    const parsed = parseStrictFiniteNumber(sanitized);
+    if (parsed !== null && parsed >= MIN_LINE_QUANTITY) {
+      const safeQty = roundQuantity(parsed, 4);
       setEditableItems((prev) =>
         prev.map((item) =>
-          item.lineId === lineId ? { ...item, quantity: parsed } : item
+          item.lineId === lineId ? { ...item, quantity: safeQty } : item
         )
       );
     }
@@ -1094,7 +1117,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     quantity: number
   ) => {
     setHasUnsavedChanges(true);
-    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    const safeQty = parseFlexibleQuantity(quantity, 1);
     const newLineId = generateQuoteLineId(editableItems.length);
     const defaultPrice =
       typeof found.referencePrice === 'number' && found.referencePrice > 0
@@ -1122,15 +1145,15 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     setEditableItems((prev) => [...prev, newItem]);
     setPriceInputsByLine((prev) => ({
       ...prev,
-      [newLineId]: defaultPrice > 0 ? String(defaultPrice) : '',
+      [newLineId]: defaultPrice > 0 ? formatDecimalForEdit(defaultPrice, { fixedDecimals: 2 }) : '',
     }));
     setCostInputsByLine((prev) => ({
       ...prev,
-      [newLineId]: defaultCost > 0 ? String(defaultCost) : '',
+      [newLineId]: defaultCost > 0 ? formatDecimalForEdit(defaultCost, { fixedDecimals: 2 }) : '',
     }));
     setQtyInputsByLine((prev) => ({
       ...prev,
-      [newLineId]: String(safeQty),
+      [newLineId]: formatDecimalForEdit(safeQty),
     }));
   };
 
@@ -1139,7 +1162,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     quantity: number
   ) => {
     setHasUnsavedChanges(true);
-    const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
+    const safeQty = parseFlexibleQuantity(quantity, 1);
     const newLineId = generateQuoteLineId(editableItems.length);
     const defaultPrice =
       typeof found.defaultPrice === 'number' && found.defaultPrice >= 0
@@ -1161,7 +1184,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     setEditableItems((prev) => [...prev, newItem]);
     setPriceInputsByLine((prev) => ({
       ...prev,
-      [newLineId]: defaultPrice > 0 ? String(defaultPrice) : '',
+      [newLineId]: defaultPrice > 0 ? formatDecimalForEdit(defaultPrice, { fixedDecimals: 2 }) : '',
     }));
     setCostInputsByLine((prev) => ({
       ...prev,
@@ -1169,7 +1192,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     }));
     setQtyInputsByLine((prev) => ({
       ...prev,
-      [newLineId]: String(safeQty),
+      [newLineId]: formatDecimalForEdit(safeQty),
     }));
   };
 
@@ -1178,8 +1201,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     if (!cleanName) return;
     const cleanDescription = adhocItemDescription.trim();
     const cleanBrand = adhocItemType === 'part' ? adhocItemBrand.trim() : '';
-    const parsedQty = Math.floor(Number(adhocItemQty));
-    const safeQty = Number.isFinite(parsedQty) && parsedQty >= 1 ? parsedQty : 1;
+    const safeQty = parseFlexibleQuantity(adhocItemQty, 1);
     const parsedPrice = parseStrictFiniteNumber(adhocItemPrice);
     const safePrice = parsedPrice !== null && parsedPrice >= 0 ? parsedPrice : 0;
 
@@ -1205,7 +1227,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     setEditableItems((prev) => [...prev, newItem]);
     setPriceInputsByLine((prev) => ({
       ...prev,
-      [newLineId]: safePrice > 0 ? String(safePrice) : '',
+      [newLineId]: safePrice > 0 ? formatDecimalForEdit(safePrice, { fixedDecimals: 2 }) : '',
     }));
     setCostInputsByLine((prev) => ({
       ...prev,
@@ -1213,7 +1235,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     }));
     setQtyInputsByLine((prev) => ({
       ...prev,
-      [newLineId]: String(safeQty),
+      [newLineId]: formatDecimalForEdit(safeQty),
     }));
     setAdhocItemName('');
     setAdhocItemDescription('');
@@ -2132,13 +2154,15 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         <input
                           id={`qty-${lineId}`}
                           data-testid={`modal-qty-${lineId}`}
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={qtyInputsByLine[lineId] ?? String(item.quantity)}
+                          type="text"
+                          inputMode="decimal"
+                          value={qtyInputsByLine[lineId] ?? formatDecimalForEdit(item.quantity)}
+                          onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) =>
                             handleQuantityInputChange(lineId, e.target.value)
                           }
+                          title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
+                          placeholder="1"
                           className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2.5 py-1.5 text-sm font-mono text-white outline-none tabular-nums"
                         />
                       </div>
@@ -2154,11 +2178,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                           <input
                             id={`unit-cost-${lineId}`}
                             data-testid={`modal-unit-cost-${lineId}`}
-                            type="number"
-                            step="0.01"
-                            min="0"
+                            type="text"
+                            inputMode="decimal"
                             placeholder="0,00"
                             value={costInputsByLine[lineId] ?? ''}
+                            onFocus={(e) => e.currentTarget.select()}
                             onChange={(e) =>
                               handleCostInputChange(lineId, e.target.value)
                             }
@@ -2177,11 +2201,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         <input
                           id={`unit-price-${lineId}`}
                           data-testid={`modal-unit-price-${lineId}`}
-                          type="number"
-                          step="0.01"
-                          min="0"
+                          type="text"
+                          inputMode="decimal"
                           placeholder="0,00"
                           value={priceInputsByLine[lineId] ?? ''}
+                          onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) =>
                             handlePriceInputChange(lineId, e.target.value)
                           }
@@ -2422,10 +2446,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                   <button
                     type="button"
                     aria-label="Diminuir quantidade"
-                    disabled={(Math.floor(Number(adhocItemQty)) || 1) <= 1}
+                    disabled={parseFlexibleQuantity(adhocItemQty, 1) <= 1}
                     onClick={() => {
-                      const curr = Math.max(1, Math.floor(Number(adhocItemQty)) || 1);
-                      setAdhocItemQty(String(Math.max(1, curr - 1)));
+                      const curr = parseFlexibleQuantity(adhocItemQty, 1);
+                      setAdhocItemQty(
+                        formatDecimalForEdit(
+                          Math.max(MIN_LINE_QUANTITY, roundQuantity(curr - 1, 4))
+                        )
+                      );
                     }}
                     className="w-7 h-8 rounded-md bg-[#111827] hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
                   >
@@ -2433,27 +2461,30 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                   </button>
                   <input
                     type="text"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     data-testid="modal-adhoc-qty-input"
                     value={adhocItemQty}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) =>
-                      setAdhocItemQty(e.target.value.replace(/\D/g, ''))
+                      setAdhocItemQty(sanitizeDecimalInputDraft(e.target.value))
                     }
                     onBlur={() => {
-                      const parsed = Math.floor(Number(adhocItemQty));
                       setAdhocItemQty(
-                        String(Number.isFinite(parsed) && parsed >= 1 ? parsed : 1)
+                        formatDecimalForEdit(parseFlexibleQuantity(adhocItemQty, 1))
                       );
                     }}
                     aria-label="Quantidade do item avulso"
-                    className="w-10 h-8 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1 text-xs font-mono text-center text-white outline-none tabular-nums"
+                    title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
+                    className="w-16 h-8 bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-1 text-xs font-mono text-center text-white outline-none tabular-nums"
                   />
                   <button
                     type="button"
                     aria-label="Aumentar quantidade"
                     onClick={() => {
-                      const curr = Math.max(1, Math.floor(Number(adhocItemQty)) || 1);
-                      setAdhocItemQty(String(curr + 1));
+                      const curr = parseFlexibleQuantity(adhocItemQty, 1);
+                      setAdhocItemQty(
+                        formatDecimalForEdit(roundQuantity(curr + 1, 4))
+                      );
                     }}
                     className="w-7 h-8 rounded-md bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
                   >
@@ -2462,11 +2493,13 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 </div>
 
                 <input
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   value={adhocItemPrice}
-                  onChange={(e) => setAdhocItemPrice(e.target.value)}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) =>
+                    setAdhocItemPrice(sanitizeDecimalInputDraft(e.target.value))
+                  }
                   placeholder="R$ (opc.)"
                   aria-label="Valor unitário do item avulso"
                   className="flex-1 min-w-[78px] bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2 py-2 text-xs font-mono text-white outline-none tabular-nums"
@@ -2503,15 +2536,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             <input
               id="quote-discount-input"
               data-testid="quote-discount-input"
-              type="number"
-              min="0"
-              max="100"
-              step="0.5"
+              type="text"
+              inputMode="decimal"
               placeholder="0"
               value={discountInput}
+              onFocus={(e) => e.currentTarget.select()}
               onChange={(e) => {
                 setHasUnsavedChanges(true);
-                setDiscountInput(e.target.value);
+                setDiscountInput(sanitizeDecimalInputDraft(e.target.value));
               }}
               className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none tabular-nums"
             />
@@ -2527,14 +2559,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             <input
               id="quote-freight-input"
               data-testid="quote-freight-input"
-              type="number"
-              min="0"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               placeholder="0,00"
               value={freightInput}
+              onFocus={(e) => e.currentTarget.select()}
               onChange={(e) => {
                 setHasUnsavedChanges(true);
-                setFreightInput(e.target.value);
+                setFreightInput(sanitizeDecimalInputDraft(e.target.value));
               }}
               className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none tabular-nums"
             />

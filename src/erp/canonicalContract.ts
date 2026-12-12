@@ -8,14 +8,16 @@
  */
 
 import {
+  MIN_LINE_QUANTITY,
   calculateProposalFinancials,
   ensureQuoteLineId,
+  roundQuantity,
   validateBrazilianWhatsAppPhone,
 } from './pricingAndWhatsApp';
 
 export const CANONICAL_SCHEMA_VERSION = 2;
 
-export const MAX_CANONICAL_ITEMS = 100;
+export const MAX_CANONICAL_ITEMS = 300;
 export const MAX_CHANGE_HISTORY_ENTRIES = 50;
 export const MAX_PROPOSAL_VERSIONS = 25;
 export const MAX_RECOGNIZED_DUPLICATES = 20;
@@ -1012,7 +1014,10 @@ export function deriveCatalogLinks(
         productId: String(item.catalogProductId || item.catalogSku).slice(0, 128),
         sku: String(item.catalogSku || item.catalogProductId || item.sku).slice(0, 64),
         itemName: String(item.name || 'Peça').slice(0, 200),
-        quantity: Math.max(1, Math.floor(Number(item.quantity) || 1)),
+        quantity:
+          Number.isFinite(Number(item.quantity)) && Number(item.quantity) > 0
+            ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(item.quantity), 4))
+            : 1,
       });
     }
   }
@@ -1057,7 +1062,10 @@ export function computeCanonicalProposalTotals(
     lineId: ensureQuoteLineId(it.lineId, idx),
     sku: String(it.sku || `PECA-${idx + 1}`),
     name: String(it.name || `Peça #${idx + 1}`),
-    quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+    quantity:
+      Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+        : 1,
     unitPrice:
       Number.isFinite(Number(it.unitPrice)) && Number(it.unitPrice) >= 0
         ? Number(it.unitPrice)
@@ -1526,7 +1534,14 @@ export function normalizeRawToCanonicalQuote(
             : typeof obj.descricao === 'string' && obj.descricao.trim()
               ? { description: obj.descricao.trim().slice(0, 500) }
               : {}),
-          quantity: Math.max(1, Math.floor(Number(obj.quantity ?? obj.qty ?? 1) || 1)),
+          quantity:
+            Number.isFinite(Number(obj.quantity ?? obj.qty ?? 1)) &&
+            Number(obj.quantity ?? obj.qty ?? 1) > 0
+              ? Math.max(
+                  MIN_LINE_QUANTITY,
+                  roundQuantity(Number(obj.quantity ?? obj.qty ?? 1), 4)
+                )
+              : 1,
           unitPrice: Number(unitPrice.toFixed(2)),
           ...(typeof unitCost === 'number' && unitCost > 0 ? { unitCost } : {}),
           ...(itemType === 'service'
@@ -1566,7 +1581,13 @@ export function normalizeRawToCanonicalQuote(
     10000,
     Math.max(
       1,
-      items.reduce((acc, it) => acc + Math.max(1, it.quantity || 1), 0)
+      roundQuantity(
+        items.reduce(
+          (acc, it) => acc + Math.max(MIN_LINE_QUANTITY, it.quantity || 1),
+          0
+        ),
+        4
+      )
     )
   );
 
@@ -1748,7 +1769,14 @@ export function normalizeRawToCanonicalQuote(
                   ...(typeof it?.description === 'string' && it.description.trim()
                     ? { description: it.description.trim().slice(0, 500) }
                     : {}),
-                  quantity: Math.max(1, Math.floor(Number(it?.quantity ?? 1) || 1)),
+                  quantity:
+                    Number.isFinite(Number(it?.quantity ?? 1)) &&
+                    Number(it?.quantity ?? 1) > 0
+                      ? Math.max(
+                          MIN_LINE_QUANTITY,
+                          roundQuantity(Number(it?.quantity ?? 1), 4)
+                        )
+                      : 1,
                   unitPrice: Math.max(0, Number(it?.unitPrice ?? 0) || 0),
                   ...(Number(it?.unitCost) > 0
                     ? { unitCost: Number(Number(it.unitCost).toFixed(2)) }
@@ -1993,7 +2021,10 @@ export function serializeCanonicalToSolicitacaoDoc(
     ...(it.description && String(it.description).trim()
       ? { description: String(it.description).trim().slice(0, 500) }
       : {}),
-    quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+    quantity:
+      Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+        : 1,
     unitPrice: Math.max(0, Number(Number(it.unitPrice ?? 0).toFixed(2)) || 0),
     ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost) && it.unitCost > 0
       ? { unitCost: Number(it.unitCost.toFixed(2)) }
@@ -2316,7 +2347,10 @@ export function serializeCanonicalToOrderMirrorDoc(
     ...(it.description && String(it.description).trim()
       ? { description: String(it.description).trim().slice(0, 500) }
       : {}),
-    quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+    quantity:
+      Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+        ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+        : 1,
     unitPrice: Math.max(0, Number(Number(it.unitPrice ?? 0).toFixed(2)) || 0),
     ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost) && it.unitCost > 0
       ? { unitCost: Number(it.unitCost.toFixed(2)) }

@@ -28,7 +28,13 @@ import {
   Loader2,
   Link2,
 } from 'lucide-react';
-import { formatCurrencyBRL, type Product } from '../erp/erpLogic';
+import {
+  formatCurrencyBRL,
+  MIN_LINE_QUANTITY,
+  type Product,
+} from '../erp/erpLogic';
+import { parseFlexibleQuantity } from '../erp/numericInputUtils';
+import { DecimalNumericInput } from './DecimalNumericInput';
 import type { CompanyProfile, ServiceItem } from '../erp/serviceCatalog';
 import {
   CUSTOMER_TYPE_LABELS,
@@ -95,7 +101,7 @@ export interface BiddingViewProps {
   onUpdateBidStatus: (bidId: string, nextStatus: BidStatus) => Promise<void> | void;
   onDeleteBid: (bidId: string) => Promise<void> | void;
   onCreateOrderFromBid: (bid: PublicBidItem) => Promise<{ ok: boolean; orderId?: string; message?: string }>;
-  onOpenOrdersTab: () => void;
+  onOpenOrdersTab: (linkedOrderId?: string) => void;
   onSaveCertificate: (cert: CompanyCertificateItem, isNew: boolean) => Promise<void> | void;
   onToggleCertificateActive: (certId: string) => Promise<void> | void;
   onDeleteCertificate: (certId: string) => Promise<void> | void;
@@ -749,8 +755,8 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
       itemNumber: String(nextIdx).padStart(2, '0'),
       description: product.name,
       brandModel: product.brand || '',
-      unit: 'UN',
-      quantity: Math.max(1, quantity),
+      unit: (product.fiscalUnit || 'UN').toUpperCase(),
+      quantity: parseFlexibleQuantity(quantity, 1),
       referenceUnitPrice: refPrice,
       costUnitPrice: costPrice,
       bidUnitPrice: refPrice,
@@ -771,7 +777,7 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
       description: service.name,
       brandModel: 'SERVIÇO',
       unit: 'SV',
-      quantity: Math.max(1, quantity),
+      quantity: parseFlexibleQuantity(quantity, 1),
       referenceUnitPrice: price,
       costUnitPrice: 0,
       bidUnitPrice: price,
@@ -1655,7 +1661,7 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                         {bid.linkedOrderId ? (
                           <button
                             type="button"
-                            onClick={onOpenOrdersTab}
+                            onClick={() => onOpenOrdersTab(bid.linkedOrderId)}
                             className="min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-500/40 text-emerald-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
                           >
                             <ShoppingCart className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
@@ -2214,18 +2220,23 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                     <label className="block text-[11px] font-semibold text-slate-300">
                       Validade (dias)
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={365}
-                      value={bidForm.proposalValidityDays}
-                      onChange={(e) =>
+                    <DecimalNumericInput
+                      value={Math.max(
+                        1,
+                        Math.round(Number(bidForm.proposalValidityDays) || 60)
+                      )}
+                      onValueChange={(nextVal) =>
                         setBidForm((p) => ({
                           ...p,
-                          proposalValidityDays: e.target.value,
+                          proposalValidityDays: String(Math.max(1, Math.round(nextVal))),
                         }))
                       }
-                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white font-mono outline-none"
+                      min={1}
+                      max={365}
+                      maxDecimals={0}
+                      emptyFallback={60}
+                      data-testid="bid-validity-days-input"
+                      className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs text-white font-mono tabular-nums outline-none"
                     />
                   </div>
                 </div>
@@ -2482,8 +2493,11 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                   <div className="space-y-2.5">
                     {bidForm.items.map((item) => {
                       const lineTotal =
-                        Math.max(1, Number(item.quantity) || 1) *
-                        Math.max(0, Number(item.bidUnitPrice) || 0);
+                        Math.round(
+                          parseFlexibleQuantity(item.quantity, 1) *
+                            Math.max(0, Number(item.bidUnitPrice) || 0) *
+                            100
+                        ) / 100;
                       return (
                         <div
                           key={item.id}
@@ -2569,13 +2583,16 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                               <label className="block text-[10px] text-slate-400">
                                 Qtde
                               </label>
-                              <input
-                                type="number"
-                                min={1}
+                              <DecimalNumericInput
                                 value={item.quantity}
-                                onChange={(e) =>
+                                min={MIN_LINE_QUANTITY}
+                                maxDecimals={4}
+                                emptyFallback={1}
+                                placeholder="1"
+                                title="Digite qualquer quantidade (ex.: 30, 100 ou 1,5)"
+                                onValueChange={(nextQty) =>
                                   updateBidLine(item.id, {
-                                    quantity: Math.max(1, Number(e.target.value) || 1),
+                                    quantity: nextQty,
                                   })
                                 }
                                 className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1.5 text-xs text-white font-mono tabular-nums outline-none"
@@ -2585,60 +2602,57 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
                               <label className="block text-[10px] text-slate-400">
                                 Ref. Edital (R$)
                               </label>
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.01"
+                              <DecimalNumericInput
                                 value={item.referenceUnitPrice}
-                                onChange={(e) =>
+                                min={0}
+                                maxDecimals={2}
+                                fixedDecimals={2}
+                                blankWhenZero
+                                placeholder="0,00"
+                                onValueChange={(nextPrice) =>
                                   updateBidLine(item.id, {
-                                    referenceUnitPrice: Math.max(
-                                      0,
-                                      Number(e.target.value) || 0
-                                    ),
+                                    referenceUnitPrice: nextPrice,
                                   })
                                 }
-                                className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1.5 text-xs text-slate-200 font-mono tabular-nums outline-none"
+                                className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 font-mono tabular-nums outline-none"
                               />
                             </div>
                             <div className="space-y-1">
                               <label className="block text-[10px] text-slate-400">
                                 Custo Unit. (R$)
                               </label>
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.01"
+                              <DecimalNumericInput
                                 value={item.costUnitPrice}
-                                onChange={(e) =>
+                                min={0}
+                                maxDecimals={2}
+                                fixedDecimals={2}
+                                blankWhenZero
+                                placeholder="0,00"
+                                onValueChange={(nextCost) =>
                                   updateBidLine(item.id, {
-                                    costUnitPrice: Math.max(
-                                      0,
-                                      Number(e.target.value) || 0
-                                    ),
+                                    costUnitPrice: nextCost,
                                   })
                                 }
-                                className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1.5 text-xs text-slate-200 font-mono tabular-nums outline-none"
+                                className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 font-mono tabular-nums outline-none"
                               />
                             </div>
                             <div className="space-y-1">
                               <label className="block text-[10px] text-emerald-400 font-semibold">
                                 Nosso Preço (R$)
                               </label>
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.01"
+                              <DecimalNumericInput
                                 value={item.bidUnitPrice}
-                                onChange={(e) =>
+                                min={0}
+                                maxDecimals={2}
+                                fixedDecimals={2}
+                                blankWhenZero
+                                placeholder="0,00"
+                                onValueChange={(nextBidPrice) =>
                                   updateBidLine(item.id, {
-                                    bidUnitPrice: Math.max(
-                                      0,
-                                      Number(e.target.value) || 0
-                                    ),
+                                    bidUnitPrice: nextBidPrice,
                                   })
                                 }
-                                className="w-full bg-[#111827] border border-emerald-500/50 focus:border-emerald-400 rounded-md px-2 py-1.5 text-xs text-emerald-300 font-mono font-bold tabular-nums outline-none"
+                                className="w-full bg-[#111827] border border-emerald-500/50 focus:border-emerald-400 rounded-md px-2 py-1.5 text-xs text-emerald-300 placeholder:text-slate-500 font-mono font-bold tabular-nums outline-none"
                               />
                             </div>
                             <div className="text-right pb-1.5">

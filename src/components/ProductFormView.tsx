@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Save,
   ArrowLeft,
@@ -8,6 +8,8 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  ShieldCheck,
+  TrendingUp,
 } from 'lucide-react';
 import {
   Product,
@@ -16,6 +18,10 @@ import {
   validateProductInput,
   formatLicensePlate,
   formatChassis,
+  formatCurrencyBRL,
+  formatQuantityBr,
+  parseStrictFiniteNumber,
+  roundQuantity,
 } from '../erp/erpLogic';
 import { formatNcmCode, normalizeNcmDigits } from '../erp/nfeXmlImporter';
 import {
@@ -56,8 +62,16 @@ interface ProductFormViewProps {
     demo: boolean;
     madeToOrder?: boolean;
     costPrice?: number;
+    referencePrice?: number;
   }) => Promise<{ ok: boolean; errorMessage?: string } | void> | void;
   onCancel: () => void;
+}
+
+function formatDecimalInputBR(value: number | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return '';
+  }
+  return value.toFixed(2).replace('.', ',');
 }
 
 export const ProductFormView: React.FC<ProductFormViewProps> = ({
@@ -90,10 +104,22 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
   const [application, setApplication] = useState('');
   const [stock, setStock] = useState<string>('10');
   const [costPrice, setCostPrice] = useState<string>('');
+  const [referencePrice, setReferencePrice] = useState<string>('');
   const [madeToOrder, setMadeToOrder] = useState<boolean>(false);
   const [demo, setDemo] = useState<boolean>(false);
   const [showOptionalDetails, setShowOptionalDetails] = useState<boolean>(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  const availableUnits = useMemo(() => {
+    const base = [...FISCAL_UNIT_OPTIONS];
+    for (const extra of ['MT', 'L', 'KG', 'RL', 'CX', 'PC', 'JG', 'KT', 'PR']) {
+      if (!base.includes(extra)) base.push(extra);
+    }
+    if (fiscalUnit && !base.includes(fiscalUnit)) {
+      base.unshift(fiscalUnit);
+    }
+    return base;
+  }, [fiscalUnit]);
 
   useEffect(() => {
     if (editingProduct) {
@@ -113,12 +139,9 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
       setLicensePlate(editingProduct.licensePlate || '');
       setChassis(editingProduct.chassis || '');
       setApplication(editingProduct.application);
-      setStock(String(editingProduct.stock ?? 0));
-      setCostPrice(
-        editingProduct.costPrice !== undefined && editingProduct.costPrice > 0
-          ? String(editingProduct.costPrice)
-          : ''
-      );
+      setStock(formatQuantityBr(editingProduct.stock ?? 0, 4));
+      setCostPrice(formatDecimalInputBR(editingProduct.costPrice));
+      setReferencePrice(formatDecimalInputBR(editingProduct.referencePrice));
       setMadeToOrder(Boolean(editingProduct.madeToOrder));
       setDemo(false);
       setShowOptionalDetails(false);
@@ -142,12 +165,39 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
       setApplication('');
       setStock('10');
       setCostPrice('');
+      setReferencePrice('');
       setMadeToOrder(false);
       setDemo(false);
       setShowOptionalDetails(false);
       setErrors({});
     }
   }, [editingProduct]);
+
+  const pricingPreview = useMemo(() => {
+    const parsedCost =
+      costPrice.trim() !== '' ? parseStrictFiniteNumber(costPrice) : null;
+    const parsedSale =
+      referencePrice.trim() !== ''
+        ? parseStrictFiniteNumber(referencePrice)
+        : null;
+    if (
+      parsedCost === null ||
+      parsedSale === null ||
+      parsedCost <= 0 ||
+      parsedSale <= 0
+    ) {
+      return null;
+    }
+    const profit = Math.round((parsedSale - parsedCost) * 100) / 100;
+    const marginPercent = Math.round((profit / parsedSale) * 10000) / 100;
+    const markupPercent = Math.round((profit / parsedCost) * 10000) / 100;
+    return {
+      profit,
+      marginPercent,
+      markupPercent,
+      isBelowCost: profit < 0,
+    };
+  }, [costPrice, referencePrice]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,17 +221,31 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
       chassis,
       application,
       stock,
+      costPrice,
+      referencePrice,
     });
 
     const nextErrors = { ...validation.errors };
+    const parsedStock = parseStrictFiniteNumber(stock);
     let parsedCostPrice: number | undefined;
     if (costPrice.trim() !== '') {
-      const normalizedCost = Number(costPrice.replace(',', '.'));
-      if (!Number.isFinite(normalizedCost) || normalizedCost < 0) {
+      const normalizedCost = parseStrictFiniteNumber(costPrice);
+      if (normalizedCost === null || normalizedCost < 0) {
         nextErrors.costPrice =
-          'Informe um custo interno válido (maior ou igual a zero).';
+          'Informe um custo interno válido (maior ou igual a zero, ex.: 145,50).';
       } else {
         parsedCostPrice = Math.round(normalizedCost * 100) / 100;
+      }
+    }
+
+    let parsedReferencePrice: number | undefined;
+    if (referencePrice.trim() !== '') {
+      const normalizedSale = parseStrictFiniteNumber(referencePrice);
+      if (normalizedSale === null || normalizedSale < 0) {
+        nextErrors.referencePrice =
+          'Informe um preço de venda válido (maior ou igual a zero, ex.: 229,90).';
+      } else if (normalizedSale > 0) {
+        parsedReferencePrice = Math.round(normalizedSale * 100) / 100;
       }
     }
 
@@ -193,8 +257,6 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
         nextErrors.fiscalOrigin ||
         nextErrors.defaultCsosn ||
         nextErrors.defaultCfop ||
-        nextErrors.fiscalUnit ||
-        nextErrors.costPrice ||
         nextErrors.licensePlate ||
         nextErrors.chassis
       ) {
@@ -210,6 +272,10 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     const cleanCsosn = normalizeCsosnDigits(defaultCsosn);
     const cleanCfop = formatCfopInput(defaultCfop);
     const cleanUnit = fiscalUnit.trim().toUpperCase().slice(0, 8);
+    const safeStock = Math.min(
+      1000000,
+      Math.max(0, roundQuantity(parsedStock ?? 0, 4))
+    );
 
     onSaveProduct({
       id: cleanId,
@@ -230,10 +296,13 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
       licensePlate: formatLicensePlate(licensePlate),
       chassis: formatChassis(chassis),
       application: application.trim(),
-      stock: Math.max(0, Math.floor(Number(stock) || 0)),
+      stock: safeStock,
       demo,
       madeToOrder,
       ...(parsedCostPrice !== undefined ? { costPrice: parsedCostPrice } : {}),
+      ...(parsedReferencePrice !== undefined
+        ? { referencePrice: parsedReferencePrice }
+        : {}),
     });
   };
 
@@ -243,7 +312,6 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
     cest.trim() ? `CEST: ${cest.trim()}` : null,
     defaultCsosn.trim() ? `CSOSN: ${defaultCsosn.trim()}` : null,
     defaultCfop.trim() ? `CFOP: ${defaultCfop.trim()}` : null,
-    costPrice.trim() ? `Custo: R$ ${costPrice.trim()}` : null,
     madeToOrder ? 'Sob encomenda' : null,
     licensePlate.trim() ? `Placa: ${licensePlate.trim()}` : null,
     chassis.trim() ? `Chassi: ${chassis.trim()}` : null,
@@ -262,7 +330,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                 : 'Novo Cadastro de Produto'}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Preencha os dados essenciais da peça — marca, custo interno, placa e chassi ficam em 1 clique.
+              Defina estoque (aceita decimais como 1,5), unidade, custo interno privado e preço de venda real.
             </p>
           </div>
           <button
@@ -290,7 +358,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-          {/* Essencial 1: Nome, Código Automático, Referência e Estoque */}
+          {/* Essencial 1: Nome, Código Automático e Referência */}
           <div>
             <label
               htmlFor="form-name-input"
@@ -343,7 +411,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
               )}
             </div>
 
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-8">
               <label
                 htmlFor="form-oem-input"
                 className="block text-xs font-medium text-slate-300 mb-1.5"
@@ -366,33 +434,160 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                 <p className="text-xs text-rose-400 mt-1">{errors.oem}</p>
               )}
             </div>
+          </div>
 
-            <div className="sm:col-span-3">
-              <label
-                htmlFor="form-stock-input"
-                className="block text-xs font-medium text-slate-300 mb-1.5"
-              >
-                Estoque (Un.) *
-              </label>
-              <input
-                id="form-stock-input"
-                type="number"
-                step="1"
-                min="0"
-                max="1000000"
-                value={stock}
-                onChange={(e) => {
-                  setStock(e.target.value);
-                  if (errors.stock)
-                    setErrors((prev) => ({ ...prev, stock: '' }));
-                }}
-                placeholder="10"
-                className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-slate-500 outline-none tabular-nums"
-              />
-              {errors.stock && (
-                <p className="text-xs text-rose-400 mt-1">{errors.stock}</p>
-              )}
+          {/* Bloco Sempre Visível: Estoque, Unidade, Custo Interno Privado e Preço de Venda */}
+          <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-white">
+                Estoque, Unidade e Precificação
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400/90">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Custo interno salvo de forma privada (só administradores)</span>
+              </span>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="form-stock-input"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Estoque Atual *
+                </label>
+                <input
+                  id="form-stock-input"
+                  data-testid="form-stock-input"
+                  type="text"
+                  inputMode="decimal"
+                  value={stock}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => {
+                    setStock(e.target.value);
+                    if (errors.stock)
+                      setErrors((prev) => ({ ...prev, stock: '' }));
+                  }}
+                  placeholder="Ex: 10 ou 1,5"
+                  className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-slate-500 outline-none tabular-nums"
+                />
+                {errors.stock && (
+                  <p className="text-xs text-rose-400 mt-1">{errors.stock}</p>
+                )}
+              </div>
+
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="form-fiscal-unit-select"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Unidade (UN, MT, L...)
+                </label>
+                <select
+                  id="form-fiscal-unit-select"
+                  data-testid="form-fiscal-unit-select"
+                  value={fiscalUnit || 'UN'}
+                  onChange={(e) => setFiscalUnit(e.target.value)}
+                  className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2.5 text-sm font-mono text-white outline-none"
+                >
+                  {availableUnits.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="form-cost-price-input"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Custo Interno (R$)
+                </label>
+                <input
+                  id="form-cost-price-input"
+                  data-testid="form-cost-price-input"
+                  type="text"
+                  inputMode="decimal"
+                  value={costPrice}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => {
+                    setCostPrice(e.target.value);
+                    if (errors.costPrice) {
+                      setErrors((prev) => ({ ...prev, costPrice: '' }));
+                    }
+                  }}
+                  placeholder="Ex: 145,50"
+                  className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-slate-500 outline-none tabular-nums"
+                />
+                {errors.costPrice && (
+                  <p className="text-xs text-rose-400 mt-1">
+                    {errors.costPrice}
+                  </p>
+                )}
+              </div>
+
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="form-reference-price-input"
+                  className="block text-xs font-medium text-emerald-300 mb-1.5"
+                >
+                  Preço de Venda (R$)
+                </label>
+                <input
+                  id="form-reference-price-input"
+                  data-testid="form-reference-price-input"
+                  type="text"
+                  inputMode="decimal"
+                  value={referencePrice}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => {
+                    setReferencePrice(e.target.value);
+                    if (errors.referencePrice) {
+                      setErrors((prev) => ({ ...prev, referencePrice: '' }));
+                    }
+                  }}
+                  placeholder="Opcional (Sob consulta)"
+                  className="w-full bg-[#111827] border border-emerald-500/40 focus:border-emerald-400 rounded-lg px-3 py-2.5 text-sm font-mono text-white placeholder-slate-500 outline-none tabular-nums"
+                />
+                {errors.referencePrice && (
+                  <p className="text-xs text-rose-400 mt-1">
+                    {errors.referencePrice}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {pricingPreview && (
+              <div
+                data-testid="product-form-margin-preview"
+                className={`rounded-lg px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 border ${
+                  pricingPreview.isBelowCost
+                    ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                    : 'bg-emerald-950/40 border-emerald-500/30 text-emerald-200'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  {pricingPreview.isBelowCost ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  ) : (
+                    <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  )}
+                  <span>
+                    {pricingPreview.isBelowCost
+                      ? 'Atenção: preço de venda abaixo do custo interno'
+                      : 'Margem estimada sobre o preço de venda'}
+                  </span>
+                </span>
+                <span className="font-mono font-semibold tabular-nums">
+                  Lucro: {formatCurrencyBRL(pricingPreview.profit)} · Margem:{' '}
+                  {pricingPreview.marginPercent.toFixed(1).replace('.', ',')}% ·
+                  Markup:{' '}
+                  {pricingPreview.markupPercent.toFixed(1).replace('.', ',')}%
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Essencial 2: Categoria, Sistema, Veículo e Aplicação */}
@@ -525,7 +720,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
             )}
           </div>
 
-          {/* Bloco Opcional em 1 clique: Marca, Custo Interno, Sob Encomenda, Placa e Chassi */}
+          {/* Bloco Opcional em 1 clique: Marca, Dados Fiscais SEFAZ, Sob Encomenda, Placa e Chassi */}
           <div className="bg-[#0B0F17] border border-slate-800 rounded-xl px-4 py-3 space-y-4">
             <button
               type="button"
@@ -536,7 +731,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200 shrink-0">
                   <Truck className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                  <span>Dados Opcionais (Marca, NCM Fiscal, Custo, Encomenda, Placa e Chassi)</span>
+                  <span>Dados Opcionais (Marca, Fiscal SEFAZ, Encomenda, Placa e Chassi)</span>
                 </span>
                 {!showOptionalDetails && optionalSummary && (
                   <span className="text-[11px] text-orange-300 font-mono truncate">
@@ -553,7 +748,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
 
             {showOptionalDetails && (
               <div className="space-y-4 pt-3 border-t border-slate-800">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label
                       htmlFor="form-brand-input"
@@ -606,36 +801,6 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                       <p className="text-xs text-rose-400 mt-1">{errors.ncm}</p>
                     )}
                   </div>
-
-                  <div>
-                    <label
-                      htmlFor="form-cost-price-input"
-                      className="block text-xs font-medium text-slate-300 mb-1.5"
-                    >
-                      Custo Interno Unitário (R$)
-                    </label>
-                    <input
-                      id="form-cost-price-input"
-                      data-testid="form-cost-price-input"
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={costPrice}
-                      onChange={(e) => {
-                        setCostPrice(e.target.value);
-                        if (errors.costPrice) {
-                          setErrors((prev) => ({ ...prev, costPrice: '' }));
-                        }
-                      }}
-                      placeholder="Ex: 145.50"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white placeholder-slate-500 outline-none tabular-nums"
-                    />
-                    {errors.costPrice && (
-                      <p className="text-xs text-rose-400 mt-1">
-                        {errors.costPrice}
-                      </p>
-                    )}
-                  </div>
                 </div>
 
                 {/* Bloco de Dados Fiscais SEFAZ (NF-e / NFC-e) */}
@@ -649,7 +814,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
                       <label
                         htmlFor="form-cest-input"
@@ -704,32 +869,6 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                           {errors.defaultCfop}
                         </p>
                       )}
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="form-fiscal-unit-select"
-                        className="block text-xs font-medium text-slate-300 mb-1.5"
-                      >
-                        Unidade Comercial (NF-e)
-                      </label>
-                      <select
-                        id="form-fiscal-unit-select"
-                        data-testid="form-fiscal-unit-select"
-                        value={
-                          FISCAL_UNIT_OPTIONS.includes(fiscalUnit)
-                            ? fiscalUnit
-                            : 'UN'
-                        }
-                        onChange={(e) => setFiscalUnit(e.target.value)}
-                        className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none"
-                      >
-                        {FISCAL_UNIT_OPTIONS.map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
-                      </select>
                     </div>
                   </div>
 

@@ -43,8 +43,10 @@ import {
   validateStatusTransition,
 } from './canonicalContract';
 import {
+  MIN_LINE_QUANTITY,
   calculateProposalFinancials,
   ensureQuoteLineId,
+  roundQuantity,
 } from './pricingAndWhatsApp';
 
 export type CanonicalCollectionName =
@@ -558,7 +560,10 @@ export async function executeCanonicalCreateQuote(
           ...(it.description && String(it.description).trim()
             ? { description: String(it.description).trim().slice(0, 500) }
             : {}),
-          quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+          quantity:
+            Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+              ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+              : 1,
           unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
           ...(typeof it.unitCost === 'number' && Number.isFinite(it.unitCost) && it.unitCost > 0
             ? { unitCost: Number(it.unitCost.toFixed(2)) }
@@ -603,7 +608,16 @@ export async function executeCanonicalCreateQuote(
           },
         ];
 
-  const itemsCount = safeItems.reduce((acc, it) => acc + it.quantity, 0);
+  const itemsCount = Math.min(
+    10000,
+    Math.max(
+      1,
+      roundQuantity(
+        safeItems.reduce((acc, it) => acc + it.quantity, 0),
+        4
+      )
+    )
+  );
   const initialDiscount = Math.min(100, Math.max(0, Number(input.discountPercent ?? 0) || 0));
   const initialFreight = Math.min(10000000, Math.max(0, Number(input.freightCost ?? 0) || 0));
   const totals = computeCanonicalProposalTotals(
@@ -1174,10 +1188,14 @@ export async function executeCanonicalStatusTransition(
 
               const isItemMadeToOrder =
                 Boolean(item.madeToOrder) || Boolean(prodRaw.madeToOrder);
-              const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-              const prevStock = Math.max(
-                0,
-                Math.floor(Number(prodRaw.stock ?? 0) || 0)
+              const rawQty = Number(item.quantity);
+              const qty =
+                Number.isFinite(rawQty) && rawQty > 0
+                  ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+                  : 1;
+              const prevStock = roundQuantity(
+                Math.max(0, Number(prodRaw.stock ?? 0) || 0),
+                4
               );
 
               if (isItemMadeToOrder) {
@@ -1205,7 +1223,10 @@ export async function executeCanonicalStatusTransition(
 
               const existingDemand = physicalDemandByProduct.get(pid);
               if (existingDemand) {
-                existingDemand.quantity += qty;
+                existingDemand.quantity = roundQuantity(
+                  existingDemand.quantity + qty,
+                  4
+                );
                 existingDemand.lineIds.push(lineId);
               } else {
                 physicalDemandByProduct.set(pid, {
@@ -1222,9 +1243,9 @@ export async function executeCanonicalStatusTransition(
             const insufficientStockItems: InsufficientStockItemInfo[] = [];
             for (const demand of physicalDemandByProduct.values()) {
               const prodRaw = loadedProducts.get(demand.productId)!;
-              const availableStock = Math.max(
-                0,
-                Math.floor(Number(prodRaw.stock ?? 0) || 0)
+              const availableStock = roundQuantity(
+                Math.max(0, Number(prodRaw.stock ?? 0) || 0),
+                4
               );
               if (demand.quantity > availableStock) {
                 insufficientStockItems.push({
@@ -1249,11 +1270,14 @@ export async function executeCanonicalStatusTransition(
             let anyPhysicalDeducted = false;
             for (const demand of physicalDemandByProduct.values()) {
               const prodRaw = loadedProducts.get(demand.productId)!;
-              const prevStock = Math.max(
-                0,
-                Math.floor(Number(prodRaw.stock ?? 0) || 0)
+              const prevStock = roundQuantity(
+                Math.max(0, Number(prodRaw.stock ?? 0) || 0),
+                4
               );
-              const newStock = prevStock - demand.quantity;
+              const newStock = roundQuantity(
+                Math.max(0, prevStock - demand.quantity),
+                4
+              );
 
               stockUpdates.push({
                 docId: demand.productId,
@@ -1343,12 +1367,17 @@ export async function executeCanonicalStatusTransition(
           if (originalOpRaw && Array.isArray(originalOpRaw.items)) {
             for (const entry of originalOpRaw.items as StockOperationLineRecord[]) {
               if (entry && !entry.madeToOrder && entry.productId && entry.quantity > 0) {
+                const rawQty = Number(entry.quantity);
+                const qty =
+                  Number.isFinite(rawQty) && rawQty > 0
+                    ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+                    : 1;
                 itemsToReverse.push({
                   lineId: String(entry.lineId || 'line-1'),
                   productId: String(entry.productId),
                   sku: String(entry.sku || entry.productId),
                   name: String(entry.name || entry.sku || entry.productId),
-                  quantity: Math.max(1, Math.floor(Number(entry.quantity) || 1)),
+                  quantity: qty,
                 });
               }
             }
@@ -1359,9 +1388,13 @@ export async function executeCanonicalStatusTransition(
               const pid = item.catalogProductId || item.catalogSku;
               if (!pid) continue;
               const prev = agg.get(pid);
-              const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+              const rawQty = Number(item.quantity);
+              const qty =
+                Number.isFinite(rawQty) && rawQty > 0
+                  ? Math.max(MIN_LINE_QUANTITY, roundQuantity(rawQty, 4))
+                  : 1;
               if (prev) {
-                prev.quantity += qty;
+                prev.quantity = roundQuantity(prev.quantity + qty, 4);
               } else {
                 agg.set(pid, {
                   sku: item.catalogSku || item.sku,
@@ -1386,11 +1419,14 @@ export async function executeCanonicalStatusTransition(
           for (const revItem of itemsToReverse) {
             const prodRaw = await tx.get('products', revItem.productId);
             if (!prodRaw || prodRaw.demo === true) continue;
-            const prevStock = Math.max(
-              0,
-              Math.floor(Number(prodRaw.stock ?? 0) || 0)
+            const prevStock = roundQuantity(
+              Math.max(0, Number(prodRaw.stock ?? 0) || 0),
+              4
             );
-            const newStock = Math.min(1_000_000, prevStock + revItem.quantity);
+            const newStock = Math.min(
+              1_000_000,
+              roundQuantity(prevStock + revItem.quantity, 4)
+            );
 
             stockUpdates.push({
               docId: revItem.productId,
@@ -1834,7 +1870,10 @@ export async function executeCanonicalProposalSave(
         };
       });
 
-      const itemsCount = financials.totalUnits;
+      const itemsCount = Math.min(
+        10000,
+        Math.max(1, roundQuantity(financials.totalUnits, 4))
+      );
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
       const nextVersion = current.version + 1;

@@ -1,8 +1,17 @@
-import { formatCurrencyBRL, type Order } from './erpLogic';
+import {
+  calculateQuoteTotals,
+  formatCurrencyBRL,
+  type CanonicalQuoteStatus,
+  type Order,
+} from './erpLogic';
 import { fromCents, toCents } from './pricingAndWhatsApp';
 import type { PublicBidItem } from './biddingModule';
 import { calculateBidFinancials } from './biddingModule';
 import type { PurchaseInvoiceRecord } from './nfeXmlImporter';
+import {
+  calculateServiceOrderFinancials,
+  type ServiceOrderRecord,
+} from './serviceOrderModule';
 import { normalizeRegistrationDocId } from './auxiliaryRegistrations';
 
 export const FINANCIAL_ENTRIES_STORAGE_KEY = 'tem_de_tudo_financial_entries_v1';
@@ -349,19 +358,88 @@ export function normalizeFirestoreFinancialEntry(
   };
 }
 
+export const ELIGIBLE_BID_FINANCIAL_STATUSES: readonly PublicBidItem['status'][] = [
+  'empenhado',
+  'em_entrega',
+  'faturado_aguardando_pagamento',
+  'pago_concluido',
+];
+
+export interface FinancialSyncPlan {
+  upsert: FinancialEntry[];
+  cancel: FinancialEntry[];
+}
+
+function appendAuditNote(existing: string | undefined, addition: string): string {
+  const cleanAdd = addition.trim();
+  const base = String(existing || '').trim();
+  if (!base) return cleanAdd.slice(0, 500);
+  if (base.includes(cleanAdd)) return base.slice(0, 500);
+  return `${base} | ${cleanAdd}`.slice(0, 500);
+}
+
+function buildCanceledFinancialEntry(
+  entry: FinancialEntry,
+  reasonNote: string,
+  nowIso: string
+): FinancialEntry {
+  const next: FinancialEntry = {
+    ...entry,
+    status: 'canceled',
+    paidAmount: 0,
+    notes: appendAuditNote(entry.notes, reasonNote),
+    updatedAt: nowIso,
+  };
+  delete next.paidDate;
+  return next;
+}
+
+/**
+ * Calcula o valor efetivo de um pedido para Financeiro e Relatórios.
+ * Usa `order.finalTotal` quando preenchido e positivo; caso contrário, recalcula
+ * com precisão em centavos a partir dos itens (incluindo quantidades decimais),
+ * desconto e frete.
+ */
+export function getOrderEffectiveFinalTotal(order: Order): number {
+  const explicit = Number(order.finalTotal);
+  if (Number.isFinite(explicit) && explicit > 0) {
+    return fromCents(toCents(explicit));
+  }
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    const calc = calculateQuoteTotals(
+      order.items,
+      {},
+      Number(order.discountPercent) || 0,
+      Number(order.freightCost) || 0
+    );
+    return Math.max(0, calc.finalTotal);
+  }
+  return 0;
+}
+
 /**
  * Gera lançamentos de Contas a Receber a partir de um pedido concluído,
  * dividindo exatamente em centavos quando houver parcelamento (crédito/boleto).
  */
-export function buildReceivablesFromOrder(order: Order): FinancialEntry[] {
-  const totalCents = toCents(order.finalTotal || 0);
+export function buildReceivablesFromOrder(
+  order: Order,
+  options?: { saleDateIso?: string; nowIso?: string }
+): FinancialEntry[] {
+  const effectiveTotal = getOrderEffectiveFinalTotal(order);
+  const totalCents = toCents(effectiveTotal);
   if (totalCents <= 0) return [];
 
-  const nowIso = new Date().toISOString();
+  const nowIso = options?.nowIso || new Date().toISOString();
+  const updatedDateCandidate =
+    typeof order.updatedAt === 'string' ? order.updatedAt.slice(0, 10) : '';
   const baseDate =
-    typeof order.createdAtMs === 'number' && order.createdAtMs > 0
-      ? new Date(order.createdAtMs).toISOString().slice(0, 10)
-      : getTodayIsoDate();
+    options?.saleDateIso && isValidIsoDate(options.saleDateIso)
+      ? options.saleDateIso
+      : isValidIsoDate(updatedDateCandidate)
+        ? updatedDateCandidate
+        : typeof order.createdAtMs === 'number' && order.createdAtMs > 0
+          ? new Date(order.createdAtMs).toISOString().slice(0, 10)
+          : getTodayIsoDate();
 
   const installments = Math.min(
     12,
@@ -373,7 +451,14 @@ export function buildReceivablesFromOrder(order: Order): FinancialEntry[] {
   const isPixOrCash = /pix|dinheiro|d[eé]bito/i.test(
     `${order.invoicePaymentType || ''} ${order.paymentTerms || ''}`
   );
-  const isBidOrder = /ORIGEM LICITA[CÇ][AÃ]O/i.test(order.notes || '');
+  const notesText = order.notes || '';
+  const isBidOrder = /ORIGEM LICITA[CÇ][AÃ]O/i.test(notesText);
+  const isWorkshopOrder = /ORIGEM OFICINA|ORIGEM OS\b/i.test(notesText);
+  const category: FinancialCategory = isBidOrder
+    ? 'licitacao_empenho'
+    : isWorkshopOrder
+      ? 'ordem_servico'
+      : 'venda_balcao';
 
   const entries: FinancialEntry[] = [];
   for (let i = 1; i <= installments; i++) {
@@ -393,7 +478,7 @@ export function buildReceivablesFromOrder(order: Order): FinancialEntry[] {
       id,
       type: 'receivable',
       status: isPixOrCash && installments === 1 ? 'paid' : 'pending',
-      category: isBidOrder ? 'licitacao_empenho' : 'venda_balcao',
+      category,
       description:
         installments > 1
           ? `Pedido ${protocolLabel} — Parcela ${i}/${installments}`
@@ -426,63 +511,120 @@ export function buildReceivablesFromOrder(order: Order): FinancialEntry[] {
 }
 
 /**
- * Gera lançamento de Contas a Pagar a partir de uma NF-e de compra importada via XML.
+ * Gera um ou mais lançamentos de Contas a Pagar a partir de uma NF-e de compra (XML).
+ * Quando o XML trouxer duplicatas reais (<cobr><dup>), cria 1 título por parcela com
+ * vencimento e valor exatos da nota; caso contrário, gera 1 título padrão (+dueOffsetDays).
  */
-export function buildPayableFromPurchaseInvoice(
+export function buildPayablesFromPurchaseInvoice(
   invoice: PurchaseInvoiceRecord,
-  dueOffsetDays = 30
-): FinancialEntry | null {
-  const totalCents = toCents(invoice.totalAmount || 0);
-  if (totalCents <= 0) return null;
-  const nowIso = new Date().toISOString();
+  dueOffsetDays = 30,
+  nowIso = new Date().toISOString()
+): FinancialEntry[] {
   const issueDate = isValidIsoDate(invoice.issueDate)
     ? invoice.issueDate
     : getTodayIsoDate();
+  const paymentMethod = invoice.paymentMethodHint?.trim() || 'Boleto Bancário';
+  const validInstallments = (invoice.installments || []).filter(
+    (dup) => isValidIsoDate(dup.dueDate) && toCents(dup.amount || 0) > 0
+  );
+
+  if (validInstallments.length > 0) {
+    const totalCount = validInstallments.length;
+    return validInstallments.map((dup, idx) => {
+      const installmentNum = idx + 1;
+      const amount = fromCents(toCents(dup.amount));
+      const id =
+        totalCount === 1
+          ? normalizeRegistrationDocId(`FIN-NFE-${invoice.id}`, 'FIN')
+          : normalizeRegistrationDocId(
+              `FIN-NFE-${invoice.id}-P${installmentNum}`,
+              'FIN'
+            );
+      const dupLabel = dup.number?.trim() ? ` (Dup. ${dup.number.trim()})` : '';
+      return {
+        id,
+        type: 'payable',
+        status: 'pending',
+        category: 'compra_mercadoria',
+        description:
+          totalCount > 1
+            ? `NF-e Compra nº ${invoice.invoiceNumber}/${invoice.series} — Parcela ${installmentNum}/${totalCount}${dupLabel}`
+            : `NF-e Compra nº ${invoice.invoiceNumber}/${invoice.series}${dupLabel} — ${invoice.itemsCount} item(ns)`,
+        counterpartyName: invoice.supplierName,
+        ...(invoice.supplierCnpj
+          ? { counterpartyDocument: invoice.supplierCnpj }
+          : {}),
+        issueDate,
+        dueDate: dup.dueDate,
+        amount,
+        paidAmount: 0,
+        paymentMethod,
+        installmentNumber: installmentNum,
+        installmentTotal: totalCount,
+        sourceType: 'purchase_invoice',
+        sourceId: invoice.id,
+        sourceLabel: `NF-e ${invoice.invoiceNumber}`,
+        notes: `Importação XML chave ${invoice.accessKey.slice(-12)} · Duplicata ${dup.number || installmentNum}/${totalCount}.`,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    });
+  }
+
+  const totalCents = toCents(invoice.totalAmount || 0);
+  if (totalCents <= 0) return [];
   const dueDate = addDaysToIsoDate(issueDate, dueOffsetDays);
   const id = normalizeRegistrationDocId(`FIN-NFE-${invoice.id}`, 'FIN');
 
-  return {
-    id,
-    type: 'payable',
-    status: 'pending',
-    category: 'compra_mercadoria',
-    description: `NF-e Compra nº ${invoice.invoiceNumber}/${invoice.series} — ${invoice.itemsCount} item(ns)`,
-    counterpartyName: invoice.supplierName,
-    ...(invoice.supplierCnpj
-      ? { counterpartyDocument: invoice.supplierCnpj }
-      : {}),
-    issueDate,
-    dueDate,
-    amount: fromCents(totalCents),
-    paidAmount: 0,
-    paymentMethod: 'Boleto Bancário',
-    sourceType: 'purchase_invoice',
-    sourceId: invoice.id,
-    sourceLabel: `NF-e ${invoice.invoiceNumber}`,
-    notes: `Importação XML chave ${invoice.accessKey.slice(-12)}.`,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
+  return [
+    {
+      id,
+      type: 'payable',
+      status: 'pending',
+      category: 'compra_mercadoria',
+      description: `NF-e Compra nº ${invoice.invoiceNumber}/${invoice.series} — ${invoice.itemsCount} item(ns)`,
+      counterpartyName: invoice.supplierName,
+      ...(invoice.supplierCnpj
+        ? { counterpartyDocument: invoice.supplierCnpj }
+        : {}),
+      issueDate,
+      dueDate,
+      amount: fromCents(totalCents),
+      paidAmount: 0,
+      paymentMethod,
+      sourceType: 'purchase_invoice',
+      sourceId: invoice.id,
+      sourceLabel: `NF-e ${invoice.invoiceNumber}`,
+      notes: `Importação XML chave ${invoice.accessKey.slice(-12)}.`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+}
+
+/**
+ * Compatibilidade: retorna o primeiro título gerado pela NF-e de compra.
+ */
+export function buildPayableFromPurchaseInvoice(
+  invoice: PurchaseInvoiceRecord,
+  dueOffsetDays = 30,
+  nowIso = new Date().toISOString()
+): FinancialEntry | null {
+  return buildPayablesFromPurchaseInvoice(invoice, dueOffsetDays, nowIso)[0] || null;
 }
 
 /**
  * Gera lançamento de Contas a Receber a partir de uma Licitação empenhada/faturada.
  */
 export function buildReceivableFromBid(
-  bid: PublicBidItem
+  bid: PublicBidItem,
+  nowIso = new Date().toISOString()
 ): FinancialEntry | null {
-  const eligibleStatuses: PublicBidItem['status'][] = [
-    'empenhado',
-    'em_entrega',
-    'faturado_aguardando_pagamento',
-    'pago_concluido',
-  ];
-  if (!eligibleStatuses.includes(bid.status)) return null;
+  if (!ELIGIBLE_BID_FINANCIAL_STATUSES.includes(bid.status)) return null;
   const fin = calculateBidFinancials(bid.items);
   const totalCents = toCents(fin.offeredTotal);
   if (totalCents <= 0) return null;
 
-  const nowIso = new Date().toISOString();
   const issueDate = isValidIsoDate(bid.commitmentDate)
     ? bid.commitmentDate!
     : getTodayIsoDate();
@@ -503,7 +645,7 @@ export function buildReceivableFromBid(
     ...(bid.agencyCnpj ? { counterpartyDocument: bid.agencyCnpj } : {}),
     issueDate,
     dueDate,
-    ...(isPaid ? { paidDate: dueDate } : {}),
+    ...(isPaid ? { paidDate: getTodayIsoDate() } : {}),
     amount,
     paidAmount: isPaid ? amount : 0,
     paymentMethod: 'Transferência / Empenho',
@@ -517,25 +659,534 @@ export function buildReceivableFromBid(
 }
 
 /**
+ * Gera lançamento de Contas a Receber a partir de uma Ordem de Serviço (Oficina)
+ * entregue diretamente sem pedido comercial vinculado.
+ */
+export function buildReceivableFromServiceOrder(
+  os: ServiceOrderRecord,
+  nowIso = new Date().toISOString()
+): FinancialEntry | null {
+  if (os.status !== 'entregue') return null;
+  if (os.linkedOrderId) return null;
+  const fin = calculateServiceOrderFinancials(os.items, os.discountValue || 0);
+  const totalCents = toCents(fin.total);
+  if (totalCents <= 0) return null;
+
+  const issueDate = isValidIsoDate(os.completedDate)
+    ? os.completedDate!
+    : isValidIsoDate(os.entryDate)
+      ? os.entryDate
+      : getTodayIsoDate();
+  const dueDate = issueDate;
+  const id = normalizeRegistrationDocId(`FIN-OS-${os.id}`, 'FIN');
+
+  return {
+    id,
+    type: 'receivable',
+    status: 'pending',
+    category: 'ordem_servico',
+    description: `${os.osNumber} — ${os.vehicleModel}${os.vehiclePlate ? ` (${os.vehiclePlate})` : ''}`,
+    counterpartyName: os.customerName || 'Cliente Oficina',
+    ...(os.customerDocument ? { counterpartyDocument: os.customerDocument } : {}),
+    issueDate,
+    dueDate,
+    amount: fromCents(totalCents),
+    paidAmount: 0,
+    paymentMethod: 'PIX',
+    sourceType: 'service_order',
+    sourceId: os.id,
+    sourceLabel: os.osNumber,
+    notes: `Gerado automaticamente da Ordem de Serviço ${os.osNumber}.`,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+function hasPendingEntryChanged(
+  existing: FinancialEntry,
+  candidate: FinancialEntry
+): boolean {
+  return (
+    toCents(existing.amount) !== toCents(candidate.amount) ||
+    existing.dueDate !== candidate.dueDate ||
+    existing.issueDate !== candidate.issueDate ||
+    existing.description !== candidate.description ||
+    existing.counterpartyName !== candidate.counterpartyName ||
+    existing.category !== candidate.category ||
+    (existing.paymentMethod || '') !== (candidate.paymentMethod || '')
+  );
+}
+
+/**
+ * Planeja sincronização automática do Financeiro quando um Pedido muda de status ou é excluído.
+ * - `venda_concluida`: cria/atualiza parcelas a receber (evita duplicidade com licitação/OS já quitada).
+ * - Saída de `venda_concluida` / cancelamento / exclusão: cancela lançamentos vinculados.
+ */
+export function planOrderFinancialSync(params: {
+  order: Order;
+  action: 'status_changed' | 'deleted';
+  targetStatus?: CanonicalQuoteStatus;
+  existingEntries: FinancialEntry[];
+  linkedBids?: PublicBidItem[];
+  linkedServiceOrders?: ServiceOrderRecord[];
+  reason?: string;
+  saleDateIso?: string;
+  nowIso?: string;
+}): FinancialSyncPlan {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const orderKey = params.order.canonicalId || params.order.id;
+  const orderIds = new Set([orderKey, params.order.id, params.order.protocol].filter(Boolean));
+  const orderEntries = params.existingEntries.filter(
+    (e) =>
+      e.sourceType === 'order' &&
+      (e.sourceId === orderKey || e.sourceId === params.order.id)
+  );
+
+  // Simulações nunca geram financeiro (e cancelam qualquer resquício)
+  if (params.order.isSimulation) {
+    return {
+      upsert: [],
+      cancel: orderEntries
+        .filter((e) => e.status !== 'canceled')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            'Simulação não gera movimentação financeira.',
+            nowIso
+          )
+        ),
+    };
+  }
+
+  const isConcluded =
+    params.action === 'status_changed' &&
+    params.targetStatus === 'venda_concluida';
+
+  if (!isConcluded) {
+    const cancelReason =
+      params.reason ||
+      (params.action === 'deleted'
+        ? `Pedido ${params.order.protocol || params.order.id} excluído do ERP.`
+        : `Pedido ${params.order.protocol || params.order.id} deixou o status de Venda Concluída.`);
+    return {
+      upsert: [],
+      cancel: orderEntries
+        .filter((e) => e.status !== 'canceled')
+        .map((e) => buildCanceledFinancialEntry(e, cancelReason, nowIso)),
+    };
+  }
+
+  // Proteção contra dupla contagem: verifica se há licitação ou OS vinculada
+  const cancel: FinancialEntry[] = [];
+  const matchingBids = (params.linkedBids || []).filter(
+    (b) => b.linkedOrderId && orderIds.has(b.linkedOrderId)
+  );
+  for (const bid of matchingBids) {
+    const bidEntries = params.existingEntries.filter(
+      (e) => e.sourceType === 'bid' && e.sourceId === bid.id && e.status !== 'canceled'
+    );
+    if (bidEntries.some((e) => e.status === 'paid')) {
+      // Licitação já foi quitada diretamente no Financeiro — não duplica receita
+      return { upsert: [], cancel: [] };
+    }
+    for (const be of bidEntries) {
+      cancel.push(
+        buildCanceledFinancialEntry(
+          be,
+          `Substituído pelo pedido concluído ${params.order.protocol || params.order.id}.`,
+          nowIso
+        )
+      );
+    }
+  }
+
+  const matchingOsList = (params.linkedServiceOrders || []).filter(
+    (os) => os.linkedOrderId && orderIds.has(os.linkedOrderId)
+  );
+  for (const os of matchingOsList) {
+    const osEntries = params.existingEntries.filter(
+      (e) =>
+        e.sourceType === 'service_order' &&
+        e.sourceId === os.id &&
+        e.status !== 'canceled'
+    );
+    if (osEntries.some((e) => e.status === 'paid')) {
+      // OS já foi quitada diretamente no Financeiro — não duplica receita
+      return { upsert: [], cancel: [] };
+    }
+    for (const oe of osEntries) {
+      cancel.push(
+        buildCanceledFinancialEntry(
+          oe,
+          `Substituído pelo pedido concluído ${params.order.protocol || params.order.id}.`,
+          nowIso
+        )
+      );
+    }
+  }
+
+  const candidates = buildReceivablesFromOrder(params.order, {
+    saleDateIso: params.saleDateIso || getTodayIsoDate(),
+    nowIso,
+  });
+  const candidateIds = new Set(candidates.map((c) => c.id));
+  const existingById = new Map(orderEntries.map((e) => [e.id, e]));
+  const upsert: FinancialEntry[] = [];
+
+  for (const candidate of candidates) {
+    const existing = existingById.get(candidate.id);
+    if (!existing) {
+      upsert.push(candidate);
+    } else if (existing.status === 'canceled') {
+      // Reativa lançamento quando o pedido volta para Venda Concluída
+      upsert.push({
+        ...candidate,
+        createdAt: existing.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+    } else if (existing.status === 'pending' && hasPendingEntryChanged(existing, candidate)) {
+      upsert.push({
+        ...candidate,
+        createdAt: existing.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+    }
+    // Se já estiver 'paid' ou 'partial', preserva o histórico financeiro real
+  }
+
+  // Cancela parcelas excedentes ainda em aberto caso o parcelamento tenha diminuído
+  for (const existing of orderEntries) {
+    if (!candidateIds.has(existing.id) && existing.status === 'pending') {
+      cancel.push(
+        buildCanceledFinancialEntry(
+          existing,
+          `Parcelamento recalculado no pedido ${params.order.protocol || params.order.id}.`,
+          nowIso
+        )
+      );
+    }
+  }
+
+  return { upsert, cancel };
+}
+
+/**
+ * Planeja sincronização automática do Financeiro para NF-e de compra (XML).
+ */
+export function planPurchaseInvoiceFinancialSync(params: {
+  invoice: PurchaseInvoiceRecord;
+  action: 'imported' | 'deleted';
+  existingEntries: FinancialEntry[];
+  dueOffsetDays?: number;
+  nowIso?: string;
+}): FinancialSyncPlan {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const expectedId = normalizeRegistrationDocId(
+    `FIN-NFE-${params.invoice.id}`,
+    'FIN'
+  );
+  const matchedEntries = params.existingEntries.filter(
+    (e) =>
+      (e.sourceType === 'purchase_invoice' && e.sourceId === params.invoice.id) ||
+      e.id === expectedId
+  );
+
+  if (params.action === 'deleted') {
+    return {
+      upsert: [],
+      cancel: matchedEntries
+        .filter((e) => e.status !== 'canceled')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            `NF-e de compra ${params.invoice.invoiceNumber} excluída do ERP.`,
+            nowIso
+          )
+        ),
+    };
+  }
+
+  const candidates = buildPayablesFromPurchaseInvoice(
+    params.invoice,
+    params.dueOffsetDays ?? 30,
+    nowIso
+  );
+  if (candidates.length === 0) return { upsert: [], cancel: [] };
+
+  const existingById = new Map(matchedEntries.map((e) => [e.id, e]));
+  const candidateIds = new Set(candidates.map((c) => c.id));
+  const upsert: FinancialEntry[] = [];
+  const cancel: FinancialEntry[] = [];
+
+  for (const candidate of candidates) {
+    const existing = existingById.get(candidate.id);
+    if (!existing) {
+      upsert.push(candidate);
+    } else if (existing.status === 'canceled') {
+      upsert.push({
+        ...candidate,
+        createdAt: existing.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+    } else if (
+      existing.status === 'pending' &&
+      hasPendingEntryChanged(existing, candidate)
+    ) {
+      upsert.push({
+        ...candidate,
+        createdAt: existing.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  for (const existing of matchedEntries) {
+    if (!candidateIds.has(existing.id) && existing.status === 'pending') {
+      cancel.push(
+        buildCanceledFinancialEntry(
+          existing,
+          `Parcelamento recalculado na NF-e ${params.invoice.invoiceNumber}.`,
+          nowIso
+        )
+      );
+    }
+  }
+
+  return { upsert, cancel };
+}
+
+/**
+ * Planeja sincronização automática do Financeiro para Licitações / Empenhos.
+ */
+export function planBidFinancialSync(params: {
+  bid: PublicBidItem;
+  action: 'saved' | 'deleted' | 'linked_to_order';
+  linkedOrderProtocol?: string;
+  existingEntries: FinancialEntry[];
+  nowIso?: string;
+}): FinancialSyncPlan {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const expectedId = normalizeRegistrationDocId(`FIN-BID-${params.bid.id}`, 'FIN');
+  const matchedEntries = params.existingEntries.filter(
+    (e) =>
+      (e.sourceType === 'bid' && e.sourceId === params.bid.id) ||
+      e.id === expectedId
+  );
+
+  if (params.action === 'deleted') {
+    return {
+      upsert: [],
+      cancel: matchedEntries
+        .filter((e) => e.status !== 'canceled')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            `Licitação ${params.bid.processNumber} excluída do ERP.`,
+            nowIso
+          )
+        ),
+    };
+  }
+
+  if (params.action === 'linked_to_order' || Boolean(params.bid.linkedOrderId)) {
+    const orderRef = params.linkedOrderProtocol || params.bid.linkedOrderId || 'pedido vinculado';
+    return {
+      upsert: [],
+      cancel: matchedEntries
+        .filter((e) => e.status !== 'canceled' && e.status !== 'paid')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            `Substituído pelo pedido ${orderRef} para evitar duplicidade.`,
+            nowIso
+          )
+        ),
+    };
+  }
+
+  if (!ELIGIBLE_BID_FINANCIAL_STATUSES.includes(params.bid.status)) {
+    return {
+      upsert: [],
+      cancel: matchedEntries
+        .filter((e) => e.status !== 'canceled')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            `Status da licitação ${params.bid.processNumber} alterado para ${params.bid.status}.`,
+            nowIso
+          )
+        ),
+    };
+  }
+
+  const candidate = buildReceivableFromBid(params.bid, nowIso);
+  if (!candidate) {
+    return {
+      upsert: [],
+      cancel: matchedEntries
+        .filter((e) => e.status === 'pending')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            `Licitação ${params.bid.processNumber} sem valor financeiro elegível.`,
+            nowIso
+          )
+        ),
+    };
+  }
+
+  const existing = matchedEntries.find((e) => e.id === candidate.id);
+  if (!existing) {
+    return { upsert: [candidate], cancel: [] };
+  }
+  if (existing.status === 'canceled') {
+    return {
+      upsert: [{ ...candidate, createdAt: existing.createdAt || nowIso, updatedAt: nowIso }],
+      cancel: [],
+    };
+  }
+  if (params.bid.status === 'pago_concluido') {
+    if (existing.status !== 'paid') {
+      return {
+        upsert: [
+          {
+            ...existing,
+            status: 'paid',
+            amount: candidate.amount,
+            paidAmount: candidate.amount,
+            paidDate: existing.paidDate || getTodayIsoDate(),
+            dueDate: candidate.dueDate,
+            issueDate: candidate.issueDate,
+            description: candidate.description,
+            counterpartyName: candidate.counterpartyName,
+            updatedAt: nowIso,
+          },
+        ],
+        cancel: [],
+      };
+    }
+    return { upsert: [], cancel: [] };
+  }
+  if (existing.status === 'pending' && hasPendingEntryChanged(existing, candidate)) {
+    return {
+      upsert: [{ ...candidate, createdAt: existing.createdAt || nowIso, updatedAt: nowIso }],
+      cancel: [],
+    };
+  }
+
+  return { upsert: [], cancel: [] };
+}
+
+/**
+ * Planeja sincronização automática do Financeiro para Ordens de Serviço (Oficina).
+ */
+export function planServiceOrderFinancialSync(params: {
+  os: ServiceOrderRecord;
+  action: 'saved' | 'deleted' | 'linked_to_order';
+  linkedOrderProtocol?: string;
+  existingEntries: FinancialEntry[];
+  nowIso?: string;
+}): FinancialSyncPlan {
+  const nowIso = params.nowIso || new Date().toISOString();
+  const expectedId = normalizeRegistrationDocId(`FIN-OS-${params.os.id}`, 'FIN');
+  const matchedEntries = params.existingEntries.filter(
+    (e) =>
+      (e.sourceType === 'service_order' && e.sourceId === params.os.id) ||
+      e.id === expectedId
+  );
+
+  if (params.action === 'deleted') {
+    return {
+      upsert: [],
+      cancel: matchedEntries
+        .filter((e) => e.status !== 'canceled')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            `Ordem de Serviço ${params.os.osNumber} excluída do ERP.`,
+            nowIso
+          )
+        ),
+    };
+  }
+
+  if (params.action === 'linked_to_order' || Boolean(params.os.linkedOrderId)) {
+    const orderRef = params.linkedOrderProtocol || params.os.linkedOrderId || 'pedido vinculado';
+    return {
+      upsert: [],
+      cancel: matchedEntries
+        .filter((e) => e.status !== 'canceled' && e.status !== 'paid')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            `Substituído pelo pedido ${orderRef} para evitar duplicidade.`,
+            nowIso
+          )
+        ),
+    };
+  }
+
+  if (params.os.status !== 'entregue') {
+    return {
+      upsert: [],
+      cancel: matchedEntries
+        .filter((e) => e.status !== 'canceled')
+        .map((e) =>
+          buildCanceledFinancialEntry(
+            e,
+            `Status da ${params.os.osNumber} alterado para ${params.os.status}.`,
+            nowIso
+          )
+        ),
+    };
+  }
+
+  const candidate = buildReceivableFromServiceOrder(params.os, nowIso);
+  if (!candidate) return { upsert: [], cancel: [] };
+
+  const existing = matchedEntries.find((e) => e.id === candidate.id);
+  if (!existing) {
+    return { upsert: [candidate], cancel: [] };
+  }
+  if (existing.status === 'canceled') {
+    return {
+      upsert: [{ ...candidate, createdAt: existing.createdAt || nowIso, updatedAt: nowIso }],
+      cancel: [],
+    };
+  }
+  if (existing.status === 'pending' && hasPendingEntryChanged(existing, candidate)) {
+    return {
+      upsert: [{ ...candidate, createdAt: existing.createdAt || nowIso, updatedAt: nowIso }],
+      cancel: [],
+    };
+  }
+  return { upsert: [], cancel: [] };
+}
+
+/**
  * Calcula quantos e quais lançamentos novos podem ser sincronizados sem duplicidade
- * a partir de Pedidos concluídos, NF-es de compra e Licitações empenhadas.
+ * a partir de Pedidos concluídos, NF-es de compra, Licitações empenhadas e OS entregues
+ * (usado como reconciliação de registros antigos/históricos).
  */
 export function computePendingFinancialSyncBatch(params: {
   orders: Order[];
   purchaseInvoices: PurchaseInvoiceRecord[];
   bids: PublicBidItem[];
+  serviceOrders?: ServiceOrderRecord[];
   existingEntries: FinancialEntry[];
 }): FinancialEntry[] {
-  const existingKeys = new Set<string>();
-  const existingIds = new Set<string>();
+  const existingActiveKeys = new Set<string>();
+  const existingActiveIds = new Set<string>();
   for (const e of params.existingEntries) {
-    existingIds.add(e.id);
+    if (e.status === 'canceled') continue;
+    existingActiveIds.add(e.id);
     if (e.sourceId && e.sourceType !== 'manual') {
-      existingKeys.add(`${e.sourceType}:${e.sourceId}`);
+      existingActiveKeys.add(`${e.sourceType}:${e.sourceId}`);
     }
   }
 
   const toCreate: FinancialEntry[] = [];
+  const plannedIds = new Set<string>();
 
   for (const order of params.orders) {
     if (order.isSimulation) continue;
@@ -544,29 +1195,70 @@ export function computePendingFinancialSyncBatch(params: {
       order.status === 'Venda Concluída';
     if (!isConcluded) continue;
     const sourceKey = `order:${order.canonicalId || order.id}`;
-    if (existingKeys.has(sourceKey)) continue;
-    const created = buildReceivablesFromOrder(order).filter(
-      (e) => !existingIds.has(e.id)
+    if (existingActiveKeys.has(sourceKey)) continue;
+
+    // Evita duplicar se licitação ou OS vinculada já estiver quitada no Financeiro
+    const orderIds = new Set(
+      [order.canonicalId || order.id, order.id, order.protocol].filter(Boolean)
     );
-    toCreate.push(...created);
+    const hasPaidLinkedBid = params.bids.some(
+      (b) =>
+        b.linkedOrderId &&
+        orderIds.has(b.linkedOrderId) &&
+        params.existingEntries.some(
+          (e) => e.sourceType === 'bid' && e.sourceId === b.id && e.status === 'paid'
+        )
+    );
+    const hasPaidLinkedOs = (params.serviceOrders || []).some(
+      (os) =>
+        os.linkedOrderId &&
+        orderIds.has(os.linkedOrderId) &&
+        params.existingEntries.some(
+          (e) =>
+            e.sourceType === 'service_order' &&
+            e.sourceId === os.id &&
+            e.status === 'paid'
+        )
+    );
+    if (hasPaidLinkedBid || hasPaidLinkedOs) continue;
+
+    const created = buildReceivablesFromOrder(order).filter(
+      (e) => !existingActiveIds.has(e.id) && !plannedIds.has(e.id)
+    );
+    for (const c of created) {
+      plannedIds.add(c.id);
+      toCreate.push(c);
+    }
   }
 
   for (const inv of params.purchaseInvoices) {
     const sourceKey = `purchase_invoice:${inv.id}`;
-    if (existingKeys.has(sourceKey)) continue;
+    if (existingActiveKeys.has(sourceKey)) continue;
     const payable = buildPayableFromPurchaseInvoice(inv);
-    if (payable && !existingIds.has(payable.id)) {
+    if (payable && !existingActiveIds.has(payable.id) && !plannedIds.has(payable.id)) {
+      plannedIds.add(payable.id);
       toCreate.push(payable);
     }
   }
 
   for (const bid of params.bids) {
-    // Se a licitação já tem pedido vinculado, o pedido concluído já gera o recebível
     if (bid.linkedOrderId) continue;
     const sourceKey = `bid:${bid.id}`;
-    if (existingKeys.has(sourceKey)) continue;
+    if (existingActiveKeys.has(sourceKey)) continue;
     const rec = buildReceivableFromBid(bid);
-    if (rec && !existingIds.has(rec.id)) {
+    if (rec && !existingActiveIds.has(rec.id) && !plannedIds.has(rec.id)) {
+      plannedIds.add(rec.id);
+      toCreate.push(rec);
+    }
+  }
+
+  for (const os of params.serviceOrders || []) {
+    if (os.linkedOrderId) continue;
+    const sourceKey = `service_order:${os.id}`;
+    if (existingActiveKeys.has(sourceKey)) continue;
+    const rec = buildReceivableFromServiceOrder(os);
+    if (rec && !existingActiveIds.has(rec.id) && !plannedIds.has(rec.id)) {
+      plannedIds.add(rec.id);
       toCreate.push(rec);
     }
   }

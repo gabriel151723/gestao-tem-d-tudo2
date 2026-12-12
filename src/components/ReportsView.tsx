@@ -12,6 +12,7 @@ import {
 import {
   downloadCsvFile,
   formatCurrencyBRL,
+  formatQuantityBr,
   type Order,
   type Product,
 } from '../erp/erpLogic';
@@ -496,7 +497,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         {row.name}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
-                        {row.quantitySold}
+                        {formatQuantityBr(row.quantitySold, 3)}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-white">
                         {formatCurrencyBRL(row.revenue)}
