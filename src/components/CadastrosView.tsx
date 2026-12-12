@@ -97,6 +97,7 @@ export interface CadastrosViewProps {
   productsContent?: React.ReactNode;
   servicesContent?: React.ReactNode;
   onOpenNewProduct?: () => void;
+  onOpenCsvImport?: (entityType: 'products' | 'customers' | 'suppliers') => void;
 }
 
 export type CadastroSubTab =
@@ -131,6 +132,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
   productsContent,
   servicesContent,
   onOpenNewProduct,
+  onOpenCsvImport,
 }) => {
   const defaultSubTab: CadastroSubTab =
     initialSubTab || (productsContent ? 'products' : 'customers');
@@ -467,39 +469,78 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {subTab === 'products' ? (
-              onOpenNewProduct ? (
+              <>
+                {onOpenCsvImport && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCsvImport('products')}
+                    data-testid="cadastros-import-csv-products-btn"
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                    <span>Importar CSV</span>
+                  </button>
+                )}
+                {onOpenNewProduct ? (
+                  <button
+                    type="button"
+                    onClick={onOpenNewProduct}
+                    data-testid="new-product-from-cadastros-btn"
+                    className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Novo Produto</span>
+                  </button>
+                ) : null}
+              </>
+            ) : subTab === 'services' ? null : subTab === 'customers' ? (
+              <>
+                {onOpenCsvImport && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCsvImport('customers')}
+                    data-testid="cadastros-import-csv-customers-btn"
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                    <span>Importar CSV</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={onOpenNewProduct}
-                  data-testid="new-product-from-cadastros-btn"
+                  onClick={() => setCustomerCreateNonce((n) => n + 1)}
+                  data-testid="new-customer-btn"
                   className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Novo Produto</span>
+                  <span>Novo Cliente</span>
                 </button>
-              ) : null
-            ) : subTab === 'services' ? null : subTab === 'customers' ? (
-              <button
-                type="button"
-                onClick={() => setCustomerCreateNonce((n) => n + 1)}
-                data-testid="new-customer-btn"
-                className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Novo Cliente</span>
-              </button>
+              </>
             ) : subTab === 'suppliers' ? (
-              <button
-                type="button"
-                onClick={() => setSupplierCreateNonce((n) => n + 1)}
-                data-testid="new-supplier-btn"
-                className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Novo Fornecedor</span>
-              </button>
+              <>
+                {onOpenCsvImport && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCsvImport('suppliers')}
+                    data-testid="cadastros-import-csv-suppliers-btn"
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                    <span>Importar CSV</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSupplierCreateNonce((n) => n + 1)}
+                  data-testid="new-supplier-btn"
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Novo Fornecedor</span>
+                </button>
+              </>
             ) : subTab === 'sellers' ? (
               <button
                 type="button"

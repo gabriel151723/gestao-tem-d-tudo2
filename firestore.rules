@@ -749,9 +749,12 @@ service cloud.firestore {
           'actorEmail',
           'label',
           'checksum',
+          'chunked',
+          'chunkCount',
           'summary',
           'products',
-          'quotes'
+          'quotes',
+          'modules'
         ])
         && isValidId(data.id)
         && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10
@@ -764,9 +767,40 @@ service cloud.firestore {
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
         && data.checksum is string && data.checksum.size() >= 4 && data.checksum.size() <= 128
-        && data.summary is map && data.summary.keys().size() <= 20
+        && (!('chunked' in data) || data.chunked is bool)
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 5000))
+        && data.summary is map && data.summary.keys().size() <= 30
         && data.products is list && data.products.size() <= 500 && (data.products.size() == 0 || data.products[0] is map)
-        && data.quotes is list && data.quotes.size() <= 500 && (data.quotes.size() == 0 || data.quotes[0] is map);
+        && data.quotes is list && data.quotes.size() <= 500 && (data.quotes.size() == 0 || data.quotes[0] is map)
+        && (!('modules' in data) || (data.modules is map && data.modules.keys().size() <= 20));
+    }
+
+    function isValidErpBackupChunk(data) {
+      return data.keys().hasAll([
+          'id',
+          'backupId',
+          'chunkIndex',
+          'totalChunks',
+          'actorUid',
+          'createdAtMs',
+          'items'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'backupId',
+          'chunkIndex',
+          'totalChunks',
+          'actorUid',
+          'createdAtMs',
+          'items'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.backupId)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < data.totalChunks
+        && data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 5000
+        && data.actorUid is string && data.actorUid == request.auth.uid
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200 && data.items[0] is map;
     }
 
     function isValidBatchFields(data) {
@@ -1334,6 +1368,21 @@ service cloud.firestore {
         && incoming().id == backupId;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(backupId);
+
+      match /chunks/{chunkId} {
+        allow get: if isAdmin() && isValidId(backupId) && isValidId(chunkId);
+        allow list: if isAdmin() && isValidId(backupId) && existing().backupId == backupId;
+        allow create: if isAdmin()
+          && isValidId(backupId)
+          && isValidId(chunkId)
+          && (exists(/databases/$(database)/documents/erp_backups/$(backupId))
+              || existsAfter(/databases/$(database)/documents/erp_backups/$(backupId)))
+          && isValidErpBackupChunk(incoming())
+          && incoming().id == chunkId
+          && incoming().backupId == backupId;
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(backupId) && isValidId(chunkId);
+      }
     }
 
     match /purchase_invoices/{invoiceId} {

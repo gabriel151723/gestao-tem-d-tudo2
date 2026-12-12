@@ -16,6 +16,7 @@ import {
   CheckSquare,
   Loader2,
   FileCode2,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   Product,
@@ -51,6 +52,7 @@ interface CatalogViewProps {
   onQuickStockChange: (product: Product, nextStock: number) => AsyncOpResult;
   onOpenNewProduct: () => void;
   onOpenPurchaseXmlImport?: () => void;
+  onOpenCsvImport?: () => void;
   onExportCatalogCsv: (itemsToExport: Product[]) => void;
 }
 
@@ -67,6 +69,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   onQuickStockChange,
   onOpenNewProduct,
   onOpenPurchaseXmlImport,
+  onOpenCsvImport,
   onExportCatalogCsv,
 }) => {
   const [csvFeedbackCount, setCsvFeedbackCount] = useState<number | null>(null);
@@ -441,6 +444,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               >
                 <FileCode2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
                 <span>Importar XML NF-e</span>
+              </button>
+            )}
+            {onOpenCsvImport && (
+              <button
+                type="button"
+                data-testid="catalog-import-csv-btn"
+                onClick={onOpenCsvImport}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>Importar CSV / Matrix</span>
               </button>
             )}
             <button

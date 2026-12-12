@@ -771,21 +771,33 @@
         },
         "checksum": {
           "type": "string",
-          "description": "Checksum determinístico FNV2 dos dados de produtos e cotações.",
+          "description": "Checksum determinístico FNV2 dos dados completos (produtos, cotações e módulos extras).",
           "minLength": 4,
           "maxLength": 128
         },
+        "chunked": {
+          "type": "boolean",
+          "description": "Indica se os registros deste snapshot estão particionados na subcoleção /chunks."
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Quantidade total de lotes gravados na subcoleção /chunks quando chunked == true."
+        },
         "summary": {
           "type": "object",
-          "description": "Contadores resumidos (productsCount, quotesCount, ordersCount, estimatedBytes)."
+          "description": "Contadores resumidos de todas as coleções do ERP e tamanho estimado."
         },
         "products": {
           "type": "array",
-          "description": "Lista de produtos do catálogo capturados no snapshot (até 500 itens)."
+          "description": "Lista de produtos em snapshots compactos (ou [] no manifesto particionado)."
         },
         "quotes": {
           "type": "array",
-          "description": "Lista deduplicada de orçamentos canônicos capturados no snapshot (até 500 itens)."
+          "description": "Lista deduplicada de orçamentos em snapshots compactos (ou [] no manifesto particionado)."
+        },
+        "modules": {
+          "type": "object",
+          "description": "Módulos extras em snapshots JSON/hidratados (clientes, fornecedores, serviços, vendedores, naturezas, OS, licitações, certidões, financeiro, NF-es de compra e vínculos)."
         }
       },
       "required": [
@@ -803,6 +815,55 @@
         "summary",
         "products",
         "quotes"
+      ]
+    },
+    "ErpBackupChunk": {
+      "title": "ErpBackupChunk",
+      "description": "Lote particionado pertencente a um snapshot em /erp_backups/{backupId}/chunks/{chunkId}, removendo o teto de 500 itens e 1 MB por documento.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "backupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totalChunks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "items": {
+          "type": "array",
+          "description": "Lista limitada a até 150-200 registros por lote de todas as coleções do ERP."
+        }
+      },
+      "required": [
+        "id",
+        "backupId",
+        "chunkIndex",
+        "totalChunks",
+        "actorUid",
+        "createdAtMs",
+        "items"
       ]
     },
     "ProductInternalCost": {
@@ -1860,7 +1921,13 @@
       "schema": {
         "$ref": "#/entities/ErpBackupSnapshot"
       },
-      "description": "Snapshots imutáveis de backup independente do dispositivo com retenção automática de 14 dias."
+      "description": "Manifestos e snapshots imutáveis de backup independente do dispositivo com retenção automática de 14 dias."
+    },
+    "/erp_backups/{backupId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "#/entities/ErpBackupChunk"
+      },
+      "description": "Lotes particionados de snapshots completos de todas as coleções do ERP sem teto de 500 itens."
     },
     "/purchase_invoices/{invoiceId}": {
       "schema": {

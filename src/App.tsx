@@ -155,6 +155,8 @@ import {
   downloadBackupSnapshotJson,
   executeRestoreRollback,
   executeSafeRestoreWithAdapter,
+  getBackupTotalRecordsCount,
+  type BackupExtraModules,
   type ErpCloudBackupDocument,
   type RestoreExecutionReport,
   type RestorePreviewPlan,
@@ -163,6 +165,7 @@ import {
 import {
   createFirestoreBackupRestoreAdapter,
   deleteCloudBackupSnapshot,
+  hydrateCloudBackupSnapshot,
   listCloudBackupSnapshots,
   persistCloudBackupSnapshot,
   pruneExpiredCloudBackups,
@@ -255,6 +258,18 @@ const ServiceOrdersView = lazy(() =>
     default: m.ServiceOrdersView,
   }))
 );
+const CsvSpreadsheetImportModal = lazy(() =>
+  import('./components/CsvSpreadsheetImportModal').then((m) => ({
+    default: m.CsvSpreadsheetImportModal,
+  }))
+);
+import {
+  CSV_ENTITY_LABELS,
+  type CsvImportEntityType,
+  type CsvImportExecutionResult,
+  type CsvImportPlan,
+  type CsvProductImportPayload,
+} from './erp/csvSpreadsheetImporter';
 import {
   FINANCIAL_ENTRIES_STORAGE_KEY,
   getTodayIsoDate,
@@ -941,6 +956,10 @@ export default function App() {
   });
 
   const [activeQuoteOrder, setActiveQuoteOrder] = useState<Order | null>(null);
+  const [csvImportModal, setCsvImportModal] = useState<{
+    open: boolean;
+    entityType: CsvImportEntityType;
+  }>({ open: false, entityType: 'products' });
   const [quickNewQuoteNonce, setQuickNewQuoteNonce] = useState<number>(0);
   const [incomingOrderAlert, setIncomingOrderAlert] = useState<{
     visible: boolean;
@@ -1088,8 +1107,39 @@ export default function App() {
     []
   );
   const backupRestoreAdapter = useMemo(
-    () => createFirestoreBackupRestoreAdapter(db),
-    []
+    () => createFirestoreBackupRestoreAdapter(db, () => currentUser?.uid || ''),
+    [currentUser?.uid]
+  );
+
+  const currentBackupModules = useMemo<BackupExtraModules>(
+    () => ({
+      customers,
+      suppliers,
+      services,
+      sellers,
+      operationNatures,
+      companyProfile,
+      serviceOrders,
+      publicBids,
+      certificates,
+      financialEntries,
+      purchaseInvoices,
+      supplierProductLinks: supplierLinks,
+    }),
+    [
+      customers,
+      suppliers,
+      services,
+      sellers,
+      operationNatures,
+      companyProfile,
+      serviceOrders,
+      publicBids,
+      certificates,
+      financialEntries,
+      purchaseInvoices,
+      supplierLinks,
+    ]
   );
 
   const migrationInventory = useMemo(
@@ -1641,6 +1691,13 @@ export default function App() {
     refreshCloudSnapshots,
   ]);
 
+  const handleHydrateCloudSnapshot = useCallback(
+    async (snap: ErpCloudBackupDocument): Promise<ErpCloudBackupDocument> => {
+      return hydrateCloudBackupSnapshot(db, snap);
+    },
+    []
+  );
+
   const handleCreateCloudSnapshot = useCallback(
     async (
       kind: 'manual' | 'daily'
@@ -1654,10 +1711,12 @@ export default function App() {
           products,
           solicitacoes,
           orders,
+          modules: currentBackupModules,
           kind,
           actor: getBackupActor(),
         });
         await persistCloudBackupSnapshot(db, snapshot);
+        const totalRecords = getBackupTotalRecordsCount(snapshot);
         setCloudSnapshots((prev) =>
           [snapshot, ...prev.filter((s) => s.id !== snapshot.id)].sort(
             (a, b) => b.createdAtMs - a.createdAtMs
@@ -1669,14 +1728,14 @@ export default function App() {
             kind === 'daily'
               ? 'Snapshot Diário Gravado no Firestore'
               : 'Snapshot Manual Gravado no Firestore',
-          description: `Backup "${snapshot.label}" persistido na nuvem (erp_backups) com ${snapshot.summary.productsCount} produto(s) e ${snapshot.summary.quotesCount} orçamento(s). Checksum ${snapshot.checksum}.`,
+          description: `Backup "${snapshot.label}" persistido na nuvem (erp_backups) com ${snapshot.summary.productsCount} produto(s), ${snapshot.summary.quotesCount} orçamento(s) e ${totalRecords} registro(s) totais no ERP. Checksum ${snapshot.checksum}.`,
           reference: snapshot.id,
-          delta: `${snapshot.summary.productsCount} SKUs · ${snapshot.summary.quotesCount} orçamentos`,
+          delta: `${totalRecords} registro(s) · Checksum ${snapshot.checksum}`,
         });
         setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
         return {
           ok: true,
-          message: `Snapshot "${snapshot.label}" persistido com sucesso no Firestore (${snapshot.checksum}).`,
+          message: `Snapshot "${snapshot.label}" persistido com sucesso na nuvem (${totalRecords} registro(s) em todos os módulos · ${snapshot.checksum}).`,
           snapshot,
         };
       } catch (error) {
@@ -1688,7 +1747,15 @@ export default function App() {
         return { ok: false, message: msg };
       }
     },
-    [products, solicitacoes, orders, getBackupActor, appendEvent, reportFirestoreError]
+    [
+      products,
+      solicitacoes,
+      orders,
+      currentBackupModules,
+      getBackupActor,
+      appendEvent,
+      reportFirestoreError,
+    ]
   );
 
   // Gera automaticamente 1 snapshot diário na nuvem por dia quando os dados reais carregam
@@ -1765,21 +1832,23 @@ export default function App() {
         products,
         solicitacoes,
         orders,
+        modules: currentBackupModules,
         kind: 'manual',
         actor: getBackupActor(),
         label: `Exportação JSON v2 (${getLocalDateKeyYYYYMMDD(new Date())})`,
       });
+      const totalRecords = getBackupTotalRecordsCount(snapshot);
       const filename = downloadBackupSnapshotJson(snapshot);
       appendEvent({
         category: 'Sistema',
         action: 'Backup Completo Exportado (.JSON v2)',
-        description: `Arquivo "${filename}" exportado com checksum ${snapshot.checksum} (${snapshot.summary.productsCount} produto(s), ${snapshot.summary.quotesCount} orçamento(s)).`,
+        description: `Arquivo "${filename}" exportado com checksum ${snapshot.checksum} (${totalRecords} registro(s) totais entre catálogo, orçamentos e módulos).`,
         reference: filename,
-        delta: `${snapshot.summary.productsCount} SKUs · ${snapshot.summary.quotesCount} orçamentos`,
+        delta: `${totalRecords} registro(s) totais`,
       });
       return {
         ok: true,
-        message: `Arquivo "${filename}" baixado com integridade verificável (${snapshot.checksum}).`,
+        message: `Arquivo "${filename}" baixado com integridade verificável (${totalRecords} registro(s) · ${snapshot.checksum}).`,
       };
     } catch (error) {
       return {
@@ -1798,7 +1867,7 @@ export default function App() {
   ): RestorePreviewPlan => {
     return analyzeBackupRestorePlan(
       snapshot,
-      { products, solicitacoes, orders },
+      { products, solicitacoes, orders, modules: currentBackupModules },
       meta
     );
   };
@@ -1825,7 +1894,12 @@ export default function App() {
 
     const report = await executeSafeRestoreWithAdapter({
       plan: params.plan,
-      currentState: { products, solicitacoes, orders },
+      currentState: {
+        products,
+        solicitacoes,
+        orders,
+        modules: currentBackupModules,
+      },
       adapter: backupRestoreAdapter,
       actor: getBackupActor(),
       overwriteNewerRecords: params.overwriteNewerRecords,
@@ -1860,7 +1934,12 @@ export default function App() {
   }): Promise<RestoreExecutionReport> => {
     const report = await executeRestoreRollback({
       rollbackSnapshot: params.rollbackSnapshot,
-      currentState: { products, solicitacoes, orders },
+      currentState: {
+        products,
+        solicitacoes,
+        orders,
+        modules: currentBackupModules,
+      },
       adapter: backupRestoreAdapter,
       actor: getBackupActor(),
       onProgress: params.onProgress,
@@ -2007,7 +2086,7 @@ export default function App() {
     const customersQuery = query(
       collection(db, 'customers'),
       where('active', 'in', [true, false]),
-      limit(300)
+      limit(2000)
     );
 
     const unsubscribeCustomers = onSnapshot(
@@ -2038,7 +2117,7 @@ export default function App() {
     const suppliersQuery = query(
       collection(db, 'suppliers'),
       where('active', 'in', [true, false]),
-      limit(300)
+      limit(1500)
     );
 
     const unsubscribeSuppliers = onSnapshot(
@@ -2211,7 +2290,7 @@ export default function App() {
     const financialEntriesQuery = query(
       collection(db, 'financial_entries'),
       where('type', 'in', ['receivable', 'payable']),
-      limit(500)
+      limit(2000)
     );
 
     const unsubscribeFinancialEntries = onSnapshot(
@@ -2350,7 +2429,7 @@ export default function App() {
     const productsQuery = query(
       collection(db, 'products'),
       where('stock', '>=', 0),
-      limit(500)
+      limit(5000)
     );
 
     const unsubscribeProducts = onSnapshot(
@@ -2436,7 +2515,7 @@ export default function App() {
     const productInternalCostsQuery = query(
       collection(db, 'product_internal_costs'),
       where('costPrice', '>=', 0),
-      limit(500)
+      limit(5000)
     );
 
     const unsubscribeProductInternalCosts = onSnapshot(
@@ -3757,6 +3836,162 @@ export default function App() {
           err instanceof Error
             ? `Erro ao carregar modelos: ${err.message}`
             : 'Não foi possível carregar os modelos de serviços.',
+      };
+    }
+  };
+
+  const handleExecuteCsvSpreadsheetImport = async (
+    plan: CsvImportPlan,
+    onProgress: (info: { processed: number; total: number; phase: string }) => void
+  ): Promise<CsvImportExecutionResult> => {
+    const actionableRows = plan.rows.filter(
+      (r) => (r.status === 'create' || r.status === 'update') && r.payload
+    );
+    const total = actionableRows.length;
+    if (total === 0) {
+      return {
+        ok: true,
+        createdCount: 0,
+        updatedCount: 0,
+        skippedCount: plan.stats.skipCount,
+        failedCount: plan.stats.errorCount,
+      };
+    }
+
+    const CHUNK_SIZE = 150;
+    let createdCount = 0;
+    let updatedCount = 0;
+    let failedCount = plan.stats.errorCount;
+    let processed = 0;
+    let deletedIdsChanged = false;
+    const nowIso = new Date().toISOString();
+    const actorUid = currentUser?.uid || 'admin';
+    const actorEmail = currentUser?.email || undefined;
+
+    try {
+      for (let i = 0; i < actionableRows.length; i += CHUNK_SIZE) {
+        const slice = actionableRows.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        const batchNum = Math.floor(i / CHUNK_SIZE) + 1;
+        const totalBatches = Math.ceil(actionableRows.length / CHUNK_SIZE);
+
+        onProgress({
+          processed,
+          total,
+          phase: `Gravando lote ${batchNum} de ${totalBatches} no Firestore...`,
+        });
+
+        for (const row of slice) {
+          if (plan.entityType === 'products') {
+            const pPayload = row.payload as CsvProductImportPayload;
+            batch.set(
+              doc(db, 'products', pPayload.publicProduct.id),
+              pPayload.publicProduct
+            );
+            if (pPayload.costPrice !== undefined) {
+              batch.set(
+                doc(db, 'product_internal_costs', pPayload.publicProduct.id),
+                toFirestoreProductInternalCostPayload({
+                  productId: pPayload.publicProduct.id,
+                  costPrice: pPayload.costPrice,
+                  updatedByUid: actorUid,
+                  updatedByEmail: actorEmail,
+                  notes: 'Importado via planilha CSV / Matrix',
+                  updatedAt: nowIso,
+                })
+              );
+            }
+            if (deletedProductIdsRef.current.delete(pPayload.publicProduct.id)) {
+              deletedIdsChanged = true;
+            }
+            if (deletedProductIdsRef.current.delete(pPayload.publicProduct.sku)) {
+              deletedIdsChanged = true;
+            }
+          } else if (plan.entityType === 'customers') {
+            const cRecord = row.payload as CustomerItem;
+            batch.set(
+              doc(db, 'customers', cRecord.id),
+              toFirestoreCustomerPayload(cRecord)
+            );
+          } else if (plan.entityType === 'suppliers') {
+            const sRecord = row.payload as SupplierItem;
+            batch.set(
+              doc(db, 'suppliers', sRecord.id),
+              toFirestoreSupplierPayload(sRecord)
+            );
+          } else {
+            const fRecord = row.payload as FinancialEntry;
+            batch.set(
+              doc(db, 'financial_entries', fRecord.id),
+              toFirestoreFinancialEntryPayload(fRecord)
+            );
+          }
+        }
+
+        await batch.commit();
+
+        for (const row of slice) {
+          if (row.status === 'create') createdCount += 1;
+          else if (row.status === 'update') updatedCount += 1;
+        }
+        processed += slice.length;
+        onProgress({
+          processed,
+          total,
+          phase:
+            processed >= total
+              ? 'Finalizando sincronização...'
+              : `Gravado ${processed} de ${total} registro(s)...`,
+        });
+      }
+
+      if (deletedIdsChanged) {
+        try {
+          localStorage.setItem(
+            DELETED_PRODUCTS_STORAGE_KEY,
+            JSON.stringify(Array.from(deletedProductIdsRef.current))
+          );
+        } catch {
+          // Ignore storage quota
+        }
+      }
+
+      if (
+        plan.entityType === 'products' &&
+        plan.highestAllocatedSeqNumber > productCodeLastNumber
+      ) {
+        void persistProductCodeCounter(plan.highestAllocatedSeqNumber, true);
+      }
+
+      appendEvent({
+        category: plan.entityType === 'products' ? 'Produtos' : 'Sistema',
+        action: `Importação CSV / Matrix (${CSV_ENTITY_LABELS[plan.entityType]})`,
+        description: `${createdCount} cadastrado(s), ${updatedCount} atualizado(s), ${plan.stats.skipCount} ignorado(s) e ${failedCount} erro(s) via planilha CSV.`,
+        reference: `${createdCount + updatedCount} aplicados`,
+      });
+
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+
+      return {
+        ok: true,
+        createdCount,
+        updatedCount,
+        skippedCount: plan.stats.skipCount,
+        failedCount,
+      };
+    } catch (error) {
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        `csv_import/${plan.entityType}`
+      );
+      return {
+        ok: false,
+        createdCount,
+        updatedCount,
+        skippedCount: plan.stats.skipCount,
+        failedCount: failedCount + Math.max(0, total - processed),
+        errorMessage: friendly,
       };
     }
   };
@@ -7035,6 +7270,9 @@ export default function App() {
             onSaveEntry={handleSaveFinancialEntry}
             onBatchCreateEntries={handleBatchCreateFinancialEntries}
             onDeleteEntry={handleDeleteFinancialEntry}
+            onOpenCsvImport={() =>
+              setCsvImportModal({ open: true, entityType: 'financial' })
+            }
           />
         )}
 
@@ -7118,6 +7356,9 @@ export default function App() {
                 onQuickStockChange={handleQuickStockChange}
                 onOpenNewProduct={handleOpenNewProduct}
                 onOpenPurchaseXmlImport={() => navigateToTab('purchases')}
+                onOpenCsvImport={() =>
+                  setCsvImportModal({ open: true, entityType: 'products' })
+                }
                 onExportCatalogCsv={handleExportCatalogCsv}
               />
             }
@@ -7129,6 +7370,9 @@ export default function App() {
                 onDeleteService={handleDeleteService}
                 onSeedSuggestedServices={handleSeedSuggestedServices}
               />
+            }
+            onOpenCsvImport={(entityType) =>
+              setCsvImportModal({ open: true, entityType })
             }
             customers={customers}
             suppliers={suppliers}
@@ -7220,6 +7464,7 @@ export default function App() {
             snapshotsError={snapshotsError}
             onRefreshSnapshots={refreshCloudSnapshots}
             onCreateCloudSnapshot={handleCreateCloudSnapshot}
+            onHydrateCloudSnapshot={handleHydrateCloudSnapshot}
             onDeleteCloudSnapshot={handleDeleteCloudSnapshot}
             onExportCurrentJsonBackup={handleExportCurrentJsonBackup}
             onBuildRestorePreview={handleBuildRestorePreview}
@@ -7285,6 +7530,25 @@ export default function App() {
               setActiveQuoteOrder(siblingOrder);
             }}
             onApplyBatchCommercialTerms={handleApplyBatchCommercialTerms}
+          />
+        </Suspense>
+      )}
+
+      {/* Modal de Importação CSV / Planilhas (Matrix · IBExpert · Excel) */}
+      {csvImportModal.open && (
+        <Suspense fallback={null}>
+          <CsvSpreadsheetImportModal
+            isOpen={csvImportModal.open}
+            initialEntityType={csvImportModal.entityType}
+            products={products}
+            productCodeLastNumber={productCodeLastNumber}
+            customers={customers}
+            suppliers={suppliers}
+            financialEntries={financialEntries}
+            onClose={() =>
+              setCsvImportModal((prev) => ({ ...prev, open: false }))
+            }
+            onExecuteImport={handleExecuteCsvSpreadsheetImport}
           />
         </Suspense>
       )}

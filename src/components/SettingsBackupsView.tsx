@@ -46,6 +46,8 @@ import {
 } from '../erp/serviceCatalog';
 import {
   BACKUP_RETENTION_DAYS,
+  getBackupTotalRecordsCount,
+  isCloudBackupManifestOnly,
   parseAndVerifyBackupJson,
   verifyBackupSnapshotIntegrity,
   downloadBackupSnapshotJson,
@@ -77,6 +79,9 @@ export interface SettingsBackupsViewProps {
     message: string;
     snapshot?: ErpCloudBackupDocument;
   }>;
+  onHydrateCloudSnapshot?: (
+    snapshot: ErpCloudBackupDocument
+  ) => Promise<ErpCloudBackupDocument>;
   onDeleteCloudSnapshot: (snapshotId: string) => Promise<{
     ok: boolean;
     message: string;
@@ -149,6 +154,7 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   snapshotsError,
   onRefreshSnapshots,
   onCreateCloudSnapshot,
+  onHydrateCloudSnapshot,
   onDeleteCloudSnapshot,
   onExportCurrentJsonBackup,
   onBuildRestorePreview,
@@ -234,6 +240,9 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   const [requestingNotifPerm, setRequestingNotifPerm] = useState(false);
   const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
   const [isExportingJson, setIsExportingJson] = useState(false);
+  const [hydratingSnapshotId, setHydratingSnapshotId] = useState<string | null>(
+    null
+  );
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [statusFeedback, setStatusFeedback] = useState<{
     type: 'success' | 'error';
@@ -417,17 +426,78 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
     }
   };
 
-  const handleOpenPreviewForSnapshot = (snapshot: ErpCloudBackupDocument) => {
-    const checksumOk = verifyBackupSnapshotIntegrity(snapshot);
-    const plan = onBuildRestorePreview(snapshot, {
-      isLegacyV1: false,
-      checksumVerified: checksumOk,
-    });
-    setRestorePreview(plan);
-    setOverwriteNewer(false);
-    setOverwriteConfirmText('');
-    setLastRestoreReport(null);
+  const resolveSnapshotForUse = async (
+    snapshot: ErpCloudBackupDocument
+  ): Promise<ErpCloudBackupDocument> => {
+    if (!isCloudBackupManifestOnly(snapshot)) {
+      return snapshot;
+    }
+    if (!onHydrateCloudSnapshot) {
+      return snapshot;
+    }
+    return onHydrateCloudSnapshot(snapshot);
+  };
+
+  const handleOpenPreviewForSnapshot = async (
+    snapshot: ErpCloudBackupDocument
+  ) => {
     setStatusFeedback(null);
+    setHydratingSnapshotId(snapshot.id);
+    try {
+      const resolved = await resolveSnapshotForUse(snapshot);
+      const checksumOk = verifyBackupSnapshotIntegrity(resolved);
+      if (!checksumOk) {
+        setStatusFeedback({
+          type: 'error',
+          message:
+            'Falha de integridade (checksum divergente) ao carregar lotes deste backup na nuvem.',
+        });
+        return;
+      }
+      const plan = onBuildRestorePreview(resolved, {
+        isLegacyV1: false,
+        checksumVerified: checksumOk,
+      });
+      setRestorePreview(plan);
+      setOverwriteNewer(false);
+      setOverwriteConfirmText('');
+      setLastRestoreReport(null);
+    } catch (err) {
+      setStatusFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao carregar os dados completos deste backup.',
+      });
+    } finally {
+      setHydratingSnapshotId(null);
+    }
+  };
+
+  const handleDownloadCloudSnapshotJson = async (
+    snapshot: ErpCloudBackupDocument
+  ) => {
+    setStatusFeedback(null);
+    setHydratingSnapshotId(snapshot.id);
+    try {
+      const resolved = await resolveSnapshotForUse(snapshot);
+      const filename = downloadBackupSnapshotJson(resolved);
+      setStatusFeedback({
+        type: 'success',
+        message: `Arquivo "${filename}" baixado com todos os módulos (${resolved.checksum}).`,
+      });
+    } catch (err) {
+      setStatusFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao baixar backup completo em JSON.',
+      });
+    } finally {
+      setHydratingSnapshotId(null);
+    }
   };
 
   const handleJsonFileSelected = async (
@@ -1693,7 +1763,17 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
           ) : (
             <div className="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden">
               {cloudSnapshots.map((snap) => {
-                const integrityOk = verifyBackupSnapshotIntegrity(snap);
+                const isManifestOnly = isCloudBackupManifestOnly(snap);
+                const integrityOk =
+                  isManifestOnly || verifyBackupSnapshotIntegrity(snap);
+                const isHydratingThis = hydratingSnapshotId === snap.id;
+                const totalRecords = getBackupTotalRecordsCount(snap);
+                const extraModulesCount = Math.max(
+                  0,
+                  totalRecords -
+                    (snap.summary?.productsCount || 0) -
+                    (snap.summary?.quotesCount || 0)
+                );
                 const sizeKb = Math.max(
                   1,
                   Math.round((snap.summary?.estimatedBytes || 1024) / 1024)
@@ -1723,14 +1803,21 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
                             integrityOk ? 'text-emerald-400' : 'text-rose-400'
                           }`}
                         >
-                          {integrityOk ? 'Checksum OK' : 'Checksum inválido'}
+                          {isManifestOnly
+                            ? `Backup completo em ${snap.chunkCount || snap.summary?.chunkCount || 1} lote(s)`
+                            : integrityOk
+                              ? 'Checksum OK'
+                              : 'Checksum inválido'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 font-mono tabular-nums">
                         {new Date(snap.createdAtMs).toLocaleString('pt-BR')} &middot;{' '}
                         {snap.summary.productsCount} produto(s) &middot;{' '}
-                        {snap.summary.quotesCount} orçamento(s) &middot; {sizeKb} KB &middot;{' '}
-                        {snap.actorEmail}
+                        {snap.summary.quotesCount} orçamento(s)
+                        {extraModulesCount > 0
+                          ? ` · +${extraModulesCount} cadastros/módulos`
+                          : ''}{' '}
+                        &middot; {sizeKb} KB &middot; {snap.actorEmail}
                       </p>
                     </div>
 
@@ -1738,27 +1825,40 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
                       <button
                         type="button"
                         data-testid={`preview-snapshot-btn-${snap.id}`}
-                        disabled={!integrityOk || isApplyingRestore}
-                        onClick={() => handleOpenPreviewForSnapshot(snap)}
+                        disabled={!integrityOk || isApplyingRestore || isHydratingThis}
+                        onClick={() => void handleOpenPreviewForSnapshot(snap)}
                         className="min-h-[36px] px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-40 text-slate-950 font-bold text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Prévia &amp; Restaurar</span>
+                        {isHydratingThis ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isHydratingThis
+                            ? 'Carregando lotes...'
+                            : 'Prévia & Restaurar'}
+                        </span>
                       </button>
 
                       <button
                         type="button"
-                        onClick={() => downloadBackupSnapshotJson(snap)}
+                        disabled={isHydratingThis}
+                        onClick={() => void handleDownloadCloudSnapshotJson(snap)}
                         aria-label={`Baixar JSON do snapshot ${snap.label}`}
-                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        {isHydratingThis ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
                         <span>JSON</span>
                       </button>
 
                       <button
                         type="button"
-                        disabled={deletingId === snap.id}
+                        disabled={deletingId === snap.id || isHydratingThis}
                         onClick={() => handleDeleteSnapshot(snap.id)}
                         aria-label={`Excluir snapshot ${snap.label}`}
                         className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 border border-rose-500/30 text-rose-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"

@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -71,6 +72,7 @@ export interface FinancialViewProps {
   onSaveEntry: (entry: FinancialEntry) => Promise<void>;
   onBatchCreateEntries: (newEntries: FinancialEntry[]) => Promise<void>;
   onDeleteEntry: (entryId: string) => Promise<void>;
+  onOpenCsvImport?: () => void;
 }
 
 type FinancialSubTab = 'overview' | 'receivable' | 'payable';
@@ -129,6 +131,7 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
   onSaveEntry,
   onBatchCreateEntries,
   onDeleteEntry,
+  onOpenCsvImport,
 }) => {
   const [subTab, setSubTab] = useState<FinancialSubTab>('overview');
   const [searchTerm, setSearchTerm] = useState('');
@@ -472,6 +475,18 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
                 : 'ERP Sincronizado'}
             </span>
           </button>
+
+          {onOpenCsvImport && (
+            <button
+              type="button"
+              onClick={onOpenCsvImport}
+              data-testid="financial-import-csv-btn"
+              className="px-3 py-2 rounded-lg text-xs font-semibold bg-[#111827] hover:bg-slate-800 border border-slate-700 text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-sky-400" />
+              <span>Importar CSV</span>
+            </button>
+          )}
 
           <button
             type="button"
