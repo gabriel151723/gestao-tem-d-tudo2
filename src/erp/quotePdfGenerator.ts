@@ -157,6 +157,37 @@ function sanitizeFileSegment(raw: string): string {
     .slice(0, 48);
 }
 
+export function stripMadeToOrderFromText(raw?: string | null): string {
+  return String(raw ?? '')
+    .replace(/\s*[\(\[]\s*SOB\s+ENCOMENDA\s*[\)\]]/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function sanitizePdfItemDescription(raw?: string | null): string {
+  const withoutMadeToOrder = stripMadeToOrderFromText(raw);
+  if (!withoutMadeToOrder) return '';
+
+  const cleaned = withoutMadeToOrder
+    .replace(
+      /(?:ENTRADA|IMPORTA[ÇC][ÃA]O)\s+VIA\s+NF-?E\b(?:\([^)]*\)|[^.\n])*\.?/gi,
+      ''
+    )
+    .replace(
+      /C[ÓO]D\.?\s*(?:DO\s+)?FORN(?:ECEDOR)?\.?\s*:?\s*[A-Z0-9./_-]*\.?/gi,
+      ''
+    )
+    .replace(
+      /APLICA[ÇC][ÃA]O\s+(?:SOB\s+CONSULTA\s+T[ÉE]CNICA|CONFORME\s+CAT[ÁA]LOGO(?:\s*\/\s*ESPECIFICA[ÇC][ÃA]O\s+T[ÉE]CNICA\s+DA\s+PE[ÇC]A)?)\.?/gi,
+      ''
+    )
+    .replace(/^[\s.\-;|/]+|[\s.\-;|/]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return cleaned;
+}
+
 function isGenericAutoSku(sku: string): boolean {
   const trimmed = sku.trim().toUpperCase();
   return (
@@ -287,27 +318,20 @@ export function buildQuotePdfDocumentModel(
     const qty = parseFlexibleQuantity(item.quantity, 1);
     const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
     const lineTotal = fromCents(Math.round(toCents(unitPrice) * qty));
-    const cleanTitle = toPdfUpper(
+    const rawCleanTitle = toPdfUpper(
       String(item.name || (isService ? 'SERVIÇO' : 'PEÇA')).replace(
         /^\d+[\.\)\-]\s*/,
         ''
       )
     );
-    const cleanDetail = toPdfUpper(item.description);
+    const itemTitle = toPdfUpper(stripMadeToOrderFromText(rawCleanTitle)) || (isService ? 'SERVIÇO' : 'PEÇA');
+    const cleanDetail = toPdfUpper(sanitizePdfItemDescription(item.description));
 
     const rawCode = String(item.catalogSku || item.sku || '').trim();
     const displayCode = isGenericAutoSku(rawCode) ? '' : toPdfUpper(rawCode);
-    const rawPartBrand = toPdfUpper(item.brand);
-    const displayBrand = isService
-      ? 'SERVIÇO'
-      : rawPartBrand && rawPartBrand !== 'NOVO'
-        ? rawPartBrand
-        : 'PEÇA';
-
+    const displayType = isService ? 'SERVIÇO' : 'PEÇA';
     const isMadeToOrder = !isService && Boolean(item.madeToOrder);
-    const itemTitle = isMadeToOrder
-      ? `${cleanTitle} (SOB ENCOMENDA)`
-      : cleanTitle;
+
     const combinedDescription = cleanDetail
       ? `${itemTitle}\n${cleanDetail}`
       : itemTitle;
@@ -317,7 +341,7 @@ export function buildQuotePdfDocumentModel(
       itemTitle,
       itemDescription: cleanDetail,
       code: displayCode,
-      brand: displayBrand,
+      brand: displayType,
       quantityFormatted: formatPdfQuantity(qty),
       quantity: qty,
       unitPrice,
@@ -646,7 +670,7 @@ export function generateQuoteClientPdf(
       [
         'DESCRIÇÃO (PEÇAS E SERVIÇOS)',
         'CÓDIGO',
-        'TIPO / MARCA',
+        'TIPO',
         'QTDE',
         'PREÇO UNITÁR.',
         'PREÇO TOTAL',
@@ -683,9 +707,9 @@ export function generateQuoteClientPdf(
       overflow: 'linebreak',
     },
     columnStyles: {
-      0: { cellWidth: 74, halign: 'left' },
+      0: { cellWidth: 77, halign: 'left' },
       1: { cellWidth: 20, halign: 'center' },
-      2: { cellWidth: 25, halign: 'center' },
+      2: { cellWidth: 22, halign: 'center' },
       3: { cellWidth: 15, halign: 'center' },
       4: { cellWidth: 26, halign: 'right' },
       5: { cellWidth: 26, halign: 'right' },
@@ -988,6 +1012,9 @@ export function buildNfeSummaryText(input: NfeSummaryInput): string {
   const readableNfeStatusLabel =
     NFE_STATUS_LABELS[model.nfeStatus] || 'Não Emitida';
 
+  const rawPartsItems = (Array.isArray(input.items) ? input.items : []).filter(
+    (it) => it.itemType !== 'service'
+  );
   const lines: string[] = [
     `=== DADOS PARA EMISSÃO DE NF-e / NFS-e ===`,
     `Orçamento: ${model.protocol || '—'} | Data: ${model.dateTimeLabel}`,
@@ -1007,10 +1034,14 @@ export function buildNfeSummaryText(input: NfeSummaryInput): string {
     ``,
     `--- PEÇAS (NF-e Produtos — ${partsRows.length} item(ns)) ---`,
     ...(partsRows.length > 0
-      ? partsRows.map(
-          (r, i) =>
-            `${i + 1}. ${r.itemTitle}${r.itemDescription ? ` (${r.itemDescription})` : ''}${r.code ? ` [Cód: ${r.code}]` : ''}${r.brand ? ` | Marca: ${r.brand}` : ''} | Qtd: ${r.quantityFormatted} | Unit: ${r.unitPriceFormatted} | Total: ${r.lineTotalFormatted}`
-        )
+      ? partsRows.map((r, i) => {
+          const rawBrand = toPdfUpper(rawPartsItems[i]?.brand);
+          const brandTag =
+            rawBrand && rawBrand !== 'NOVO' && rawBrand !== 'PEÇA'
+              ? ` | Marca: ${rawBrand}`
+              : '';
+          return `${i + 1}. ${r.itemTitle}${r.itemDescription ? ` (${r.itemDescription})` : ''}${r.code ? ` [Cód: ${r.code}]` : ''}${brandTag} | Qtd: ${r.quantityFormatted} | Unit: ${r.unitPriceFormatted} | Total: ${r.lineTotalFormatted}`;
+        })
       : ['Nenhuma peça lançada.']),
     `Subtotal Peças: ${formatMoney(model.partsSubtotal)}`,
     ``,

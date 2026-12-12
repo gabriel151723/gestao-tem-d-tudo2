@@ -6310,7 +6310,11 @@ export default function App() {
             vehicleYear: line.newProductVehicleYear.trim() || 'Todos',
             licensePlate: '',
             chassis: '',
-            application: `Entrada via NF-e nº ${invoice.invoiceNumber} (${invoice.supplier.name}). Cód. Forn.: ${line.item.supplierCode}.`,
+            application:
+              line.newProductVehicleModel.trim() &&
+              line.newProductVehicleModel.trim() !== 'Linha Multimarcas'
+                ? line.newProductVehicleModel.trim()
+                : 'Aplicação sob consulta técnica.',
             stock: Math.min(1000000, unitsAdded),
             stockStatus: getStockStatusFromQuantity(unitsAdded),
             demo: false,

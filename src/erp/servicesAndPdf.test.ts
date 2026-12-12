@@ -45,6 +45,8 @@ import {
 import {
   buildNfeSummaryText,
   buildQuotePdfDocumentModel,
+  sanitizePdfItemDescription,
+  stripMadeToOrderFromText,
   toPdfUpper,
 } from './quotePdfGenerator';
 import {
@@ -351,7 +353,7 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
     assert.ok(waMsg.includes('*Valor Serviços:*'));
   });
 
-  it('monta modelo de PDF fiel ao layout da oficina (peças antes de serviços, qtde com zero à esquerda, SERVIÇO em Marca e totais separados)', () => {
+  it('monta modelo de PDF fiel ao layout da oficina (peças antes de serviços, qtde com zero à esquerda, apenas PEÇA/SERVIÇO sem marca e totais separados)', () => {
     const model = buildQuotePdfDocumentModel({
       protocol: '#COT-1234',
       createdAt: '05/03/2026 14:53',
@@ -403,14 +405,14 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
     assert.equal(model.licensePlate, 'OUF3136');
     assert.equal(model.chassis, '9BD119609D1099788');
     assert.equal(model.rows.length, 3);
-    // Peças vêm antes dos serviços
+    // Peças vêm antes dos serviços e coluna Tipo exibe apenas PEÇA/SERVIÇO (sem marca no PDF)
     assert.equal(model.rows[0].isService, false);
-    assert.equal(model.rows[0].brand, 'GATES');
+    assert.equal(model.rows[0].brand, 'PEÇA');
     assert.equal(model.rows[0].quantityFormatted, '01');
     assert.equal(model.rows[1].isService, false);
     assert.equal(model.rows[1].brand, 'PEÇA');
     assert.equal(model.rows[1].quantityFormatted, '04');
-    // Serviço por último com Marca = SERVIÇO
+    // Serviço por último com Tipo = SERVIÇO
     assert.equal(model.rows[2].isService, true);
     assert.equal(model.rows[2].brand, 'SERVIÇO');
     assert.equal(model.rows[2].quantityFormatted, '01');
@@ -462,7 +464,8 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
     );
     assert.equal(legacyModel.paymentDescription, '');
     assert.equal(legacyModel.sellerName, '');
-    assert.equal(legacyModel.rows[0].description, 'FILTRO DE OLEO (SOB ENCOMENDA)');
+    assert.equal(legacyModel.rows[0].description, 'FILTRO DE OLEO');
+    assert.equal(legacyModel.rows[0].madeToOrder, true);
   });
 
   it('valida cadastros de Vendedores, Natureza de Operação (NF-e) e Marca opcional em Produtos', () => {
@@ -650,7 +653,7 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
       'Garantia de 90 dias para peças e serviços. Retirada no balcão.'
     );
 
-    // Modelo do PDF contém Endereço, Bairro, Contato, Vendedor, Informações Complementares e Marca da peça, mas NÃO contém Natureza de Operação nem CFOP
+    // Modelo do PDF contém Endereço, Bairro, Contato, Vendedor, Informações Complementares e TIPO=PEÇA (sem marca), mas NÃO contém Natureza de Operação nem CFOP
     const pdfModel = buildQuotePdfDocumentModel({
       protocol: order.protocol,
       vehicleInfo: order.vehicleInfo,
@@ -688,7 +691,7 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
       pdfModel.notes,
       'GARANTIA DE 90 DIAS PARA PEÇAS E SERVIÇOS. RETIRADA NO BALCÃO.'
     );
-    assert.equal(pdfModel.rows[0].brand, 'GATES');
+    assert.equal(pdfModel.rows[0].brand, 'PEÇA');
     assert.equal('operationCfop' in pdfModel, false);
     assert.equal('operationNatureDescription' in pdfModel, false);
 
@@ -994,7 +997,7 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
       pdfModel.paymentTerms,
       'BOLETO BANCÁRIO — 4X DE R$ 60,00 SEM JUROS'
     );
-    assert.equal(pdfModel.rows[0].brand, 'TECFIL');
+    assert.equal(pdfModel.rows[0].brand, 'PEÇA');
     assert.equal(pdfModel.rows[1].brand, 'PEÇA');
     assert.equal(pdfModel.rows[2].brand, 'SERVIÇO');
   });
@@ -1110,7 +1113,7 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
     }
 
     assert.equal(toPdfUpper('ação / óleo / são joão'), 'AÇÃO / ÓLEO / SÃO JOÃO');
-    assert.equal(model.rows[0].brand, 'GATES');
+    assert.equal(model.rows[0].brand, 'PEÇA');
     assert.equal(model.rows[1].brand, 'PEÇA');
     assert.equal(model.rows[2].brand, 'PEÇA');
     assert.equal(model.rows[3].brand, 'SERVIÇO');
@@ -1275,7 +1278,7 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
     );
 
     assert.equal(pdfModel.rows[1].code, 'PC-AV-02');
-    assert.equal(pdfModel.rows[1].brand, 'RACOR');
+    assert.equal(pdfModel.rows[1].brand, 'PEÇA');
     assert.equal(pdfModel.rows[1].itemTitle, 'FILTRO SEPARADOR DE ÁGUA');
     assert.equal(pdfModel.rows[1].itemDescription, 'ELEMENTO BLINDADO DIESEL');
 
@@ -1339,5 +1342,82 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
     assert.equal(await verifyQuoteDeletePassword('123', payload), false);
     assert.equal(await verifyQuoteDeletePassword('errada', payload), false);
     assert.equal(await verifyQuoteDeletePassword('segura2026', payload), true);
+  });
+
+  it('remove (Sob Encomenda), metadados internos de entrada NF-e e Marca no PDF deixando apenas dados da peça e PEÇA/SERVIÇO', () => {
+    assert.equal(
+      stripMadeToOrderFromText('FILTRO ACD FRONTIER 2.5 16V 09/... (SOB ENCOMENDA)'),
+      'FILTRO ACD FRONTIER 2.5 16V 09/...'
+    );
+    assert.equal(
+      sanitizePdfItemDescription(
+        'ENTRADA VIA NF-E Nº 2 (GABRIEL HENRIQUE LIMA GONCALVES). CÓD. FORN.: 000002782.'
+      ),
+      ''
+    );
+    assert.equal(
+      sanitizePdfItemDescription(
+        'Entrada via NF-e nº 14 (AUTO PECAS S.A.). Cód. Forn.: ABC-123. Frontier 2.5 16V 09/12'
+      ),
+      'Frontier 2.5 16V 09/12'
+    );
+    assert.equal(
+      sanitizePdfItemDescription('Aplicação sob consulta técnica.'),
+      ''
+    );
+
+    const model = buildQuotePdfDocumentModel({
+      protocol: '#COT-0100',
+      vehicleInfo: 'NISSAN FRONTIER 2.5 16V',
+      customerName: 'IFBA - INSTITUTO FEDERAL DA BAHIA',
+      items: [
+        {
+          sku: '01',
+          name: 'FILTRO ACD FRONTIER 2.5 16V 09/... (Sob Encomenda)',
+          description:
+            'ENTRADA VIA NF-E Nº 2 (GABRIEL HENRIQUE LIMA GONCALVES). CÓD. FORN.: 000002782.',
+          brand: 'WEGA',
+          quantity: 1,
+          unitPrice: 99.89,
+          itemType: 'part',
+          madeToOrder: true,
+        },
+        {
+          sku: '02',
+          name: 'FILTRO AR FRONTIER 2.5 16V 08/...',
+          description: 'Aplicação: Frontier 2.5 16V Diesel [Sob Encomenda]',
+          brand: 'MANN-FILTER',
+          quantity: 1,
+          unitPrice: 99.74,
+          itemType: 'part',
+          madeToOrder: true,
+        },
+        {
+          sku: 'SRV-01',
+          name: 'SERVIÇO DE TROCA DE FILTROS',
+          brand: 'OFICINA',
+          quantity: 1,
+          unitPrice: 120,
+          itemType: 'service',
+          madeToOrder: true,
+        },
+      ],
+    });
+
+    assert.equal(model.rows.length, 3);
+    // 1. Sem (SOB ENCOMENDA), sem metadado de NF-e/Fornecedor, e Tipo = PEÇA (sem marca)
+    assert.equal(model.rows[0].itemTitle, 'FILTRO ACD FRONTIER 2.5 16V 09/...');
+    assert.equal(model.rows[0].itemDescription, '');
+    assert.equal(model.rows[0].description, 'FILTRO ACD FRONTIER 2.5 16V 09/...');
+    assert.equal(model.rows[0].brand, 'PEÇA');
+
+    // 2. Preserva apenas a informação técnica real da peça, remove [Sob Encomenda] e oculta marca
+    assert.equal(model.rows[1].itemTitle, 'FILTRO AR FRONTIER 2.5 16V 08/...');
+    assert.equal(model.rows[1].itemDescription, 'APLICAÇÃO: FRONTIER 2.5 16V DIESEL');
+    assert.equal(model.rows[1].brand, 'PEÇA');
+
+    // 3. Serviço sempre exibe SERVIÇO
+    assert.equal(model.rows[2].brand, 'SERVIÇO');
+    assert.equal(model.rows[2].itemTitle, 'SERVIÇO DE TROCA DE FILTROS');
   });
 });

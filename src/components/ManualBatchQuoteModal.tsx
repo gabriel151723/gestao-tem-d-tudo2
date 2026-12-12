@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Plus,
@@ -39,6 +39,7 @@ import {
   cloneOrderItemsForAnotherVehicle,
   type QuoteBatchGroup,
 } from '../erp/quoteBatchEngine';
+import { sanitizePdfItemDescription } from '../erp/quotePdfGenerator';
 import type { SellerItem } from '../erp/auxiliaryRegistrations';
 import {
   CUSTOMER_TYPE_LABELS,
@@ -273,9 +274,30 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
-  // Inicialização ao abrir o modal (novo atendimento OU adicionar veículo ao lote)
+  const wasOpenRef = useRef(false);
+  const prevTargetBatchIdRef = useRef<string | null>(null);
+  const customerNameInputRef = useRef<HTMLInputElement | null>(null);
+  const whatsappInputRef = useRef<HTMLInputElement | null>(null);
+  const vehicleModelInputRef = useRef<HTMLInputElement | null>(null);
+  const adhocNameInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Inicialização SOMENTE ao abrir o modal ou trocar o lote-alvo (nunca reseta durante snapshots do Firestore!)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      prevTargetBatchIdRef.current = null;
+      return;
+    }
+
+    const currentTargetId = targetBatch?.batchId ?? null;
+    const shouldInitialize =
+      !wasOpenRef.current || prevTargetBatchIdRef.current !== currentTargetId;
+    if (!shouldInitialize) {
+      return;
+    }
+
+    wasOpenRef.current = true;
+    prevTargetBatchIdRef.current = currentTargetId;
 
     setFormError('');
     setCustomerSaveFeedback(null);
@@ -346,6 +368,15 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
       setVehicles([createEmptyVehicleDraft()]);
     }
   }, [isOpen, targetBatch, customers, sellers]);
+
+  // Se os vendedores carregarem logo após abrir o modal, preenche vendedor padrão sem apagar nenhum campo
+  useEffect(() => {
+    if (!isOpen || targetBatch || sellerName) return;
+    const defaultActiveSeller = sellers.find((s) => s.active)?.name || '';
+    if (defaultActiveSeller) {
+      setSellerName(defaultActiveSeller);
+    }
+  }, [isOpen, targetBatch, sellerName, sellers]);
 
   const activeCustomerObj = useMemo(
     () => customers.find((c) => c.id === selectedCustomerId) || null,
@@ -505,13 +536,14 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
           };
           return { ...v, items: updated };
         }
+        const cleanApplication = sanitizePdfItemDescription(product.application);
         const newItem: OrderItem = {
           lineId: generateQuoteLineId(v.items.length),
           sku: product.sku,
           catalogProductId: product.id,
           catalogSku: product.sku,
           name: product.name,
-          ...(product.application ? { description: product.application } : {}),
+          ...(cleanApplication ? { description: cleanApplication } : {}),
           ...(product.brand ? { brand: product.brand } : {}),
           quantity: safeQty,
           unitPrice: product.referencePrice ?? 0,
@@ -547,29 +579,36 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
     );
   };
 
-  const handleAddAdhocItem = () => {
+  const buildPendingAdhocItemForVehicle = (
+    existingItems: OrderItem[]
+  ): OrderItem | null => {
     const name = adhocName.trim();
-    if (!name) return;
+    if (!name) return null;
     const qty = parseFlexibleQuantity(adhocQty, 1);
     const parsedPrice = parseBrazilianDecimalInput(adhocPrice);
     const unitPrice =
       parsedPrice !== null && parsedPrice > 0
         ? Number(parsedPrice.toFixed(2))
         : 0;
+    const nextCode = getNextAdhocItemCode(existingItems, adhocType);
+    return {
+      lineId: generateQuoteLineId(existingItems.length),
+      sku: nextCode,
+      name,
+      quantity: qty,
+      unitPrice,
+      itemType: adhocType,
+      madeToOrder: true,
+    };
+  };
 
+  const handleAddAdhocItem = () => {
+    if (!adhocName.trim()) return;
     setVehicles((prev) =>
       prev.map((v, idx) => {
         if (idx !== safeActiveIdx) return v;
-        const nextCode = getNextAdhocItemCode(v.items, adhocType);
-        const newItem: OrderItem = {
-          lineId: generateQuoteLineId(v.items.length),
-          sku: nextCode,
-          name,
-          quantity: qty,
-          unitPrice,
-          itemType: adhocType,
-          madeToOrder: true,
-        };
+        const newItem = buildPendingAdhocItemForVehicle(v.items);
+        if (!newItem) return v;
         return { ...v, items: [...v.items, newItem] };
       })
     );
@@ -740,24 +779,54 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
     [vehicles, defaultFreightCost, defaultDiscountPercent]
   );
 
+  const focusAndScrollInput = (el: HTMLInputElement | null) => {
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.focus();
+  };
+
   const handleSubmit = async (openFirstInPricingModal: boolean) => {
     setFormError('');
     if (!customerName.trim()) {
       setFormError('Informe o nome do cliente ou empresa.');
+      focusAndScrollInput(customerNameInputRef.current);
       return;
     }
     if (!whatsapp.trim()) {
       setFormError('Informe o WhatsApp ou telefone de contato do cliente.');
+      focusAndScrollInput(whatsappInputRef.current);
       return;
     }
 
-    for (let i = 0; i < vehicles.length; i += 1) {
-      const v = vehicles[i];
+    // Se o operador digitou um item avulso mas clicou direto em Criar/Salvar sem clicar em "+ Incluir", incorpora automaticamente no veículo ativo sem itens
+    let workingVehicles = vehicles;
+    if (
+      adhocName.trim() &&
+      workingVehicles[safeActiveIdx] &&
+      workingVehicles[safeActiveIdx].items.length === 0
+    ) {
+      const autoItem = buildPendingAdhocItemForVehicle(
+        workingVehicles[safeActiveIdx].items
+      );
+      if (autoItem) {
+        workingVehicles = workingVehicles.map((v, idx) =>
+          idx === safeActiveIdx ? { ...v, items: [...v.items, autoItem] } : v
+        );
+        setVehicles(workingVehicles);
+        setAdhocName('');
+        setAdhocQty('1');
+        setAdhocPrice('');
+      }
+    }
+
+    for (let i = 0; i < workingVehicles.length; i += 1) {
+      const v = workingVehicles[i];
       if (!v.model.trim()) {
         setActiveVehicleIdx(i);
         setFormError(
           `Informe o Modelo do Veículo ${i + 1} antes de salvar o atendimento.`
         );
+        window.setTimeout(() => focusAndScrollInput(vehicleModelInputRef.current), 40);
         return;
       }
       if (v.items.length === 0) {
@@ -765,6 +834,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
         setFormError(
           `Adicione pelo menos 1 peça ou serviço no Veículo ${i + 1} (${v.model.trim()}).`
         );
+        window.setTimeout(() => focusAndScrollInput(adhocNameInputRef.current), 40);
         return;
       }
     }
@@ -778,7 +848,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
       Math.max(0, Number(defaultDiscountPercent.replace(',', '.')) || 0)
     );
 
-    const payloadVehicles: ManualBatchVehicleInput[] = vehicles.map((v) => {
+    const payloadVehicles: ManualBatchVehicleInput[] = workingVehicles.map((v) => {
       const summary = buildVehicleSummaryString(v);
       const rawPartsText = v.items
         .map((it) => `${formatQuantityBr(it.quantity)}x ${it.name}`)
@@ -1080,6 +1150,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                   Nome do Cliente / Empresa *
                 </label>
                 <input
+                  ref={customerNameInputRef}
                   type="text"
                   value={customerName}
                   disabled={isAppendMode}
@@ -1093,6 +1164,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                   WhatsApp / Telefone *
                 </label>
                 <input
+                  ref={whatsappInputRef}
                   type="text"
                   value={whatsapp}
                   disabled={isAppendMode}
@@ -1436,6 +1508,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                       Veículo / Máquina (Modelo) *
                     </label>
                     <input
+                      ref={vehicleModelInputRef}
                       type="text"
                       data-testid="manual-vehicle-model-input"
                       value={activeVehicle.model}
@@ -1674,11 +1747,12 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                         <option value="service">Serviço</option>
                       </select>
                     </div>
-                    <div className="sm:col-span-5">
+                    <div className="sm:col-span-4">
                       <label className="block text-[11px] text-slate-400 mb-1">
                         Descrição da Peça ou Serviço Avulso
                       </label>
                       <input
+                        ref={adhocNameInputRef}
                         type="text"
                         data-testid="manual-adhoc-item-name"
                         value={adhocName}
@@ -1726,16 +1800,17 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                         className="w-full px-2.5 py-2 rounded-lg bg-[#111827] border border-slate-700 text-xs text-white font-mono outline-none focus:border-orange-500"
                       />
                     </div>
-                    <div className="sm:col-span-1">
+                    <div className="sm:col-span-2">
                       <button
                         type="button"
                         data-testid="manual-add-adhoc-item-btn"
                         onClick={handleAddAdhocItem}
                         disabled={!adhocName.trim()}
-                        className="w-full h-[34px] rounded-lg bg-slate-800 hover:bg-orange-500 hover:text-slate-950 disabled:opacity-40 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
-                        title="Adicionar item avulso"
+                        className="w-full h-[34px] px-2.5 rounded-lg bg-slate-800 hover:bg-orange-500 hover:text-slate-950 disabled:opacity-40 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                        title="Adicionar item avulso na lista"
                       >
-                        <Plus className="w-4 h-4" />
+                        <Plus className="w-3.5 h-3.5 shrink-0" />
+                        <span>Incluir</span>
                       </button>
                     </div>
                   </div>
@@ -1903,77 +1978,100 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
           </section>
         </div>
 
-        {/* Rodapé fixo com resumo consolidado e botões */}
+        {/* Rodapé fixo com alerta sempre visível, resumo consolidado e botões */}
         <div
           data-testid="manual-batch-sticky-footer"
-          className="shrink-0 px-4 sm:px-5 py-3 border-t border-slate-800 bg-[#0B0F17]/95 backdrop-blur-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+          className="shrink-0 px-4 sm:px-5 py-3 border-t border-slate-800 bg-[#0B0F17]/95 backdrop-blur-md space-y-2.5"
         >
-          <div className="text-xs text-slate-400 flex flex-wrap items-center justify-between sm:justify-start gap-2">
-            <div className="flex items-center gap-2">
-              <span>
-                <strong className="text-white font-mono tabular-nums">
-                  {vehicles.length}
-                </strong>{' '}
-                {vehicles.length === 1 ? 'veículo' : 'veículos'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong className="text-white font-mono tabular-nums">
-                  {vehicles.reduce((acc, v) => acc + v.items.length, 0)}
-                </strong>{' '}
-                {vehicles.reduce((acc, v) => acc + v.items.length, 0) === 1
-                  ? 'item'
-                  : 'itens'}
-              </span>
+          {formError && (
+            <div
+              role="alert"
+              data-testid="manual-batch-footer-error"
+              className="px-3.5 py-2 rounded-lg bg-rose-950/80 border border-rose-500/50 text-xs text-rose-100 flex items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{formError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFormError('')}
+                aria-label="Dispensar aviso"
+                className="text-rose-300 hover:text-white p-0.5 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="hidden sm:inline" aria-hidden="true">
-                ·
-              </span>
-              <span>Total:</span>
-              <strong className="text-emerald-400 font-mono tabular-nums text-sm">
-                {formatCurrencyBRL(batchEstimatedTotal)}
-              </strong>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <div className="text-xs text-slate-400 flex flex-wrap items-center justify-between sm:justify-start gap-2">
+              <div className="flex items-center gap-2">
+                <span>
+                  <strong className="text-white font-mono tabular-nums">
+                    {vehicles.length}
+                  </strong>{' '}
+                  {vehicles.length === 1 ? 'veículo' : 'veículos'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="text-white font-mono tabular-nums">
+                    {vehicles.reduce((acc, v) => acc + v.items.length, 0)}
+                  </strong>{' '}
+                  {vehicles.reduce((acc, v) => acc + v.items.length, 0) === 1
+                    ? 'item'
+                    : 'itens'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="hidden sm:inline" aria-hidden="true">
+                  ·
+                </span>
+                <span>Total:</span>
+                <strong className="text-emerald-400 font-mono tabular-nums text-sm">
+                  {formatCurrencyBRL(batchEstimatedTotal)}
+                </strong>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
-            >
-              Cancelar
-            </button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={isSubmitting}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
 
-            <button
-              type="button"
-              data-testid="manual-batch-save-and-price-btn"
-              onClick={() => void handleSubmit(true)}
-              disabled={isSubmitting}
-              className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-orange-500/40 text-xs font-semibold text-orange-300 inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>Salvar e Precificar</span>
-            </button>
+              <button
+                type="button"
+                data-testid="manual-batch-save-and-price-btn"
+                onClick={() => void handleSubmit(true)}
+                disabled={isSubmitting}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-orange-500/40 text-xs font-semibold text-orange-300 inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Salvar e Precificar</span>
+              </button>
 
-            <button
-              type="button"
-              data-testid="manual-batch-submit-btn"
-              onClick={() => void handleSubmit(false)}
-              disabled={isSubmitting}
-              className="flex-1 sm:flex-initial justify-center px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>
-                {isAppendMode
-                  ? `Adicionar (${vehicles.length})`
-                  : vehicles.length > 1
-                    ? `Criar Lote (${vehicles.length})`
-                    : 'Criar Orçamento'}
-              </span>
-            </button>
+              <button
+                type="button"
+                data-testid="manual-batch-submit-btn"
+                onClick={() => void handleSubmit(false)}
+                disabled={isSubmitting}
+                className="flex-1 sm:flex-initial justify-center px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isAppendMode
+                    ? `Adicionar (${vehicles.length})`
+                    : vehicles.length > 1
+                      ? `Criar Lote (${vehicles.length})`
+                      : 'Criar Orçamento'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
