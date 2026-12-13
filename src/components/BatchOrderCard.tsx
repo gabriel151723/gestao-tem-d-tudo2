@@ -206,7 +206,11 @@ export const BatchOrderCard: React.FC<BatchOrderCardProps> = ({
   const handleDownloadSummaryPdf = () => {
     try {
       const vehicles = batch.orders.map((ord, idx) => {
-        const items = ord.items || [];
+        const rawItems = ord.items || [];
+        const items =
+          rawItems.length === 1 && rawItems[0].name.includes('|')
+            ? parseSolicitacaoItems(rawItems[0].name, undefined, 0)
+            : rawItems;
         const priceMap: Record<string, number> = {};
         for (const it of items) {
           priceMap[it.lineId || it.sku] = it.unitPrice ?? 0;
@@ -286,6 +290,14 @@ export const BatchOrderCard: React.FC<BatchOrderCardProps> = ({
         message: res.message,
       });
       setTimeout(() => setBatchFeedback(null), 4500);
+    } catch (err) {
+      setBatchFeedback({
+        type: 'error',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Erro ao salvar veículos na frota do cliente.',
+      });
     } finally {
       setIsSavingFleet(false);
     }

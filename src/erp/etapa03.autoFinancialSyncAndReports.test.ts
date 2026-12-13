@@ -21,6 +21,7 @@ import {
   computeManagementDre,
   computeMonthlyProfitSeries,
   generateManagementReportCsv,
+  resolveReportDateRange,
 } from './reportsModule';
 
 function makeOrder(overrides: Partial<Order> = {}): Order {
@@ -516,4 +517,80 @@ describe('Etapa 3 — Sincronização Financeira Automática & Consistência de 
     });
     assert.equal(ranking[0].totalRevenue, 200);
   });
+
+  it('computePendingFinancialSyncBatch gera todas as parcelas de NF-e parcelada e reconhece linkedOrderId normalizado (# / ord-from-)', () => {
+    const parcelledInvoice = makeInvoice({
+      id: 'NFE-PARC-3X',
+      invoiceNumber: '7777',
+      totalAmount: 900,
+      installments: [
+        { number: '001', dueDate: '2026-12-20', amount: 300 },
+        { number: '002', dueDate: '2027-01-20', amount: 300 },
+        { number: '003', dueDate: '2027-02-20', amount: 300 },
+      ],
+    });
+
+    const paidBidBase = makeBid({
+      id: 'BID-NORM-1',
+      status: 'pago_concluido',
+    });
+    const paidBidEntry = planBidFinancialSync({
+      bid: paidBidBase,
+      action: 'saved',
+      existingEntries: [],
+    }).upsert[0];
+    assert.equal(paidBidEntry.status, 'paid');
+
+    const paidBid: PublicBidItem = {
+      ...paidBidBase,
+      linkedOrderId: '#orc-2026-0099', // prefixo # e minúsculas propositais
+    };
+
+    const linkedOrder = makeOrder({
+      id: 'ord-from-SOL-099',
+      canonicalId: 'SOL-099',
+      protocol: 'ORC-2026-0099',
+      finalTotal: 315,
+    });
+
+    // planOrderFinancialSync também não deve duplicar receita quando linkedOrderId tem # ou caixa diferente
+    const syncPlan = planOrderFinancialSync({
+      order: linkedOrder,
+      action: 'status_changed',
+      targetStatus: 'venda_concluida',
+      existingEntries: [paidBidEntry],
+      linkedBids: [paidBid],
+    });
+    assert.equal(syncPlan.upsert.length, 0);
+
+    // Batch pendente deve criar as 3 parcelas da NF-e e pular o pedido da licitação já quitada
+    const batch = computePendingFinancialSyncBatch({
+      orders: [linkedOrder],
+      purchaseInvoices: [parcelledInvoice],
+      bids: [paidBid],
+      serviceOrders: [],
+      existingEntries: [paidBidEntry],
+    });
+    assert.equal(batch.length, 3);
+    assert.deepEqual(
+      batch.map((e) => [e.installmentNumber, e.installmentTotal, e.dueDate, e.amount]),
+      [
+        [1, 3, '2026-12-20', 300],
+        [2, 3, '2027-01-20', 300],
+        [3, 3, '2027-02-20', 300],
+      ]
+    );
+  });
+
+  it('resolveReportDateRange mantém datas locais consistentes em horários noturnos (sem drift UTC)', () => {
+    const lateEvening = new Date(2026, 11, 13, 23, 45, 0); // 13/12/2026 23:45 local
+    const r30 = resolveReportDateRange('last_30_days', undefined, lateEvening);
+    assert.equal(r30.endDate, '2026-12-13');
+    assert.equal(r30.startDate, '2026-11-14');
+
+    const r90 = resolveReportDateRange('last_90_days', undefined, lateEvening);
+    assert.equal(r90.endDate, '2026-12-13');
+    assert.equal(r90.startDate, '2026-09-15');
+  });
 });
+

@@ -128,7 +128,10 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [convertingOsId, setConvertingOsId] = useState<string | null>(null);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const [manualType, setManualType] = useState<'part' | 'service'>('part');
   const [manualDesc, setManualDesc] = useState('');
@@ -143,11 +146,14 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
     disableEscape: isSaving,
   });
 
-  const showTempFeedback = (msg: string) => {
-    setFeedbackMsg(msg);
+  const showTempFeedback = (
+    message: string,
+    type: 'success' | 'error' = 'success'
+  ) => {
+    setFeedback({ type, message });
     window.setTimeout(() => {
-      setFeedbackMsg((prev) => (prev === msg ? null : prev));
-    }, 4500);
+      setFeedback((prev) => (prev?.message === message ? null : prev));
+    }, type === 'error' ? 6500 : 4500);
   };
 
   const kpis = useMemo(() => {
@@ -519,6 +525,13 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
           ? `Ordem de Serviço ${record.osNumber} atualizada.`
           : `Ordem de Serviço ${record.osNumber} aberta com sucesso.`
       );
+    } catch (err) {
+      setFormErrors({
+        submit:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Falha ao salvar a Ordem de Serviço no banco de dados.',
+      });
     } finally {
       setIsSaving(false);
     }
@@ -533,7 +546,19 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
         showTempFeedback(
           `Pedido gerado a partir da ${os.osNumber} e vinculado ao ERP.`
         );
+      } else {
+        showTempFeedback(
+          `Não foi possível gerar o pedido a partir da ${os.osNumber}.`,
+          'error'
+        );
       }
+    } catch (err) {
+      showTempFeedback(
+        err instanceof Error && err.message
+          ? err.message
+          : `Erro ao gerar pedido a partir da ${os.osNumber}.`,
+        'error'
+      );
     } finally {
       setConvertingOsId(null);
     }
@@ -562,13 +587,24 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
         </button>
       </div>
 
-      {feedbackMsg && (
-        <div className="bg-emerald-950/50 border border-emerald-800/70 rounded-lg px-4 py-2.5 text-xs text-emerald-200 flex items-center justify-between">
-          <span>{feedbackMsg}</span>
+      {feedback && (
+        <div
+          role="status"
+          className={`rounded-lg px-4 py-2.5 text-xs flex items-center justify-between border ${
+            feedback.type === 'error'
+              ? 'bg-rose-950/60 border-rose-700/70 text-rose-200'
+              : 'bg-emerald-950/50 border-emerald-800/70 text-emerald-200'
+          }`}
+        >
+          <span>{feedback.message}</span>
           <button
             type="button"
-            onClick={() => setFeedbackMsg(null)}
-            className="text-emerald-400 hover:text-white cursor-pointer"
+            onClick={() => setFeedback(null)}
+            className={
+              feedback.type === 'error'
+                ? 'text-rose-300 hover:text-white cursor-pointer'
+                : 'text-emerald-400 hover:text-white cursor-pointer'
+            }
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -789,12 +825,22 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
 
                     <select
                       value={os.status}
-                      onChange={(e) =>
-                        onUpdateServiceOrderStatus(
-                          os,
-                          e.target.value as ServiceOrderStatus
-                        )
-                      }
+                      onChange={async (e) => {
+                        const nextStatus = e.target.value as ServiceOrderStatus;
+                        try {
+                          await onUpdateServiceOrderStatus(os, nextStatus);
+                          showTempFeedback(
+                            `Status da ${os.osNumber} alterado para ${SERVICE_ORDER_STATUS_LABELS[nextStatus]}.`
+                          );
+                        } catch (err) {
+                          showTempFeedback(
+                            err instanceof Error && err.message
+                              ? err.message
+                              : `Não foi possível atualizar o status da ${os.osNumber}.`,
+                            'error'
+                          );
+                        }
+                      }}
                       aria-label={`Alterar status da ${os.osNumber}`}
                       className="bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-orange-500"
                     >
@@ -862,8 +908,18 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await onDeleteServiceOrder(os.id);
-                            setConfirmDeleteId(null);
+                            try {
+                              await onDeleteServiceOrder(os.id);
+                              setConfirmDeleteId(null);
+                              showTempFeedback(`Ordem de Serviço ${os.osNumber} excluída.`);
+                            } catch (err) {
+                              showTempFeedback(
+                                err instanceof Error && err.message
+                                  ? err.message
+                                  : `Falha ao excluir a ${os.osNumber}.`,
+                                'error'
+                              );
+                            }
                           }}
                           className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer"
                         >
@@ -941,6 +997,11 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
             </div>
 
             <form onSubmit={handleSubmitOs} className="p-5 space-y-5">
+              {formErrors.submit && (
+                <div className="bg-rose-950/60 border border-rose-700/70 rounded-lg px-3.5 py-2.5 text-xs text-rose-200">
+                  {formErrors.submit}
+                </div>
+              )}
               {/* Bloco 1: Cliente e Status */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">

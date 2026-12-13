@@ -96,6 +96,8 @@ interface EntryFormState {
   sourceType: FinancialEntry['sourceType'];
   sourceId?: string;
   sourceLabel?: string;
+  installmentNumber?: number;
+  installmentTotal?: number;
   createdAt?: string;
 }
 
@@ -150,11 +152,15 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
   const [settleAmountInput, setSettleAmountInput] = useState('');
   const [settleDateInput, setSettleDateInput] = useState(getTodayIsoDate());
   const [settleMethodInput, setSettleMethodInput] = useState('PIX');
+  const [settleError, setSettleError] = useState<string | null>(null);
   const [isSettling, setIsSettling] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const todayIso = getTodayIsoDate();
 
@@ -241,11 +247,14 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
     disableEscape: isSettling,
   });
 
-  const showTempFeedback = (msg: string) => {
-    setFeedbackMsg(msg);
+  const showTempFeedback = (
+    message: string,
+    type: 'success' | 'error' = 'success'
+  ) => {
+    setFeedback({ type, message });
     window.setTimeout(() => {
-      setFeedbackMsg((prev) => (prev === msg ? null : prev));
-    }, 4500);
+      setFeedback((prev) => (prev?.message === message ? null : prev));
+    }, type === 'error' ? 6500 : 4500);
   };
 
   const openCreateModal = (defaultType?: FinancialEntryType) => {
@@ -275,6 +284,8 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
       sourceType: entry.sourceType,
       sourceId: entry.sourceId,
       sourceLabel: entry.sourceLabel,
+      installmentNumber: entry.installmentNumber,
+      installmentTotal: entry.installmentTotal,
       createdAt: entry.createdAt,
     });
     setFormErrors({});
@@ -309,15 +320,20 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
     if (resolvedStatus === 'paid') {
       safePaidAmount = safeAmount;
       resolvedPaidDate = resolvedPaidDate || getTodayIsoDate();
-    } else if (resolvedStatus === 'pending') {
+    } else if (resolvedStatus === 'pending' || resolvedStatus === 'canceled') {
       safePaidAmount = 0;
       resolvedPaidDate = undefined;
     } else if (resolvedStatus === 'partial') {
       safePaidAmount = Math.min(safeAmount, safePaidAmount);
-      if (safePaidAmount >= safeAmount) {
+      if (safePaidAmount <= 0) {
+        resolvedStatus = 'pending';
+        resolvedPaidDate = undefined;
+      } else if (safePaidAmount >= safeAmount) {
         resolvedStatus = 'paid';
+        resolvedPaidDate = resolvedPaidDate || getTodayIsoDate();
+      } else {
+        resolvedPaidDate = resolvedPaidDate || getTodayIsoDate();
       }
-      resolvedPaidDate = resolvedPaidDate || getTodayIsoDate();
     }
 
     const entryId =
@@ -348,6 +364,12 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
       sourceType: formState.sourceType,
       ...(formState.sourceId ? { sourceId: formState.sourceId } : {}),
       ...(formState.sourceLabel ? { sourceLabel: formState.sourceLabel } : {}),
+      ...(formState.installmentNumber !== undefined
+        ? { installmentNumber: formState.installmentNumber }
+        : {}),
+      ...(formState.installmentTotal !== undefined
+        ? { installmentTotal: formState.installmentTotal }
+        : {}),
       ...(formState.notes.trim() ? { notes: formState.notes.trim() } : {}),
       createdAt: formState.createdAt || nowIso,
       updatedAt: nowIso,
@@ -362,6 +384,13 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
           ? 'Lançamento financeiro atualizado com sucesso.'
           : 'Lançamento financeiro registrado com sucesso.'
       );
+    } catch (err) {
+      setFormErrors({
+        submit:
+          err instanceof Error && err.message
+            ? err.message
+            : 'Falha ao salvar o lançamento financeiro no banco de dados.',
+      });
     } finally {
       setIsSaving(false);
     }
@@ -375,13 +404,18 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
     );
     setSettleDateInput(getTodayIsoDate());
     setSettleMethodInput(entry.paymentMethod || 'PIX');
+    setSettleError(null);
   };
 
   const handleConfirmSettle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settlingEntry) return;
     const payVal = parseBrazilianDecimalInput(settleAmountInput);
-    if (payVal === null || !Number.isFinite(payVal) || payVal <= 0) return;
+    if (payVal === null || !Number.isFinite(payVal) || payVal <= 0) {
+      setSettleError('Informe um valor recebido/pago maior que zero.');
+      return;
+    }
+    setSettleError(null);
 
     const amountCents = toCents(settlingEntry.amount);
     const newPaidCents = Math.min(
@@ -409,6 +443,12 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
           ? 'Baixa total registrada com sucesso.'
           : 'Baixa parcial registrada com sucesso.'
       );
+    } catch (err) {
+      setSettleError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível registrar a baixa financeira.'
+      );
     } finally {
       setIsSettling(false);
     }
@@ -421,6 +461,13 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
       await onBatchCreateEntries(pendingSyncBatch);
       showTempFeedback(
         `${pendingSyncBatch.length} lançamento(s) sincronizado(s) automaticamente do ERP.`
+      );
+    } catch (err) {
+      showTempFeedback(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Falha ao sincronizar títulos pendentes do ERP.',
+        'error'
       );
     } finally {
       setIsSyncing(false);
@@ -509,13 +556,24 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
         </div>
       </div>
 
-      {feedbackMsg && (
-        <div className="bg-emerald-950/50 border border-emerald-800/70 rounded-lg px-4 py-2.5 text-xs text-emerald-200 flex items-center justify-between">
-          <span>{feedbackMsg}</span>
+      {feedback && (
+        <div
+          role="status"
+          className={`rounded-lg px-4 py-2.5 text-xs flex items-center justify-between border ${
+            feedback.type === 'error'
+              ? 'bg-rose-950/60 border-rose-700/70 text-rose-200'
+              : 'bg-emerald-950/50 border-emerald-800/70 text-emerald-200'
+          }`}
+        >
+          <span>{feedback.message}</span>
           <button
             type="button"
-            onClick={() => setFeedbackMsg(null)}
-            className="text-emerald-400 hover:text-white cursor-pointer"
+            onClick={() => setFeedback(null)}
+            className={
+              feedback.type === 'error'
+                ? 'text-rose-300 hover:text-white cursor-pointer'
+                : 'text-emerald-400 hover:text-white cursor-pointer'
+            }
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -901,8 +959,18 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
                             <button
                               type="button"
                               onClick={async () => {
-                                await onDeleteEntry(entry.id);
-                                setConfirmDeleteId(null);
+                                try {
+                                  await onDeleteEntry(entry.id);
+                                  setConfirmDeleteId(null);
+                                  showTempFeedback('Lançamento excluído.');
+                                } catch (err) {
+                                  showTempFeedback(
+                                    err instanceof Error && err.message
+                                      ? err.message
+                                      : 'Falha ao excluir lançamento.',
+                                    'error'
+                                  );
+                                }
                               }}
                               className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-bold text-white cursor-pointer"
                             >
@@ -987,6 +1055,11 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveForm} className="p-5 space-y-4">
+              {formErrors.submit && (
+                <div className="bg-rose-950/60 border border-rose-700/70 rounded-lg px-3.5 py-2.5 text-xs text-rose-200">
+                  {formErrors.submit}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
@@ -1391,6 +1464,12 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
                   ))}
                 </select>
               </div>
+
+              {settleError && (
+                <div className="bg-rose-950/60 border border-rose-700/70 rounded-lg px-3.5 py-2 text-xs text-rose-200">
+                  {settleError}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
                 <button

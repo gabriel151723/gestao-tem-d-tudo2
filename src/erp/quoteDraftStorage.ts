@@ -538,7 +538,8 @@ export function buildQuoteDraftExportFilename(
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .toUpperCase();
-  const dateTag = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const dateTag = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   return `rascunho-${token || 'COTACAO'}-${dateTag}.json`;
 }
 

@@ -60,6 +60,7 @@ import {
   type PublicBidItem,
 } from '../erp/biddingModule';
 import { generateBidProposalPdf } from '../erp/biddingPdfGenerator';
+import { getTodayIsoDate } from '../erp/financialModule';
 import {
   formatCfopInput,
   inferOperationDirectionFromCfop,
@@ -260,7 +261,7 @@ function createEmptyCertForm(): CertFormState {
     name: '',
     issuer: '',
     certificateNumber: '',
-    issueDate: new Date().toISOString().slice(0, 10),
+    issueDate: getTodayIsoDate(),
     expiryDate: '',
     portalUrl: '',
     notes: '',
@@ -982,16 +983,25 @@ export const BiddingView: React.FC<BiddingViewProps> = ({
   };
 
   const handleSeedCertsClick = async () => {
-    const added = await onSeedSuggestedCertificates();
-    if (added > 0) {
+    try {
+      const added = await onSeedSuggestedCertificates();
+      if (added > 0) {
+        showNotice(
+          'success',
+          `${added} certidão(ões) padrão da Lei 14.133/2021 carregada(s). Atualize as datas de validade conforme suas emissões reais.`
+        );
+      } else {
+        showNotice(
+          'success',
+          'Todas as 7 certidões padrão da Lei 14.133/2021 já estão cadastradas.'
+        );
+      }
+    } catch (err) {
       showNotice(
-        'success',
-        `${added} certidão(ões) padrão da Lei 14.133/2021 carregada(s). Atualize as datas de validade conforme suas emissões reais.`
-      );
-    } else {
-      showNotice(
-        'success',
-        'Todas as 7 certidões padrão da Lei 14.133/2021 já estão cadastradas.'
+        'error',
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível carregar as certidões padrão.'
       );
     }
   };

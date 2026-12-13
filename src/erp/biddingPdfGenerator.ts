@@ -210,17 +210,24 @@ export function generateBidProposalPdf(
     doc.text(model.company.addressLine2, marginX, cursorY);
     cursorY += 4;
   }
+  const dateLabel = `DATA DE EMISSÃO: ${model.issuedDatePtBr}`;
+  doc.setFont('helvetica', 'bold');
+  const dateLabelWidth = doc.getTextWidth(dateLabel);
+  const phonesMaxWidth = Math.max(60, contentWidth - dateLabelWidth - 6);
+
+  let phoneLinesCount = 1;
   if (model.company.phones) {
-    doc.text(`CONTATO / FONE: ${model.company.phones}`, marginX, cursorY);
+    doc.setFont('helvetica', 'normal');
+    const wrappedPhones = doc.splitTextToSize(
+      `CONTATO / FONE: ${model.company.phones}`,
+      phonesMaxWidth
+    );
+    phoneLinesCount = wrappedPhones.length;
+    doc.text(wrappedPhones, marginX, cursorY);
   }
   doc.setFont('helvetica', 'bold');
-  doc.text(
-    `DATA DE EMISSÃO: ${model.issuedDatePtBr}`,
-    pageWidth - marginX,
-    cursorY,
-    { align: 'right' }
-  );
-  cursorY += 2.5;
+  doc.text(dateLabel, pageWidth - marginX, cursorY, { align: 'right' });
+  cursorY += Math.max(1, phoneLinesCount) * 3.8 + 1.2;
 
   doc.setDrawColor(30, 30, 30);
   doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
@@ -404,7 +411,7 @@ export function generateBidProposalPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.8);
   const declarations = [
-    `1. VALIDADE DA PROPOSTA: ESTA PROPOSTA TEM VALIDADE DE ${model.validityDays} (${model.validityDays}) DIAS CORRIDOS A CONTAR DA DATA DE SUA APRESENTAÇÃO.`,
+    `1. VALIDADE DA PROPOSTA: ESTA PROPOSTA TEM VALIDADE DE ${model.validityDays} DIAS CORRIDOS A CONTAR DA DATA DE SUA APRESENTAÇÃO.`,
     '2. COMPOSIÇÃO DE PREÇOS: NOS PREÇOS PROPOSTOS ESTÃO INCLUSOS TODOS OS CUSTOS DIRETOS E INDIRETOS, TRIBUTOS, ENCARGOS SOCIAIS, TRABALHISTAS, PREVIDENCIÁRIOS, FRETE, SEGURO E ENTREGA NO LOCAL INDICADO PELO ÓRGÃO.',
     '3. CONFORMIDADE E GARANTIA: DECLARAMOS PLENA CONCORDÂNCIA COM TODOS OS TERMOS DO EDITAL, TERMO DE REFERÊNCIA E ANEXOS, COMPROMETENDO-NOS A FORNECER PEÇAS NOVAS, DE PRIMEIRA LINHA E SERVIÇOS COM GARANTIA LEGAL.',
     ...(model.deliveryDeadlineLabel
@@ -415,8 +422,13 @@ export function generateBidProposalPdf(
 
   for (const line of declarations) {
     const wrapped = doc.splitTextToSize(line, contentWidth);
+    const blockHeight = wrapped.length * 3.6 + 1.4;
+    if (cursorY + blockHeight > pageHeight - 16) {
+      doc.addPage();
+      cursorY = 16;
+    }
     doc.text(wrapped, marginX, cursorY);
-    cursorY += wrapped.length * 3.6 + 1.4;
+    cursorY += blockHeight;
   }
 
   cursorY += 12;

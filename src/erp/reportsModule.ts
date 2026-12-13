@@ -91,13 +91,20 @@ export interface BidProfitabilityRow {
   marginPercent: number;
 }
 
+function formatLocalDateIso(dt: Date): string {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function getOrderIsoDate(order: Order): string {
   if (typeof order.createdAtMs === 'number' && order.createdAtMs > 0) {
-    return new Date(order.createdAtMs).toISOString().slice(0, 10);
+    return formatLocalDateIso(new Date(order.createdAtMs));
   }
   const m = String(order.createdAt || '').match(/^(\d{2})\/(\d{2})\/(\d{4})/);
   if (m) return `${m[3]}-${m[2]}-${m[1]}`;
-  return new Date().toISOString().slice(0, 10);
+  return formatLocalDateIso(new Date());
 }
 
 export function resolveReportDateRange(
@@ -107,19 +114,18 @@ export function resolveReportDateRange(
 ): ReportDateRange {
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  const todayIso = `${yyyy}-${mm}-${dd}`;
+  const todayIso = formatLocalDateIso(now);
 
   if (preset === 'this_month') {
     return { startDate: `${yyyy}-${mm}-01`, endDate: todayIso };
   }
   if (preset === 'last_30_days') {
-    const dt = new Date(now.getTime() - 29 * 86400000);
-    return { startDate: dt.toISOString().slice(0, 10), endDate: todayIso };
+    const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+    return { startDate: formatLocalDateIso(dt), endDate: todayIso };
   }
   if (preset === 'last_90_days') {
-    const dt = new Date(now.getTime() - 89 * 86400000);
-    return { startDate: dt.toISOString().slice(0, 10), endDate: todayIso };
+    const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 89);
+    return { startDate: formatLocalDateIso(dt), endDate: todayIso };
   }
   if (preset === 'this_year') {
     return { startDate: `${yyyy}-01-01`, endDate: todayIso };

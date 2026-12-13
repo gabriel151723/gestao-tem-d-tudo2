@@ -260,6 +260,11 @@ export function planLinkedServiceOrdersSyncFromOrderStatus(params: {
     }
 
     if (nextStatus !== null) {
+      const completedDateLocal = (() => {
+        const parsed = new Date(nowIso);
+        const dt = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      })();
       plans.push({
         serviceOrder: os,
         previousStatus: os.status,
@@ -268,7 +273,7 @@ export function planLinkedServiceOrdersSyncFromOrderStatus(params: {
           ...os,
           status: nextStatus,
           ...(nextStatus === 'entregue' && !os.completedDate
-            ? { completedDate: nowIso.slice(0, 10) }
+            ? { completedDate: completedDateLocal }
             : {}),
           updatedAt: nowIso,
         },

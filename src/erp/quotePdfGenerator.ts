@@ -559,24 +559,30 @@ export function generateQuoteClientPdf(
     cursorY += 4.4;
   }
 
-  // Linha do Telefone à esquerda e Protocolo do Orçamento à direita (sem repetir placa)
-  if (model.company.phones) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.8);
-    doc.text(toPdfUpper(`FONE: ${model.company.phones}`), marginX, cursorY);
-  }
+  // Linha do Telefone à esquerda e Protocolo do Orçamento à direita (sem colisão nem repetição de placa)
+  let protocolWidth = 0;
   if (model.protocol) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(0, 0, 0);
-    doc.text(
-      toPdfUpper(`ORÇAMENTO ${model.protocol}`),
-      pageWidth - marginX,
-      cursorY,
-      { align: 'right' }
-    );
+    const protocolText = toPdfUpper(`ORÇAMENTO ${model.protocol}`);
+    protocolWidth = doc.getTextWidth(protocolText);
+    doc.text(protocolText, pageWidth - marginX, cursorY, { align: 'right' });
   }
-  cursorY += 1.8;
+  let phoneLinesUsed = 1;
+  if (model.company.phones) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    const maxPhoneWidth =
+      protocolWidth > 0 ? Math.max(60, contentWidth - protocolWidth - 6) : contentWidth;
+    const wrappedPhones = doc.splitTextToSize(
+      toPdfUpper(`FONE: ${model.company.phones}`),
+      maxPhoneWidth
+    );
+    phoneLinesUsed = wrappedPhones.length;
+    doc.text(wrappedPhones, marginX, cursorY);
+  }
+  cursorY += (phoneLinesUsed - 1) * 3.8 + 1.8;
 
   // Linha separadora abaixo do cabeçalho da empresa
   doc.setDrawColor(40, 40, 40);
@@ -929,10 +935,9 @@ export function generateQuoteClientPdf(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   cursorY = (doc as any).lastAutoTable?.finalY ?? cursorY + 26;
 
-  // 10. Mensagem Institucional Centralizada em Negrito (logo abaixo dos totais, igual modelo)
-  const totalPages = doc.getNumberOfPages();
+  // 10. Mensagem Institucional Centralizada em Negrito (nunca sobrepõe a tabela de resumo)
   if (model.company.footerMessage) {
-    doc.setPage(totalPages);
+    doc.setPage(doc.getNumberOfPages());
     doc.setFont('times', 'bold');
     doc.setFontSize(10.5);
     doc.setTextColor(0, 0, 0);
@@ -940,11 +945,17 @@ export function generateQuoteClientPdf(
       toPdfUpper(model.company.footerMessage),
       contentWidth - 24
     );
-    const footerY = Math.min(cursorY + 10, pageHeight - 16 - (footerLines.length - 1) * 4.5);
+    const footerBlockHeight = footerLines.length * 4.5;
+    let footerY = cursorY + 9;
+    if (footerY + footerBlockHeight > pageHeight - 13) {
+      doc.addPage();
+      footerY = 20;
+    }
     doc.text(footerLines, centerX, footerY, { align: 'center' });
   }
 
-  // Numeração discreta no rodapé (100% em letras maiúsculas)
+  // Numeração discreta no rodapé (calculada após eventual nova página da mensagem final)
+  const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
     doc.setFont('helvetica', 'normal');

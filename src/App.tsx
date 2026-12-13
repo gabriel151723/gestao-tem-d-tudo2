@@ -5771,7 +5771,7 @@ export default function App() {
   };
 
   const handleExportCatalogCsv = (itemsToExport: Product[]) => {
-    const dateStamp = new Date().toISOString().slice(0, 10);
+    const dateStamp = getTodayIsoDate();
     const filename = `tem-de-tudo-catalogo-produtos-${dateStamp}.csv`;
     const csvContent = generateProductsCsv(itemsToExport);
     downloadCsvFile(csvContent, filename);
@@ -5786,7 +5786,7 @@ export default function App() {
   };
 
   const handleExportOrdersCsv = (ordersToExport: Order[]) => {
-    const dateStamp = new Date().toISOString().slice(0, 10);
+    const dateStamp = getTodayIsoDate();
     const filename = `tem-de-tudo-orcamentos-pedidos-${dateStamp}.csv`;
     const csvContent = generateOrdersCsv(ordersToExport);
     downloadCsvFile(csvContent, filename);
@@ -6768,7 +6768,12 @@ export default function App() {
         description: `${entry.description} — R$ ${entry.amount.toFixed(2)}`,
       });
     } catch (error) {
-      reportFirestoreError(error, OperationType.WRITE, `financial_entries/${safeId}`);
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        `financial_entries/${safeId}`
+      );
+      throw new Error(friendly);
     }
   };
 
@@ -6797,7 +6802,12 @@ export default function App() {
         description: 'Títulos gerados automaticamente de pedidos, XMLs, licitações e OS.',
       });
     } catch (error) {
-      reportFirestoreError(error, OperationType.WRITE, 'financial_entries');
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        'financial_entries'
+      );
+      throw new Error(friendly);
     }
   };
 
@@ -6811,7 +6821,12 @@ export default function App() {
         description: 'Registro removido do livro-caixa.',
       });
     } catch (error) {
-      reportFirestoreError(error, OperationType.DELETE, `financial_entries/${entryId}`);
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.DELETE,
+        `financial_entries/${entryId}`
+      );
+      throw new Error(friendly);
     }
   };
 
@@ -6853,7 +6868,12 @@ export default function App() {
         description: `${os.customerName} · ${os.vehicleModel}${os.vehiclePlate ? ` (${os.vehiclePlate})` : ''}`,
       });
     } catch (error) {
-      reportFirestoreError(error, OperationType.WRITE, `service_orders/${safeId}`);
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        `service_orders/${safeId}`
+      );
+      throw new Error(friendly);
     }
   };
 
@@ -6866,7 +6886,7 @@ export default function App() {
       ...os,
       status: nextStatus,
       ...(nextStatus === 'entregue' && !os.completedDate
-        ? { completedDate: nowIso.slice(0, 10) }
+        ? { completedDate: getTodayIsoDate() }
         : {}),
       updatedAt: nowIso,
     };
@@ -6907,7 +6927,12 @@ export default function App() {
         description: `Fase alterada para ${nextStatus}.`,
       });
     } catch (error) {
-      reportFirestoreError(error, OperationType.WRITE, `service_orders/${os.id}`);
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.WRITE,
+        `service_orders/${os.id}`
+      );
+      throw new Error(friendly);
     }
   };
 
@@ -6945,7 +6970,12 @@ export default function App() {
         description: 'OS removida do controle de pátio.',
       });
     } catch (error) {
-      reportFirestoreError(error, OperationType.DELETE, `service_orders/${osId}`);
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.DELETE,
+        `service_orders/${osId}`
+      );
+      throw new Error(friendly);
     }
   };
 

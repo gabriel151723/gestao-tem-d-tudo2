@@ -13,6 +13,7 @@ import {
   type ServiceOrderRecord,
 } from './serviceOrderModule';
 import { normalizeRegistrationDocId } from './auxiliaryRegistrations';
+import { doesLinkedOrderMatch } from './crossModuleStatusSync';
 
 export const FINANCIAL_ENTRIES_STORAGE_KEY = 'tem_de_tudo_financial_entries_v1';
 
@@ -121,12 +122,15 @@ export function isValidIsoDate(val?: string): boolean {
   return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
 }
 
-export function getTodayIsoDate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+export function formatLocalIsoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getTodayIsoDate(): string {
+  return formatLocalIsoDate(new Date());
 }
 
 export function addDaysToIsoDate(isoDate: string, days: number): string {
@@ -438,7 +442,7 @@ export function buildReceivablesFromOrder(
       : isValidIsoDate(updatedDateCandidate)
         ? updatedDateCandidate
         : typeof order.createdAtMs === 'number' && order.createdAtMs > 0
-          ? new Date(order.createdAtMs).toISOString().slice(0, 10)
+          ? formatLocalIsoDate(new Date(order.createdAtMs))
           : getTodayIsoDate();
 
   const installments = Math.min(
@@ -779,7 +783,7 @@ export function planOrderFinancialSync(params: {
   // Proteção contra dupla contagem: verifica se há licitação ou OS vinculada
   const cancel: FinancialEntry[] = [];
   const matchingBids = (params.linkedBids || []).filter(
-    (b) => b.linkedOrderId && orderIds.has(b.linkedOrderId)
+    (b) => b.linkedOrderId && doesLinkedOrderMatch(b.linkedOrderId, params.order)
   );
   for (const bid of matchingBids) {
     const bidEntries = params.existingEntries.filter(
@@ -801,7 +805,7 @@ export function planOrderFinancialSync(params: {
   }
 
   const matchingOsList = (params.linkedServiceOrders || []).filter(
-    (os) => os.linkedOrderId && orderIds.has(os.linkedOrderId)
+    (os) => os.linkedOrderId && doesLinkedOrderMatch(os.linkedOrderId, params.order)
   );
   for (const os of matchingOsList) {
     const osEntries = params.existingEntries.filter(
@@ -1198,13 +1202,10 @@ export function computePendingFinancialSyncBatch(params: {
     if (existingActiveKeys.has(sourceKey)) continue;
 
     // Evita duplicar se licitação ou OS vinculada já estiver quitada no Financeiro
-    const orderIds = new Set(
-      [order.canonicalId || order.id, order.id, order.protocol].filter(Boolean)
-    );
     const hasPaidLinkedBid = params.bids.some(
       (b) =>
         b.linkedOrderId &&
-        orderIds.has(b.linkedOrderId) &&
+        doesLinkedOrderMatch(b.linkedOrderId, order) &&
         params.existingEntries.some(
           (e) => e.sourceType === 'bid' && e.sourceId === b.id && e.status === 'paid'
         )
@@ -1212,7 +1213,7 @@ export function computePendingFinancialSyncBatch(params: {
     const hasPaidLinkedOs = (params.serviceOrders || []).some(
       (os) =>
         os.linkedOrderId &&
-        orderIds.has(os.linkedOrderId) &&
+        doesLinkedOrderMatch(os.linkedOrderId, order) &&
         params.existingEntries.some(
           (e) =>
             e.sourceType === 'service_order' &&
@@ -1234,8 +1235,10 @@ export function computePendingFinancialSyncBatch(params: {
   for (const inv of params.purchaseInvoices) {
     const sourceKey = `purchase_invoice:${inv.id}`;
     if (existingActiveKeys.has(sourceKey)) continue;
-    const payable = buildPayableFromPurchaseInvoice(inv);
-    if (payable && !existingActiveIds.has(payable.id) && !plannedIds.has(payable.id)) {
+    const payables = buildPayablesFromPurchaseInvoice(inv).filter(
+      (p) => !existingActiveIds.has(p.id) && !plannedIds.has(p.id)
+    );
+    for (const payable of payables) {
       plannedIds.add(payable.id);
       toCreate.push(payable);
     }
