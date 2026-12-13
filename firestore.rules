@@ -646,8 +646,15 @@ service cloud.firestore {
           'customerName',
           'customerPhone',
           'customerDocument',
+          'customerContact',
+          'customerAddress',
+          'customerNeighborhood',
+          'customerZipCode',
+          'cityState',
           'vehicleModel',
+          'vehicleEngine',
           'vehiclePlate',
+          'vehicleChassis',
           'vehicleYear',
           'vehicleMileage',
           'mechanicName',
@@ -679,8 +686,15 @@ service cloud.firestore {
         && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 160
         && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
         && (!('customerDocument' in data) || (data.customerDocument is string && data.customerDocument.size() <= 40))
+        && (!('customerContact' in data) || (data.customerContact is string && data.customerContact.size() <= 120))
+        && (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 200))
+        && (!('customerNeighborhood' in data) || (data.customerNeighborhood is string && data.customerNeighborhood.size() <= 120))
+        && (!('customerZipCode' in data) || (data.customerZipCode is string && data.customerZipCode.size() <= 20))
+        && (!('cityState' in data) || (data.cityState is string && data.cityState.size() <= 120))
         && data.vehicleModel is string && data.vehicleModel.size() >= 2 && data.vehicleModel.size() <= 160
+        && (!('vehicleEngine' in data) || (data.vehicleEngine is string && data.vehicleEngine.size() <= 80))
         && (!('vehiclePlate' in data) || (data.vehiclePlate is string && data.vehiclePlate.size() <= 20))
+        && (!('vehicleChassis' in data) || (data.vehicleChassis is string && data.vehicleChassis.size() <= 60))
         && (!('vehicleYear' in data) || (data.vehicleYear is string && data.vehicleYear.size() <= 20))
         && (!('vehicleMileage' in data) || (data.vehicleMileage is string && data.vehicleMileage.size() <= 40))
         && (!('mechanicName' in data) || (data.mechanicName is string && data.mechanicName.size() <= 120))

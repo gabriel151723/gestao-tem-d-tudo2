@@ -5,6 +5,8 @@ import {
   toCents,
 } from './pricingAndWhatsApp';
 import { normalizeRegistrationDocId } from './auxiliaryRegistrations';
+import type { CustomerItem } from './customerSupplierRegistrations';
+import type { Order } from './erpLogic';
 
 export const SERVICE_ORDERS_STORAGE_KEY = 'tem_de_tudo_service_orders_v1';
 export const MAX_SERVICE_ORDER_ITEMS = 80;
@@ -39,8 +41,15 @@ export interface ServiceOrderRecord {
   customerName: string;
   customerPhone?: string;
   customerDocument?: string;
+  customerContact?: string;
+  customerAddress?: string;
+  customerNeighborhood?: string;
+  customerZipCode?: string;
+  cityState?: string;
   vehicleModel: string;
+  vehicleEngine?: string;
   vehiclePlate?: string;
+  vehicleChassis?: string;
   vehicleYear?: string;
   vehicleMileage?: string;
   mechanicName?: string;
@@ -237,9 +246,30 @@ export function toFirestoreServiceOrderPayload(
     ...(os.customerDocument?.trim()
       ? { customerDocument: os.customerDocument.trim().slice(0, 40) }
       : {}),
+    ...(os.customerContact?.trim()
+      ? { customerContact: os.customerContact.trim().slice(0, 120) }
+      : {}),
+    ...(os.customerAddress?.trim()
+      ? { customerAddress: os.customerAddress.trim().slice(0, 200) }
+      : {}),
+    ...(os.customerNeighborhood?.trim()
+      ? { customerNeighborhood: os.customerNeighborhood.trim().slice(0, 120) }
+      : {}),
+    ...(os.customerZipCode?.trim()
+      ? { customerZipCode: os.customerZipCode.trim().slice(0, 20) }
+      : {}),
+    ...(os.cityState?.trim()
+      ? { cityState: os.cityState.trim().slice(0, 120) }
+      : {}),
     vehicleModel: String(os.vehicleModel || 'Veículo').trim().slice(0, 160),
+    ...(os.vehicleEngine?.trim()
+      ? { vehicleEngine: os.vehicleEngine.trim().slice(0, 80) }
+      : {}),
     ...(os.vehiclePlate?.trim()
       ? { vehiclePlate: os.vehiclePlate.trim().toUpperCase().slice(0, 20) }
+      : {}),
+    ...(os.vehicleChassis?.trim()
+      ? { vehicleChassis: os.vehicleChassis.trim().toUpperCase().slice(0, 60) }
       : {}),
     ...(os.vehicleYear?.trim()
       ? { vehicleYear: os.vehicleYear.trim().slice(0, 20) }
@@ -328,9 +358,28 @@ export function normalizeFirestoreServiceOrder(
     ...(raw.customerDocument
       ? { customerDocument: String(raw.customerDocument).trim() }
       : {}),
+    ...(raw.customerContact
+      ? { customerContact: String(raw.customerContact).trim() }
+      : {}),
+    ...(raw.customerAddress
+      ? { customerAddress: String(raw.customerAddress).trim() }
+      : {}),
+    ...(raw.customerNeighborhood
+      ? { customerNeighborhood: String(raw.customerNeighborhood).trim() }
+      : {}),
+    ...(raw.customerZipCode
+      ? { customerZipCode: String(raw.customerZipCode).trim() }
+      : {}),
+    ...(raw.cityState ? { cityState: String(raw.cityState).trim() } : {}),
     vehicleModel,
+    ...(raw.vehicleEngine
+      ? { vehicleEngine: String(raw.vehicleEngine).trim() }
+      : {}),
     ...(raw.vehiclePlate
       ? { vehiclePlate: String(raw.vehiclePlate).trim() }
+      : {}),
+    ...(raw.vehicleChassis
+      ? { vehicleChassis: String(raw.vehicleChassis).trim() }
       : {}),
     ...(raw.vehicleYear ? { vehicleYear: String(raw.vehicleYear).trim() } : {}),
     ...(raw.vehicleMileage
@@ -363,3 +412,155 @@ export function normalizeFirestoreServiceOrder(
     updatedAt: String(raw.updatedAt || nowIso),
   };
 }
+
+function normalizeLookupDigits(raw?: string): string {
+  return String(raw || '').replace(/\D/g, '');
+}
+
+function normalizeLookupText(raw?: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+}
+
+function normalizePlateKey(raw?: string): string {
+  return String(raw || '')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase();
+}
+
+/**
+ * Enriquece uma Ordem de Serviço (incluindo OS antigas já salvas no banco)
+ * preenchendo automaticamente endereço, contato, motor e chassis ausentes
+ * a partir do Pedido/Orçamento vinculado ou do Cadastro de Clientes/Frota.
+ * Nunca sobrescreve campos que já estejam preenchidos na própria OS.
+ */
+export function enrichServiceOrderDetails(
+  os: ServiceOrderRecord,
+  customers: CustomerItem[] = [],
+  orders: Order[] = []
+): ServiceOrderRecord {
+  const osDocDigits = normalizeLookupDigits(os.customerDocument);
+  const osCustomerNameKey = normalizeLookupText(os.customerName);
+  const osPlateKey = normalizePlateKey(os.vehiclePlate);
+  const osModelKey = normalizeLookupText(os.vehicleModel);
+  const linkedKey = normalizeLookupText(os.linkedOrderId).replace(/^#/, '');
+
+  // 1. Tenta localizar pedido/orçamento vinculado ou correspondente ao mesmo cliente + placa/veículo
+  const matchedOrder =
+    orders.find((o) => {
+      if (!linkedKey) return false;
+      const proto = normalizeLookupText(o.protocol).replace(/^#/, '');
+      const id = normalizeLookupText(o.id).replace(/^#/, '');
+      const canId = normalizeLookupText(o.canonicalId).replace(/^#/, '');
+      return proto === linkedKey || id === linkedKey || canId === linkedKey;
+    }) ||
+    orders.find((o) => {
+      const sameCustomer =
+        (osDocDigits.length >= 11 &&
+          normalizeLookupDigits(o.customerDocument) === osDocDigits) ||
+        (osCustomerNameKey.length >= 3 &&
+          normalizeLookupText(o.customerName) === osCustomerNameKey);
+      if (!sameCustomer) return false;
+      if (osPlateKey) {
+        const orderPlate = normalizePlateKey(o.licensePlate);
+        if (orderPlate && orderPlate === osPlateKey) return true;
+        if (normalizePlateKey(o.vehicleInfo).includes(osPlateKey)) return true;
+      }
+      if (osModelKey && normalizeLookupText(o.vehicleModel || o.vehicleInfo).includes(osModelKey)) {
+        return true;
+      }
+      return false;
+    }) ||
+    orders.find((o) => {
+      return (
+        (osDocDigits.length >= 11 &&
+          normalizeLookupDigits(o.customerDocument) === osDocDigits) ||
+        (osCustomerNameKey.length >= 3 &&
+          normalizeLookupText(o.customerName) === osCustomerNameKey)
+      );
+    });
+
+  // 2. Tenta localizar cliente cadastrado (por ID, CPF/CNPJ ou nome exato)
+  const matchedCustomer =
+    (os.customerId ? customers.find((c) => c.id === os.customerId) : undefined) ||
+    (osDocDigits.length >= 11
+      ? customers.find((c) => normalizeLookupDigits(c.document) === osDocDigits)
+      : undefined) ||
+    (osCustomerNameKey.length >= 3
+      ? customers.find((c) => normalizeLookupText(c.name) === osCustomerNameKey)
+      : undefined);
+
+  // 3. Tenta localizar o veículo na frota do cliente cadastrado
+  const matchedFleetVehicle = matchedCustomer?.fleet?.find((v) => {
+    if (osPlateKey && normalizePlateKey(v.licensePlate) === osPlateKey) {
+      return true;
+    }
+    if (osModelKey && normalizeLookupText(v.model) === osModelKey) {
+      return true;
+    }
+    return false;
+  }) || matchedCustomer?.fleet?.[0];
+
+  return {
+    ...os,
+    customerPhone:
+      os.customerPhone?.trim() ||
+      matchedOrder?.customerPhone?.trim() ||
+      matchedCustomer?.phone?.trim() ||
+      undefined,
+    customerDocument:
+      os.customerDocument?.trim() ||
+      matchedOrder?.customerDocument?.trim() ||
+      matchedCustomer?.document?.trim() ||
+      undefined,
+    customerContact:
+      os.customerContact?.trim() ||
+      matchedOrder?.customerContact?.trim() ||
+      matchedCustomer?.contactName?.trim() ||
+      undefined,
+    customerAddress:
+      os.customerAddress?.trim() ||
+      matchedOrder?.customerAddress?.trim() ||
+      matchedCustomer?.address?.trim() ||
+      undefined,
+    customerNeighborhood:
+      os.customerNeighborhood?.trim() ||
+      matchedOrder?.customerNeighborhood?.trim() ||
+      matchedCustomer?.neighborhood?.trim() ||
+      undefined,
+    customerZipCode:
+      os.customerZipCode?.trim() ||
+      matchedOrder?.customerZipCode?.trim() ||
+      matchedCustomer?.zipCode?.trim() ||
+      undefined,
+    cityState:
+      os.cityState?.trim() ||
+      matchedOrder?.cityState?.trim() ||
+      matchedCustomer?.cityState?.trim() ||
+      undefined,
+    vehicleEngine:
+      os.vehicleEngine?.trim() ||
+      matchedOrder?.vehicleEngine?.trim() ||
+      matchedFleetVehicle?.engine?.trim() ||
+      undefined,
+    vehicleChassis:
+      os.vehicleChassis?.trim() ||
+      matchedOrder?.chassis?.trim() ||
+      matchedFleetVehicle?.chassis?.trim() ||
+      undefined,
+    vehiclePlate:
+      os.vehiclePlate?.trim() ||
+      matchedOrder?.licensePlate?.trim() ||
+      matchedFleetVehicle?.licensePlate?.trim() ||
+      undefined,
+    vehicleYear:
+      os.vehicleYear?.trim() ||
+      matchedOrder?.vehicleYear?.trim() ||
+      matchedFleetVehicle?.year?.trim() ||
+      undefined,
+  };
+}
+

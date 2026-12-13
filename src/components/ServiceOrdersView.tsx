@@ -14,6 +14,7 @@ import {
 import {
   formatCurrencyBRL,
   MIN_LINE_QUANTITY,
+  type Order,
   type Product,
 } from '../erp/erpLogic';
 import {
@@ -29,6 +30,7 @@ import {
   SERVICE_ORDER_STATUS_LABELS,
   SERVICE_ORDER_STATUS_ORDER,
   calculateServiceOrderFinancials,
+  enrichServiceOrderDetails,
   generateNextOsNumber,
   isOpenWorkshopStatus,
   validateServiceOrderDraft,
@@ -43,6 +45,7 @@ import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 
 export interface ServiceOrdersViewProps {
   serviceOrders: ServiceOrderRecord[];
+  orders?: Order[];
   customers: CustomerItem[];
   products: Product[];
   services: ServiceItem[];
@@ -69,8 +72,15 @@ interface OsFormState {
   customerName: string;
   customerPhone: string;
   customerDocument: string;
+  customerContact: string;
+  customerAddress: string;
+  customerNeighborhood: string;
+  customerZipCode: string;
+  cityState: string;
   vehicleModel: string;
+  vehicleEngine: string;
   vehiclePlate: string;
+  vehicleChassis: string;
   vehicleYear: string;
   vehicleMileage: string;
   mechanicName: string;
@@ -99,6 +109,7 @@ const STATUS_TEXT_CLASS: Record<ServiceOrderStatus, string> = {
 
 export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
   serviceOrders,
+  orders = [],
   customers,
   products,
   services,
@@ -198,8 +209,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
       customerName: '',
       customerPhone: '',
       customerDocument: '',
+      customerContact: '',
+      customerAddress: '',
+      customerNeighborhood: '',
+      customerZipCode: '',
+      cityState: '',
       vehicleModel: '',
+      vehicleEngine: '',
       vehiclePlate: '',
+      vehicleChassis: '',
       vehicleYear: '',
       vehicleMileage: '',
       mechanicName: '',
@@ -220,7 +238,8 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
     setIsModalOpen(true);
   };
 
-  const openEditOsModal = (os: ServiceOrderRecord) => {
+  const openEditOsModal = (rawOs: ServiceOrderRecord) => {
+    const os = enrichServiceOrderDetails(rawOs, customers, orders);
     setForm({
       id: os.id,
       osNumber: os.osNumber,
@@ -229,8 +248,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
       customerName: os.customerName,
       customerPhone: os.customerPhone || '',
       customerDocument: os.customerDocument || '',
+      customerContact: os.customerContact || '',
+      customerAddress: os.customerAddress || '',
+      customerNeighborhood: os.customerNeighborhood || '',
+      customerZipCode: os.customerZipCode || '',
+      cityState: os.cityState || '',
       vehicleModel: os.vehicleModel,
+      vehicleEngine: os.vehicleEngine || '',
       vehiclePlate: os.vehiclePlate || '',
+      vehicleChassis: os.vehicleChassis || '',
       vehicleYear: os.vehicleYear || '',
       vehicleMileage: os.vehicleMileage || '',
       mechanicName: os.mechanicName || '',
@@ -265,8 +291,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
       customerName: cust.name,
       customerPhone: cust.phone || form.customerPhone,
       customerDocument: cust.document || form.customerDocument,
+      customerContact: cust.contactName || form.customerContact,
+      customerAddress: cust.address || form.customerAddress,
+      customerNeighborhood: cust.neighborhood || form.customerNeighborhood,
+      customerZipCode: cust.zipCode || form.customerZipCode,
+      cityState: cust.cityState || form.cityState,
       vehicleModel: form.vehicleModel || firstVehicle?.model || '',
+      vehicleEngine: form.vehicleEngine || firstVehicle?.engine || '',
       vehiclePlate: form.vehiclePlate || firstVehicle?.licensePlate || '',
+      vehicleChassis: form.vehicleChassis || firstVehicle?.chassis || '',
       vehicleYear: form.vehicleYear || firstVehicle?.year || '',
     });
   };
@@ -421,9 +454,28 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
       ...(form.customerDocument.trim()
         ? { customerDocument: form.customerDocument.trim() }
         : {}),
+      ...(form.customerContact.trim()
+        ? { customerContact: form.customerContact.trim() }
+        : {}),
+      ...(form.customerAddress.trim()
+        ? { customerAddress: form.customerAddress.trim() }
+        : {}),
+      ...(form.customerNeighborhood.trim()
+        ? { customerNeighborhood: form.customerNeighborhood.trim() }
+        : {}),
+      ...(form.customerZipCode.trim()
+        ? { customerZipCode: form.customerZipCode.trim() }
+        : {}),
+      ...(form.cityState.trim() ? { cityState: form.cityState.trim() } : {}),
       vehicleModel: form.vehicleModel.trim(),
+      ...(form.vehicleEngine.trim()
+        ? { vehicleEngine: form.vehicleEngine.trim() }
+        : {}),
       ...(form.vehiclePlate.trim()
         ? { vehiclePlate: form.vehiclePlate.trim().toUpperCase() }
+        : {}),
+      ...(form.vehicleChassis.trim()
+        ? { vehicleChassis: form.vehicleChassis.trim().toUpperCase() }
         : {}),
       ...(form.vehicleYear.trim()
         ? { vehicleYear: form.vehicleYear.trim() }
@@ -760,7 +812,12 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => generateServiceOrderPdf(os, companyProfile)}
+                      onClick={() =>
+                        generateServiceOrderPdf(
+                          enrichServiceOrderDetails(os, customers, orders),
+                          companyProfile
+                        )
+                      }
                       className="px-3 py-1.5 rounded-lg bg-[#0B0F17] hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FileText className="w-3.5 h-3.5 text-orange-400" />
@@ -978,6 +1035,82 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Contato (Pessoa)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.customerContact}
+                    onChange={(e) =>
+                      setForm({ ...form, customerContact: e.target.value })
+                    }
+                    placeholder="Ex.: Edielson"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Endereço do Cliente
+                  </label>
+                  <input
+                    type="text"
+                    value={form.customerAddress}
+                    onChange={(e) =>
+                      setForm({ ...form, customerAddress: e.target.value })
+                    }
+                    placeholder="Rua, Avenida, Número..."
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+                <div className="sm:col-span-4">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Bairro
+                  </label>
+                  <input
+                    type="text"
+                    value={form.customerNeighborhood}
+                    onChange={(e) =>
+                      setForm({ ...form, customerNeighborhood: e.target.value })
+                    }
+                    placeholder="Bairro"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-4">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    CEP
+                  </label>
+                  <input
+                    type="text"
+                    value={form.customerZipCode}
+                    onChange={(e) =>
+                      setForm({ ...form, customerZipCode: e.target.value })
+                    }
+                    placeholder="40000-000"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+                <div className="sm:col-span-8">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Cidade / UF
+                  </label>
+                  <input
+                    type="text"
+                    value={form.cityState}
+                    onChange={(e) =>
+                      setForm({ ...form, cityState: e.target.value })
+                    }
+                    placeholder="Ex.: Salvador - BA"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+              </div>
+
               {/* Atalho de Frota do Cliente */}
               {selectedCustomerObj && selectedCustomerObj.fleet.length > 0 && (
                 <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3 space-y-1.5">
@@ -993,7 +1126,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                           setForm({
                             ...form,
                             vehicleModel: v.model,
+                            vehicleEngine: v.engine || '',
                             vehiclePlate: v.licensePlate || '',
+                            vehicleChassis: v.chassis || '',
                             vehicleYear: v.year || '',
                           })
                         }
@@ -1007,9 +1142,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                 </div>
               )}
 
-              {/* Bloco 2: Veículo / Máquina + Datas + Mecânico */}
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div className="sm:col-span-2">
+              {/* Bloco 2: Veículo / Máquina + Motor + Chassis + Datas + Mecânico */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
                     Veículo / Máquina *
                   </label>
@@ -1019,7 +1154,7 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                     onChange={(e) =>
                       setForm({ ...form, vehicleModel: e.target.value })
                     }
-                    placeholder="Ex.: Caminhão Mercedes Atego 2426 / Escavadeira CAT 320"
+                    placeholder="Ex.: Nissan Frontier / Caminhão Mercedes Atego"
                     className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-orange-500"
                   />
                   {formErrors.vehicleModel && (
@@ -1029,7 +1164,37 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                   )}
                 </div>
 
-                <div>
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Motor
+                  </label>
+                  <input
+                    type="text"
+                    value={form.vehicleEngine}
+                    onChange={(e) =>
+                      setForm({ ...form, vehicleEngine: e.target.value })
+                    }
+                    placeholder="Ex.: 2.5 16V"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Ano
+                  </label>
+                  <input
+                    type="text"
+                    value={form.vehicleYear}
+                    onChange={(e) =>
+                      setForm({ ...form, vehicleYear: e.target.value })
+                    }
+                    placeholder="2013/2014"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
                     Placa / Frota
                   </label>
@@ -1042,12 +1207,32 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                         vehiclePlate: e.target.value.toUpperCase(),
                       })
                     }
-                    placeholder="ABC1D23"
+                    placeholder="OUK8143"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-8">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Chassis
+                  </label>
+                  <input
+                    type="text"
+                    value={form.vehicleChassis}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        vehicleChassis: e.target.value.toUpperCase(),
+                      })
+                    }
+                    placeholder="Ex.: 94DVCUD40EJ653973"
                     className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-orange-500"
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-4">
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
                     Km / Horímetro
                   </label>

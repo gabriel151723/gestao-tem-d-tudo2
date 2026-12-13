@@ -28,6 +28,7 @@ import {
 } from './reportsModule';
 import {
   calculateServiceOrderFinancials,
+  enrichServiceOrderDetails,
   generateNextOsNumber,
   isOpenWorkshopStatus,
   normalizeFirestoreServiceOrder,
@@ -35,6 +36,8 @@ import {
   validateServiceOrderDraft,
   type ServiceOrderRecord,
 } from './serviceOrderModule';
+import { buildServiceOrderPdfModel } from './serviceOrderPdfGenerator';
+import { DEFAULT_COMPANY_PROFILE } from './serviceCatalog';
 
 function makeOrder(partial: Partial<Order>): Order {
   return {
@@ -474,3 +477,97 @@ test('Ordem de Serviço (OS): numeração sequencial, totais com desconto, valid
   assert.equal(restored.items.length, 2);
   assert.equal(restored.discountValue, 50);
 });
+
+test('Ordem de Serviço (OS): persiste e enriquece endereço, contato, motor e chassis para o PDF sem sobreposições', () => {
+  const legacyOs: ServiceOrderRecord = {
+    id: 'OS-0001-IFBA',
+    osNumber: 'OS-0001',
+    status: 'aberta',
+    customerName: 'INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA DA BAHIA',
+    customerDocument: '10.764.307/0001-12',
+    customerPhone: '(71) 2102-0426',
+    vehicleModel: 'NISSAN FRONTIER',
+    vehiclePlate: 'OUK8143',
+    vehicleYear: '2013/2014',
+    mechanicName: 'CLEIDISON',
+    reportedDefect: 'VEICULO NÃO PEGA E NÃO FUNCIONA',
+    technicalDiagnosis: 'SISTEMA DE ALIMENTAÇÃO DE COMBUSTIVEL',
+    warrantyDays: 90,
+    entryDate: '2026-12-13',
+    promisedDate: '2027-01-10',
+    items: [
+      {
+        id: 'l1',
+        itemType: 'part',
+        sku: '01',
+        description: 'FILTRO ACD FRONTIER 2.5 16V 09 (SOB ENCOMENDA)',
+        quantity: 1,
+        unitPrice: 99.89,
+      },
+      {
+        id: 'l2',
+        itemType: 'service',
+        sku: 'SRV-64',
+        description: 'SERVIÇO REPARAÇÃO BICO INJETOR',
+        quantity: 4,
+        unitPrice: 1250,
+      },
+    ],
+    notes: 'REFERENTE A MANUTENÇÃO NO VEÍCULO ACIMA DESCRITO',
+    createdAt: '2026-12-13T10:00:00.000Z',
+    updatedAt: '2026-12-13T10:00:00.000Z',
+  };
+
+  const relatedOrder = makeOrder({
+    id: 'COT-0004',
+    protocol: '#COT-0004',
+    customerName: 'INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA DA BAHIA',
+    customerDocument: '10.764.307/0001-12',
+    customerContact: 'EDIELSON',
+    customerAddress: 'AVENIDA ARAUJO PINHO, 39',
+    customerNeighborhood: 'CANELA',
+    customerZipCode: '40110-150',
+    cityState: 'SALVADOR - BA',
+    vehicleModel: 'NISSAN FRONTIER',
+    vehicleEngine: '2.5 16V',
+    licensePlate: 'OUK8143',
+    chassis: '94DVCUD40EJ653973',
+  });
+
+  const enriched = enrichServiceOrderDetails(legacyOs, [], [relatedOrder]);
+  assert.equal(enriched.customerContact, 'EDIELSON');
+  assert.equal(enriched.customerAddress, 'AVENIDA ARAUJO PINHO, 39');
+  assert.equal(enriched.customerNeighborhood, 'CANELA');
+  assert.equal(enriched.customerZipCode, '40110-150');
+  assert.equal(enriched.cityState, 'SALVADOR - BA');
+  assert.equal(enriched.vehicleEngine, '2.5 16V');
+  assert.equal(enriched.vehicleChassis, '94DVCUD40EJ653973');
+
+  // Round-trip Firestore mantém todos os novos campos
+  const payload = toFirestoreServiceOrderPayload(enriched);
+  const restored = normalizeFirestoreServiceOrder(String(payload.id), payload);
+  assert.ok(restored);
+  assert.equal(restored.customerContact, 'EDIELSON');
+  assert.equal(restored.customerAddress, 'AVENIDA ARAUJO PINHO, 39');
+  assert.equal(restored.customerNeighborhood, 'CANELA');
+  assert.equal(restored.customerZipCode, '40110-150');
+  assert.equal(restored.cityState, 'SALVADOR - BA');
+  assert.equal(restored.vehicleEngine, '2.5 16V');
+  assert.equal(restored.vehicleChassis, '94DVCUD40EJ653973');
+
+  // Modelo do PDF da OS contém endereço, contato, motor, chassis e remove "(SOB ENCOMENDA)"
+  const pdfModel = buildServiceOrderPdfModel(restored, DEFAULT_COMPANY_PROFILE);
+  assert.equal(pdfModel.osNumber, 'OS-0001');
+  assert.equal(pdfModel.customerContact, 'EDIELSON');
+  assert.equal(pdfModel.customerAddress, 'AVENIDA ARAUJO PINHO, 39');
+  assert.equal(pdfModel.customerNeighborhood, 'CANELA');
+  assert.equal(pdfModel.cepCityState, '40110-150 - SALVADOR - BA');
+  assert.equal(pdfModel.vehicleEngine, '2.5 16V');
+  assert.equal(pdfModel.vehicleChassis, '94DVCUD40EJ653973');
+  assert.equal(pdfModel.entryDateLabel, '13/12/2026');
+  assert.equal(pdfModel.promisedDateLabel, '10/01/2027');
+  assert.equal(pdfModel.rows[0].description.includes('SOB ENCOMENDA'), false);
+  assert.equal(pdfModel.rows[0].itemTypeLabel, 'PEÇA');
+  assert.equal(pdfModel.rows[1].itemTypeLabel, 'SERVIÇO');
+});
+

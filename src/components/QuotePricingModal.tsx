@@ -70,10 +70,14 @@ import {
   CARD_BRANDS,
   CUSTOM_PAYMENT_OPTION,
   DEFAULT_COMPANY_PROFILE,
+  DEFAULT_DELIVERY_LEAD_TIME,
+  DEFAULT_QUOTE_VALIDITY_DAYS,
   INVOICE_PAYMENT_TYPES,
   NFE_STATUS_LABELS,
+  formatDefaultValidityPtBr,
   formatInstallmentOptionLabel,
   formatPaymentDetailsSummary,
+  formatValidityDatePtBr,
   getMaxInstallmentsForPaymentType,
   matchStandardPaymentOption,
   sanitizeCardBrand,
@@ -83,6 +87,7 @@ import {
   type NfeStatus,
   type ServiceItem,
 } from '../erp/serviceCatalog';
+import { DeliveryLeadTimeSelect } from './DeliveryLeadTimeSelect';
 import {
   buildNfeSummaryText,
   generateQuoteClientPdf,
@@ -249,7 +254,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   const [paymentTerms, setPaymentTerms] = useState<string>('PIX À VISTA');
   const [isCustomPaymentTerms, setIsCustomPaymentTerms] = useState<boolean>(false);
   const [deliveryLeadTime, setDeliveryLeadTime] = useState<string>(
-    'Pronta entrega — Envio imediato após confirmação'
+    DEFAULT_DELIVERY_LEAD_TIME
   );
   const [sellerNote, setSellerNote] = useState<string>('');
 
@@ -464,8 +469,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     setPaymentTerms(resolvedPaymentTerms);
     setIsCustomPaymentTerms(isCustomInitial);
     setDeliveryLeadTime(
-      targetOrder.deliveryLeadTime ||
-        'Pronta entrega — Envio imediato após confirmação'
+      targetOrder.deliveryLeadTime || DEFAULT_DELIVERY_LEAD_TIME
     );
     setSellerNote(targetOrder.notes || '');
     setAdhocItemType('part');
@@ -509,10 +513,12 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           )
       )
     );
-    const defaultValidity = new Date(
-      Date.now() + 7 * 24 * 60 * 60 * 1000
-    ).toLocaleDateString('pt-BR');
-    setValidityDate(targetOrder.validityDate || defaultValidity);
+    setValidityDate(
+      formatValidityDatePtBr(
+        targetOrder.validityDate,
+        DEFAULT_QUOTE_VALIDITY_DAYS
+      )
+    );
     const resolvedInvoiceType = isCustomInitial
       ? ''
       : resolvedUnifiedStandard || 'PIX À VISTA';
@@ -590,8 +596,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       setPaymentTerms(savedDraft.paymentTerms || 'PIX À VISTA');
       setIsCustomPaymentTerms(Boolean(savedDraft.isCustomPaymentTerms));
       setDeliveryLeadTime(
-        savedDraft.deliveryLeadTime ||
-          'Pronta entrega — Envio imediato após confirmação'
+        savedDraft.deliveryLeadTime || DEFAULT_DELIVERY_LEAD_TIME
       );
       setSellerNote(savedDraft.sellerNote ?? '');
       setAdhocItemType('part');
@@ -615,7 +620,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       setCustomerCityState(savedDraft.customerCityState ?? '');
       setSellerName(savedDraft.sellerName ?? '');
       setIsCustomSellerInput(Boolean(savedDraft.isCustomSellerInput));
-      setValidityDate(savedDraft.validityDate ?? '');
+      setValidityDate(
+        savedDraft.validityDate
+          ? formatValidityDatePtBr(
+              savedDraft.validityDate,
+              DEFAULT_QUOTE_VALIDITY_DAYS
+            )
+          : formatDefaultValidityPtBr(DEFAULT_QUOTE_VALIDITY_DAYS)
+      );
       setInvoicePaymentType(savedDraft.invoicePaymentType ?? '');
       setPaymentInstallments(
         Math.max(1, Math.floor(Number(savedDraft.paymentInstallments) || 1))
@@ -1268,8 +1280,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     setPaymentTerms(draft.paymentTerms || 'PIX À VISTA');
     setIsCustomPaymentTerms(Boolean(draft.isCustomPaymentTerms));
     setDeliveryLeadTime(
-      draft.deliveryLeadTime ||
-        'Pronta entrega — Envio imediato após confirmação'
+      draft.deliveryLeadTime || DEFAULT_DELIVERY_LEAD_TIME
     );
     setSellerNote(draft.sellerNote ?? '');
     setVehicleModel(draft.vehicleModel ?? '');
@@ -1287,7 +1298,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     setCustomerCityState(draft.customerCityState ?? '');
     setSellerName(draft.sellerName ?? '');
     setIsCustomSellerInput(Boolean(draft.isCustomSellerInput));
-    setValidityDate(draft.validityDate ?? '');
+    setValidityDate(
+      draft.validityDate
+        ? formatValidityDatePtBr(
+            draft.validityDate,
+            DEFAULT_QUOTE_VALIDITY_DAYS
+          )
+        : formatDefaultValidityPtBr(DEFAULT_QUOTE_VALIDITY_DAYS)
+    );
     setInvoicePaymentType(draft.invoicePaymentType ?? '');
     setPaymentInstallments(
       Math.max(1, Math.floor(Number(draft.paymentInstallments) || 1))
@@ -1589,7 +1607,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         },
         invoiceDetails: {
           sellerName,
-          validityDate,
+          validityDate: formatValidityDatePtBr(
+            validityDate,
+            DEFAULT_QUOTE_VALIDITY_DAYS
+          ),
           invoicePaymentType,
           paymentInstallments: effectiveInstallmentsToPersist,
           paymentCardBrand: effectiveCardBrandToPersist,
@@ -1677,7 +1698,10 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         sellerName: sellerName.trim() || undefined,
         paymentTerms: paymentTerms.trim() || undefined,
         deliveryLeadTime: deliveryLeadTime.trim() || undefined,
-        validityDate: validityDate.trim() || undefined,
+        validityDate: formatValidityDatePtBr(
+          validityDate,
+          DEFAULT_QUOTE_VALIDITY_DAYS
+        ),
         freightCost: financials.freightCost,
         discountPercent: financials.discountPercent,
         invoicePaymentType: effectivePaymentTypeForDetails || undefined,
@@ -2784,15 +2808,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             >
               Prazo de Entrega
             </label>
-            <input
+            <DeliveryLeadTimeSelect
               id="quote-leadtime-input"
-              type="text"
+              dataTestId="quote-leadtime-select"
               value={deliveryLeadTime}
-              onChange={(e) => {
+              onChange={(nextValue) => {
                 setHasUnsavedChanges(true);
-                setDeliveryLeadTime(e.target.value);
+                setDeliveryLeadTime(nextValue);
               }}
-              className="w-full bg-[#0B0F17] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm text-white outline-none"
             />
           </div>
 
@@ -3394,17 +3417,43 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                   </div>
 
                   <div className="md:col-span-4">
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Validade do Orçamento (PDF)
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-[11px] text-slate-400">
+                        Validade (PDF · DD/MM/AAAA)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHasUnsavedChanges(true);
+                          setValidityDate(
+                            formatDefaultValidityPtBr(
+                              DEFAULT_QUOTE_VALIDITY_DAYS
+                            )
+                          );
+                        }}
+                        className="text-[10px] font-medium text-orange-400 hover:text-orange-300 cursor-pointer"
+                        title="Definir validade para 10 dias corridos a partir de hoje"
+                      >
+                        +10 dias
+                      </button>
+                    </div>
                     <input
                       type="text"
+                      data-testid="quote-validity-date-input"
                       value={validityDate}
                       onChange={(e) => {
                         setHasUnsavedChanges(true);
                         setValidityDate(e.target.value);
                       }}
-                      placeholder="dd/mm/aaaa"
+                      onBlur={() => {
+                        setValidityDate((prev) =>
+                          formatValidityDatePtBr(
+                            prev,
+                            DEFAULT_QUOTE_VALIDITY_DAYS
+                          )
+                        );
+                      }}
+                      placeholder="DD/MM/AAAA"
                       className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-2.5 py-2 text-xs font-mono text-white outline-none"
                     />
                   </div>

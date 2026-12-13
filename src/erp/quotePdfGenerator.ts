@@ -2,8 +2,10 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
   DEFAULT_COMPANY_PROFILE,
+  DEFAULT_QUOTE_VALIDITY_DAYS,
   NFE_STATUS_LABELS,
   formatPaymentDetailsSummary,
+  formatValidityDatePtBr,
   sanitizeCardBrand,
   sanitizePaymentInstallments,
   type CompanyProfile,
@@ -140,11 +142,6 @@ function formatCurrentDateTimePtBr(): string {
     minute: '2-digit',
   });
   return `${datePart} ${timePart}`;
-}
-
-function formatDefaultValidityPtBr(days = 7): string {
-  const future = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
-  return future.toLocaleDateString('pt-BR');
 }
 
 function sanitizeFileSegment(raw: string): string {
@@ -409,9 +406,7 @@ export function buildQuotePdfDocumentModel(
   );
 
   const validityLabel = toPdfUpper(
-    input.validityDate && input.validityDate.trim()
-      ? input.validityDate.trim()
-      : formatDefaultValidityPtBr(7)
+    formatValidityDatePtBr(input.validityDate, DEFAULT_QUOTE_VALIDITY_DAYS)
   );
 
   const rawPaymentTerms = String(input.paymentTerms || '').trim();

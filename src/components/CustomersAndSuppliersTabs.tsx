@@ -31,6 +31,7 @@ import {
 import type { CepLookupResult, CnpjLookupResult } from '../erp/brazilLookup';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { CepLookupField, CnpjLookupField } from './BrazilLookupInputs';
+import { DeliveryLeadTimeSelect } from './DeliveryLeadTimeSelect';
 
 // ============================================================================
 // SUB-ABA: CLIENTES (+ FROTA DE VEÍCULOS E MÁQUINAS)
@@ -1782,14 +1783,16 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
                           >
                             Prazo Médio de Entrega
                           </label>
-                          <input
+                          <DeliveryLeadTimeSelect
                             id="sup-leadtime-input"
-                            type="text"
-                            maxLength={120}
+                            dataTestId="sup-leadtime-select"
+                            allowEmpty
+                            emptyLabel="Selecione o prazo médio..."
+                            surface="card"
+                            size="xs"
                             value={deliveryLeadTime}
-                            onChange={(e) => setDeliveryLeadTime(e.target.value)}
+                            onChange={setDeliveryLeadTime}
                             placeholder="Ex: 2 a 4 dias úteis"
-                            className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
                           />
                         </div>
                         <div>

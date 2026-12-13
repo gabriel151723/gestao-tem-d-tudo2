@@ -3485,9 +3485,7 @@ export function convertSolicitacaoToOrderForPricing(
     paymentTerms:
       solicitacao.condicoes_pagamento ||
       'PIX à vista c/ desconto ou Boleto 28 DDL Faturado CNPJ',
-    deliveryLeadTime:
-      solicitacao.prazo_entrega ||
-      'Pronta entrega — Envio imediato após confirmação',
+    deliveryLeadTime: solicitacao.prazo_entrega || 'Pronta entrega',
     solicitacaoId: solicitacao.id,
     stockDeducted: Boolean(solicitacao.estoque_baixado),
     createdAtMs: solicitacao.timestamp_ms,

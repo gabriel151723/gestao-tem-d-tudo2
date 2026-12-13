@@ -5,11 +5,17 @@ import path from 'node:path';
 import {
   CARD_BRANDS,
   DEFAULT_COMPANY_PROFILE,
+  DEFAULT_DELIVERY_LEAD_TIME,
+  DEFAULT_QUOTE_VALIDITY_DAYS,
+  DELIVERY_LEAD_TIME_OPTIONS,
   INVOICE_PAYMENT_TYPES,
+  formatDefaultValidityPtBr,
   formatInstallmentOptionLabel,
   formatPaymentDetailsSummary,
+  formatValidityDatePtBr,
   getMaxInstallmentsForPaymentType,
   getNextSequentialServiceCode,
+  matchStandardDeliveryLeadTime,
   normalizeCompanyProfile,
   normalizeFirestoreService,
   normalizeServiceId,
@@ -1649,6 +1655,63 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
       firebaseSrc.includes('export async function connectGoogleCalendarAccess'),
       'connectGoogleCalendarAccess deve continuar disponível sob demanda para Google Agenda'
     );
+  });
+
+  it('formata validade do PDF sempre em DD/MM/AAAA com padrão de 10 dias corridos e padroniza opções de prazo de entrega', () => {
+    assert.equal(DEFAULT_QUOTE_VALIDITY_DAYS, 10);
+    assert.equal(DEFAULT_DELIVERY_LEAD_TIME, 'Pronta entrega');
+    assert.deepEqual(DELIVERY_LEAD_TIME_OPTIONS, [
+      'Pronta entrega',
+      '3 dias úteis',
+      '5 dias úteis',
+      '7 dias úteis',
+      '12 dias úteis',
+    ]);
+
+    assert.equal(matchStandardDeliveryLeadTime('pronta entrega'), 'Pronta entrega');
+    assert.equal(matchStandardDeliveryLeadTime('3 dias uteis'), '3 dias úteis');
+    assert.equal(matchStandardDeliveryLeadTime('5 DIAS ÚTEIS'), '5 dias úteis');
+    assert.equal(matchStandardDeliveryLeadTime('7 dias uteis'), '7 dias úteis');
+    assert.equal(matchStandardDeliveryLeadTime('12 dias úteis'), '12 dias úteis');
+    assert.equal(matchStandardDeliveryLeadTime('Sob consulta especial'), '');
+
+    // Virada de mês/ano para 10 dias corridos
+    const dec25 = new Date(2026, 11, 25); // 25/12/2026
+    assert.equal(formatDefaultValidityPtBr(10, dec25), '04/01/2027');
+    assert.equal(formatValidityDatePtBr('', 10, dec25), '04/01/2027');
+    assert.equal(formatValidityDatePtBr('2026-12-19'), '19/12/2026');
+    assert.equal(formatValidityDatePtBr('2026-12-19T19:21:00Z'), '19/12/2026');
+    assert.equal(formatValidityDatePtBr('5/3/2026'), '05/03/2026');
+    assert.equal(formatValidityDatePtBr('22-12-2026'), '22/12/2026');
+
+    // Modelo de PDF converte ISO legado (2026-12-19) para DD/MM/AAAA e usa 10 dias corridos no fallback
+    const pdfFromIso = buildQuotePdfDocumentModel({
+      protocol: '#COT-0004',
+      createdAt: '12/12/2026 às 19:21',
+      validityDate: '2026-12-19',
+      vehicleInfo: 'NISSAN FRONTIER 2.5 16V',
+      customerName: 'IFBA',
+      customerPhone: '(71) 2102-0426',
+      deliveryLeadTime: '7 dias úteis',
+      items: [{ sku: '01', name: 'FILTRO AR', quantity: 1, unitPrice: 99.74 }],
+    });
+    assert.equal(pdfFromIso.validityLabel, '19/12/2026');
+    assert.equal(pdfFromIso.deliveryLeadTime, '7 DIAS ÚTEIS');
+
+    const pdfDefaultValidity = buildQuotePdfDocumentModel({
+      protocol: '#COT-0005',
+      vehicleInfo: 'NISSAN FRONTIER',
+      customerName: 'IFBA',
+      customerPhone: '(71) 2102-0426',
+      deliveryLeadTime: '12 dias úteis',
+      items: [{ sku: '01', name: 'FILTRO AR', quantity: 1, unitPrice: 99.74 }],
+    });
+    assert.equal(
+      pdfDefaultValidity.validityLabel,
+      formatDefaultValidityPtBr(10)
+    );
+    assert.match(pdfDefaultValidity.validityLabel, /^\d{2}\/\d{2}\/\d{4}$/);
+    assert.equal(pdfDefaultValidity.deliveryLeadTime, '12 DIAS ÚTEIS');
   });
 });
 

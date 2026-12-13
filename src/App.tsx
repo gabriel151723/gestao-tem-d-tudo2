@@ -6993,7 +6993,17 @@ export default function App() {
       nome_cliente: os.customerName,
       whatsapp: os.customerPhone || '',
       cpf_cnpj: os.customerDocument || '',
+      contato: os.customerContact || '',
+      endereco: os.customerAddress || '',
+      bairro: os.customerNeighborhood || '',
+      cep: os.customerZipCode || '',
+      cidade_uf: os.cityState || '',
       dados_veiculo: `${os.osNumber} · ${vehicleDesc}`,
+      modelo_veiculo: os.vehicleModel || '',
+      motor_veiculo: os.vehicleEngine || '',
+      ano_veiculo: os.vehicleYear || '',
+      placa_veiculo: os.vehiclePlate || '',
+      chassi_veiculo: os.vehicleChassis || '',
       peca_solicitada: summary || os.reportedDefect,
       items: mappedItems,
       observacoes: [
@@ -7366,6 +7376,7 @@ export default function App() {
         {activeTab === 'workshop' && (
           <ServiceOrdersView
             serviceOrders={serviceOrders}
+            orders={deduplicatedOrders}
             customers={customers}
             products={products}
             services={services}

@@ -48,11 +48,18 @@ import {
   type CustomerItem,
   type CustomerType,
 } from '../erp/customerSupplierRegistrations';
-import type { ServiceItem } from '../erp/serviceCatalog';
+import {
+  DEFAULT_DELIVERY_LEAD_TIME,
+  DEFAULT_QUOTE_VALIDITY_DAYS,
+  formatDefaultValidityPtBr,
+  formatValidityDatePtBr,
+  type ServiceItem,
+} from '../erp/serviceCatalog';
 import type { CepLookupResult, CnpjLookupResult } from '../erp/brazilLookup';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { CepLookupField, CnpjLookupField } from './BrazilLookupInputs';
 import { DecimalNumericInput } from './DecimalNumericInput';
+import { DeliveryLeadTimeSelect } from './DeliveryLeadTimeSelect';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
 
 export interface ManualBatchVehicleInput {
@@ -192,12 +199,6 @@ function buildVehicleSummaryString(v: Pick<VehicleDraft, 'model' | 'engine' | 'y
     .join(' · ');
 }
 
-function defaultValidityIsoPlusDays(days = 7): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
 export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
   isOpen,
   onClose,
@@ -237,12 +238,12 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
     'PIX à vista ou Faturado conforme cadastro'
   );
   const [defaultDeliveryLeadTime, setDefaultDeliveryLeadTime] = useState(
-    'Pronta entrega / Sob consulta'
+    DEFAULT_DELIVERY_LEAD_TIME
   );
   const [defaultFreightCost, setDefaultFreightCost] = useState('0');
   const [defaultDiscountPercent, setDefaultDiscountPercent] = useState('0');
   const [defaultValidityDate, setDefaultValidityDate] = useState(() =>
-    defaultValidityIsoPlusDays(7)
+    formatDefaultValidityPtBr(DEFAULT_QUOTE_VALIDITY_DAYS)
   );
   const [showBatchDefaultsPanel, setShowBatchDefaultsPanel] = useState(false);
   const [showVehicleExtraFields, setShowVehicleExtraFields] = useState(false);
@@ -336,11 +337,16 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
         refOrder?.paymentTerms || 'PIX à vista ou Faturado conforme cadastro'
       );
       setDefaultDeliveryLeadTime(
-        refOrder?.deliveryLeadTime || 'Pronta entrega / Sob consulta'
+        refOrder?.deliveryLeadTime || DEFAULT_DELIVERY_LEAD_TIME
       );
       setDefaultFreightCost(String(refOrder?.freightCost ?? 0));
       setDefaultDiscountPercent(String(refOrder?.discountPercent ?? 0));
-      setDefaultValidityDate(refOrder?.validityDate || defaultValidityIsoPlusDays(7));
+      setDefaultValidityDate(
+        formatValidityDatePtBr(
+          refOrder?.validityDate,
+          DEFAULT_QUOTE_VALIDITY_DAYS
+        )
+      );
       setShowBatchDefaultsPanel(false);
       setShowVehicleExtraFields(false);
       setVehicles([createEmptyVehicleDraft()]);
@@ -359,10 +365,12 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
       setBatchLabel('');
       setSellerName(sellers.find((s) => s.active)?.name || '');
       setDefaultPaymentTerms('PIX à vista ou Faturado conforme cadastro');
-      setDefaultDeliveryLeadTime('Pronta entrega / Sob consulta');
+      setDefaultDeliveryLeadTime(DEFAULT_DELIVERY_LEAD_TIME);
       setDefaultFreightCost('0');
       setDefaultDiscountPercent('0');
-      setDefaultValidityDate(defaultValidityIsoPlusDays(7));
+      setDefaultValidityDate(
+        formatDefaultValidityPtBr(DEFAULT_QUOTE_VALIDITY_DAYS)
+      );
       setShowBatchDefaultsPanel(false);
       setShowVehicleExtraFields(false);
       setVehicles([createEmptyVehicleDraft()]);
@@ -878,8 +886,10 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
           undefined,
         freightCost: vFreight,
         discountPercent: vDiscount,
-        validityDate:
-          (v.overrideTerms ? v.validityDate : defaultValidityDate).trim() || undefined,
+        validityDate: formatValidityDatePtBr(
+          v.overrideTerms ? v.validityDate : defaultValidityDate,
+          DEFAULT_QUOTE_VALIDITY_DAYS
+        ),
       };
     });
 
@@ -911,7 +921,10 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
           deliveryLeadTime: defaultDeliveryLeadTime.trim() || undefined,
           freightCost: baseFreight,
           discountPercent: baseDiscount,
-          validityDate: defaultValidityDate.trim() || undefined,
+          validityDate: formatValidityDatePtBr(
+            defaultValidityDate,
+            DEFAULT_QUOTE_VALIDITY_DAYS
+          ),
         },
         vehicles: payloadVehicles,
         ...(targetBatch
@@ -1327,12 +1340,29 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                   <label className="block text-[11px] font-medium text-slate-400 mb-1">
                     Prazo de Entrega (Padrão)
                   </label>
+                  <DeliveryLeadTimeSelect
+                    dataTestId="batch-default-leadtime-select"
+                    size="xs"
+                    value={defaultDeliveryLeadTime}
+                    onChange={setDefaultDeliveryLeadTime}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                    Validade (10 dias corridos · DD/MM/AAAA)
+                  </label>
                   <input
                     type="text"
-                    value={defaultDeliveryLeadTime}
-                    onChange={(e) => setDefaultDeliveryLeadTime(e.target.value)}
-                    placeholder="Ex: Pronta entrega / 2 dias úteis"
-                    className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:border-orange-500 outline-none"
+                    data-testid="batch-default-validity-input"
+                    value={defaultValidityDate}
+                    onChange={(e) => setDefaultValidityDate(e.target.value)}
+                    onBlur={() =>
+                      setDefaultValidityDate((prev) =>
+                        formatValidityDatePtBr(prev, DEFAULT_QUOTE_VALIDITY_DAYS)
+                      )
+                    }
+                    placeholder="DD/MM/AAAA"
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-white font-mono placeholder:text-slate-500 focus:border-orange-500 outline-none"
                   />
                 </div>
                 <div>
@@ -1664,13 +1694,15 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                             <label className="block text-[11px] text-slate-400 mb-1">
                               Prazo de Entrega
                             </label>
-                            <input
-                              type="text"
+                            <DeliveryLeadTimeSelect
+                              dataTestId="batch-vehicle-leadtime-select"
+                              size="xs"
                               value={activeVehicle.deliveryLeadTime}
-                              onChange={(e) =>
-                                updateActiveVehicle({ deliveryLeadTime: e.target.value })
+                              onChange={(nextValue) =>
+                                updateActiveVehicle({
+                                  deliveryLeadTime: nextValue,
+                                })
                               }
-                              className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white outline-none focus:border-orange-500"
                             />
                           </div>
                           <div className="grid grid-cols-2 gap-2">

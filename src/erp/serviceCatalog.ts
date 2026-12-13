@@ -46,6 +46,91 @@ export const CARD_BRANDS: string[] = [
 
 export const CUSTOM_PAYMENT_OPTION = '__CUSTOM_PAYMENT__';
 
+export const DEFAULT_QUOTE_VALIDITY_DAYS = 10;
+
+export const DEFAULT_DELIVERY_LEAD_TIME = 'Pronta entrega';
+
+export const DELIVERY_LEAD_TIME_OPTIONS: string[] = [
+  'Pronta entrega',
+  '3 dias úteis',
+  '5 dias úteis',
+  '7 dias úteis',
+  '12 dias úteis',
+];
+
+export const CUSTOM_DELIVERY_LEAD_TIME_OPTION = '__CUSTOM_DELIVERY_LEAD_TIME__';
+
+function normalizeOptionLookupKey(raw?: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+export function matchStandardDeliveryLeadTime(value?: string): string {
+  const target = normalizeOptionLookupKey(value);
+  if (!target) return '';
+  return (
+    DELIVERY_LEAD_TIME_OPTIONS.find(
+      (opt) => normalizeOptionLookupKey(opt) === target
+    ) || ''
+  );
+}
+
+/**
+ * Formata uma data futura somando `days` dias corridos (padrão: 10 dias corridos)
+ * sempre no padrão brasileiro DD/MM/AAAA.
+ */
+export function formatDefaultValidityPtBr(
+  days: number = DEFAULT_QUOTE_VALIDITY_DAYS,
+  baseDate: Date = new Date()
+): string {
+  const safeDays = Number.isFinite(days) ? Math.max(0, Math.floor(days)) : DEFAULT_QUOTE_VALIDITY_DAYS;
+  const future = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate() + safeDays
+  );
+  const dd = String(future.getDate()).padStart(2, '0');
+  const mm = String(future.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(future.getFullYear());
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+/**
+ * Converte qualquer data de validade (ISO `YYYY-MM-DD`, ISO timestamp, `D/M/YYYY`,
+ * `DD-MM-YYYY` ou vazia) para o padrão brasileiro `DD/MM/AAAA`.
+ * Quando vazia, gera automaticamente a validade padrão de 10 dias corridos.
+ */
+export function formatValidityDatePtBr(
+  raw?: string | null,
+  fallbackDays: number = DEFAULT_QUOTE_VALIDITY_DAYS,
+  baseDate: Date = new Date()
+): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) {
+    return formatDefaultValidityPtBr(fallbackDays, baseDate);
+  }
+
+  // ISO YYYY-MM-DD (com ou sem hora T...)
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
+  if (isoMatch) {
+    const [, yyyy, mm, dd] = isoMatch;
+    return `${dd.padStart(2, '0')}/${mm.padStart(2, '0')}/${yyyy}`;
+  }
+
+  // Padrão brasileiro DD/MM/AAAA ou DD-MM-AAAA (com ou sem zeros à esquerda)
+  const brMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (brMatch) {
+    const [, dd, mm, yyyy] = brMatch;
+    return `${dd.padStart(2, '0')}/${mm.padStart(2, '0')}/${yyyy}`;
+  }
+
+  return trimmed;
+}
+
 function normalizePaymentTypeKey(paymentType?: string): string {
   return String(paymentType || '')
     .normalize('NFD')
