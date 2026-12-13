@@ -51,7 +51,6 @@ import {
   parseAndValidateErpBackupJson,
   buildDirectOrderWhatsAppCtaLink,
   convertSolicitacaoToOrderForPricing,
-  parseSolicitacaoItems,
   isHypotheticalOrder,
   isHypotheticalSolicitacao,
   filterOutHypotheticalOrders,

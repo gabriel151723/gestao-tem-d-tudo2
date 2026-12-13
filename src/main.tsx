@@ -19,6 +19,9 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     onNeedRefresh() {
       void updateSW(true);
     },
+    onRegisterError() {
+      // Ignore service worker registration errors in restricted iframes or private mode
+    },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       const checkForUpdate = () => {

@@ -1376,8 +1376,12 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     try {
       const rawText = await file.text();
       const parsed = parseQuotePricingDraftImport(rawText, canonicalId);
-      if (!parsed.ok) {
-        setLocalError(parsed.error);
+      if (parsed.ok === false) {
+        setLocalError(
+          'error' in parsed
+            ? parsed.error
+            : 'Arquivo de rascunho inválido.'
+        );
         return;
       }
 

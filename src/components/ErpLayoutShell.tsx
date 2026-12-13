@@ -6,8 +6,6 @@ import {
   ClipboardCheck,
   BookUser,
   Archive,
-  PackageSearch,
-  PlusSquare,
   Settings,
   Database,
   MessageSquare,

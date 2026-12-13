@@ -18,7 +18,6 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import {
-  CUSTOMER_TYPE_LABELS,
   MAX_CUSTOMER_FLEET_ITEMS,
   formatFleetVehicleSummary,
   generateFleetVehicleId,

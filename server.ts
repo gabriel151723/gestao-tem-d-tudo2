@@ -177,7 +177,7 @@ async function startServer() {
           recentPages.map((p) =>
             fetchUpstreamJson(buildPageUrl(p), 16000).catch(() => ({
               status: 0,
-              data: null,
+              data: null as unknown,
             }))
           )
         );

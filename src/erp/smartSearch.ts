@@ -373,7 +373,7 @@ export function smartSearchProducts(
       type: 'part',
       product,
       score: 0,
-      matchedFields: [],
+      matchedFields: [] as string[],
     }));
   }
 
@@ -415,7 +415,7 @@ export function smartSearchServices(
       type: 'service',
       service,
       score: 0,
-      matchedFields: [],
+      matchedFields: [] as string[],
     }));
   }
 
