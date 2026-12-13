@@ -37,9 +37,13 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin()
-        || (isVerifiedUser()
-          && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      return isVerifiedUser()
+        && (
+          (('email' in request.auth.token)
+            && request.auth.token.email is string
+            && request.auth.token.email.lower() == 'gabriel.gold1709@gmail.com')
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
     }
 
     function isValidCanonicalStatus(val) {
@@ -803,19 +807,23 @@ service cloud.firestore {
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 200 && data.items[0] is map;
     }
 
-    function isValidBatchFields(data) {
-      return (!('batchId' in data) || data.batchId == null || isValidQuoteRefId(data.batchId))
+    function isValidCanonicalBatchFields(data) {
+      return (!('batchId' in data) || data.batchId == null || (data.batchId is string && data.batchId.size() <= 128))
         && (!('batchCode' in data) || data.batchCode == null || (data.batchCode is string && data.batchCode.size() <= 64))
         && (!('batchIndex' in data) || data.batchIndex == null || (data.batchIndex is number && data.batchIndex >= 0 && data.batchIndex <= 500))
         && (!('batchTotal' in data) || data.batchTotal == null || (data.batchTotal is number && data.batchTotal >= 1 && data.batchTotal <= 500))
         && (!('batchLabel' in data) || data.batchLabel == null || (data.batchLabel is string && data.batchLabel.size() <= 160))
+        && (!('vehicle' in data) || data.vehicle == null || (data.vehicle is string && data.vehicle.size() <= 500) || (data.vehicle is map && data.vehicle.keys().size() <= 25));
+    }
+
+    function isValidBatchFields(data) {
+      return isValidCanonicalBatchFields(data)
         && (!('isBatch' in data) || data.isBatch == null || data.isBatch is bool)
         && (!('vehiclesCount' in data) || data.vehiclesCount == null || (data.vehiclesCount is number && data.vehiclesCount >= 1 && data.vehiclesCount <= 100))
         && (!('vehicleCount' in data) || data.vehicleCount == null || (data.vehicleCount is number && data.vehicleCount >= 1 && data.vehicleCount <= 100))
         && (!('vehicles' in data) || data.vehicles == null || (data.vehicles is list && data.vehicles.size() <= 30))
         && (!('services' in data) || data.services == null || (data.services is list && data.services.size() <= 100))
-        && (!('servicos' in data) || data.servicos == null || (data.servicos is list && data.servicos.size() <= 100))
-        && (!('vehicle' in data) || data.vehicle == null || (data.vehicle is string && data.vehicle.size() <= 500) || (data.vehicle is map && data.vehicle.keys().size() <= 25));
+        && (!('servicos' in data) || data.servicos == null || (data.servicos is list && data.servicos.size() <= 100));
     }
 
     function isValidStorefrontMetadataFields(data) {
@@ -830,22 +838,17 @@ service cloud.firestore {
 
     function isValidOrderCoreFields(data) {
       return data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 10000
-        && (!('id' in data) || data.id == null || isValidQuoteRefId(data.id))
-        && (!('canonicalId' in data) || data.canonicalId == null || isValidQuoteRefId(data.canonicalId))
-        && (!('protocol' in data) || data.protocol == null || (data.protocol is string && data.protocol.size() <= 64))
-        && (!('protocolo' in data) || data.protocolo == null || (data.protocolo is string && data.protocolo.size() <= 64))
-        && isValidBatchFields(data)
-        && (!('customer' in data) || data.customer == null || (data.customer is map && data.customer.keys().size() <= 25))
-        && (!('itemsText' in data) || data.itemsText == null || (data.itemsText is string && data.itemsText.size() <= 5000))
+        && (!('id' in data) || isValidQuoteRefId(data.id))
+        && (!('canonicalId' in data) || isValidQuoteRefId(data.canonicalId))
+        && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 64))
+        && isValidCanonicalBatchFields(data)
         && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
         && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000000))
         && (!('canonicalStatus' in data) || isValidCanonicalStatus(data.canonicalStatus))
-        && (!('origin' in data) || (data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 40))
+        && (!('finalTotal' in data) || (data.finalTotal is number && data.finalTotal >= 0 && data.finalTotal <= 100000000))
         && (!('freightCost' in data) || (data.freightCost is number && data.freightCost >= 0 && data.freightCost <= 10000000))
         && (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100))
-        && (!('finalTotal' in data) || (data.finalTotal is number && data.finalTotal >= 0 && data.finalTotal <= 100000000))
         && (!('stockDeducted' in data) || data.stockDeducted is bool)
-        && (!('isSimulation' in data) || data.isSimulation is bool)
         && (!('items' in data) || (data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
         && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
         && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
@@ -1000,27 +1003,18 @@ service cloud.firestore {
         && (!('id' in data) || isValidQuoteRefId(data.id))
         && (!('canonicalId' in data) || isValidQuoteRefId(data.canonicalId))
         && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 64))
-        && (!('protocolo' in data) || (data.protocolo is string && data.protocolo.size() <= 64))
-        && isValidBatchFields(data)
-        && (!('itemsText' in data) || (data.itemsText is string && data.itemsText.size() <= 5000))
+        && isValidCanonicalBatchFields(data)
         && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
         && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000000))
         && (!('canonicalStatus' in data) || isValidCanonicalStatus(data.canonicalStatus))
-        && (!('origin' in data) || (data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 40))
         && (!('itemsCount' in data) || (data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 10000))
         && (!('preco_final' in data) || (data.preco_final is number && data.preco_final >= 0 && data.preco_final <= 100000000))
         && (!('frete' in data) || (data.frete is number && data.frete >= 0 && data.frete <= 10000000))
         && (!('desconto_percentual' in data) || (data.desconto_percentual is number && data.desconto_percentual >= 0 && data.desconto_percentual <= 100))
-        && (!('custo_fornecedor' in data) || (data.custo_fornecedor is number && data.custo_fornecedor >= 0 && data.custo_fornecedor <= 10000000))
-        && (!('margem_lucro' in data) || (data.margem_lucro is number && data.margem_lucro >= 0 && data.margem_lucro <= 10000))
         && (!('stockDeducted' in data) || data.stockDeducted is bool)
-        && (!('estoque_baixado' in data) || data.estoque_baixado is bool)
-        && (!('isSimulation' in data) || data.isSimulation is bool)
         && (!('customer' in data) || (data.customer is map && data.customer.keys().size() <= 20))
         && (!('proposal' in data) || (data.proposal is map && data.proposal.keys().size() <= 45))
         && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.keys().size() <= 300))
-        && (!('syncMeta' in data) || (data.syncMeta is map && data.syncMeta.keys().size() <= 20))
-        && (!('migrationMeta' in data) || (data.migrationMeta is map && data.migrationMeta.keys().size() <= 20))
         && (!('items' in data) || (data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
         && (!('itens_proposta' in data) || (data.itens_proposta is list && data.itens_proposta.size() <= 300 && (data.itens_proposta.size() == 0 || data.itens_proposta[0] is map)))
         && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))

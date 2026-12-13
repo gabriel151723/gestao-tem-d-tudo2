@@ -41,7 +41,9 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
-SCOPES.forEach((scope) => googleProvider.addScope(scope));
+// Não adicionar escopos sensíveis do Google Workspace (ex.: calendar.events) ao login principal:
+// isso evita que o OAuth em modo de teste do Google Cloud bloqueie contas Google da equipe no login.
+// A permissão do Google Agenda é solicitada sob demanda apenas em connectGoogleCalendarAccess().
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 // Cache de token OAuth do Google Workspace estritamente em memória (nunca em localStorage/sessionStorage)
@@ -131,10 +133,6 @@ export async function applyAuthPersistence(
 export async function signInWithGoogle(rememberDevice: boolean = true) {
   await applyAuthPersistence(rememberDevice);
   const cred = await signInWithPopup(auth, googleProvider);
-  const oauthCredential = GoogleAuthProvider.credentialFromResult(cred);
-  if (oauthCredential?.accessToken) {
-    setCachedGoogleCalendarAccessToken(oauthCredential.accessToken);
-  }
   try {
     await cred.user.getIdToken(true);
   } catch {

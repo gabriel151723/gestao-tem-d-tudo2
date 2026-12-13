@@ -119,6 +119,7 @@ import {
 } from './erp/canonicalContract';
 import {
   allocateNextSequentialQuoteCode,
+  appendAuthDiagnosticToErrorMessage,
   createFirestoreCanonicalAdapter,
   executeCanonicalApplyBatchCommercialTerms,
   executeCanonicalCreateQuote,
@@ -127,11 +128,13 @@ import {
   executeMigrationRollback,
   executeMirrorRecovery,
   executeReversibleMigration,
+  isFirestorePermissionDeniedText,
   reconcileIncomingSnapshotWithActiveDraft,
   reconcileQuoteCounterWithHighestKnown,
   type ActiveDraftState,
   type BatchCommercialTermsPayload,
   type ConcurrencyConflictInfo,
+  type ProposalSaveAuthDiagnostic,
 } from './erp/canonicalSyncEngine';
 import {
   buildBatchIdFromBaseCode,
@@ -375,6 +378,7 @@ const SettingsBackupsView = lazy(() =>
   }))
 );
 import {
+  ADMINS_COLLECTION,
   authorizeAdminInFirestore,
   isPrimaryAdminEmail,
   listAuthorizedAdmins,
@@ -4684,7 +4688,36 @@ export default function App() {
         };
       });
 
-      const result = await executeCanonicalProposalSave(canonicalAdapter, {
+      const collectLiveAuthDiagnostic = async (
+        sessionUser: User | null,
+        tokenEmailVerified?: boolean
+      ): Promise<ProposalSaveAuthDiagnostic | undefined> => {
+        if (!sessionUser) return undefined;
+        const primary = isPrimaryAdminEmail(sessionUser.email);
+        let adminDocExists: boolean | null = primary ? true : null;
+        if (!primary) {
+          try {
+            const snap = await getDoc(
+              doc(db, ADMINS_COLLECTION, sessionUser.uid)
+            );
+            adminDocExists = snap.exists();
+          } catch {
+            adminDocExists = null;
+          }
+        }
+        return {
+          email: sessionUser.email,
+          uid: sessionUser.uid,
+          tokenEmailVerified:
+            typeof tokenEmailVerified === 'boolean'
+              ? tokenEmailVerified
+              : sessionUser.emailVerified,
+          isPrimaryAdmin: primary,
+          adminDocExists,
+        };
+      };
+
+      const proposalSavePayload = {
         canonicalId: params.canonicalId,
         expectedVersion: params.expectedVersion,
         targetStatus: params.targetStatus,
@@ -4698,13 +4731,50 @@ export default function App() {
         vehicleDetails: params.vehicleDetails,
         invoiceDetails: params.invoiceDetails,
         actor: getCurrentActorContext(),
-      });
+      };
+
+      let result = await executeCanonicalProposalSave(
+        canonicalAdapter,
+        proposalSavePayload
+      );
+
+      let liveAuthDiag: ProposalSaveAuthDiagnostic | undefined;
+      if (
+        !result.ok &&
+        result.errorCode === 'WRITE_ERROR' &&
+        isFirestorePermissionDeniedText(result.message)
+      ) {
+        const activeUser = auth.currentUser || currentUser;
+        if (activeUser) {
+          try {
+            const refreshedSession = await ensureFreshVerifiedSession(
+              activeUser,
+              true
+            );
+            result = await executeCanonicalProposalSave(
+              canonicalAdapter,
+              proposalSavePayload
+            );
+            if (!result.ok && isFirestorePermissionDeniedText(result.message)) {
+              liveAuthDiag = await collectLiveAuthDiagnostic(
+                refreshedSession.user,
+                refreshedSession.tokenEmailVerified
+              );
+            }
+          } catch {
+            liveAuthDiag = await collectLiveAuthDiagnostic(activeUser);
+          }
+        }
+      }
 
       if (!result.ok) {
         if (result.errorCode === 'CONCURRENCY_CONFLICT' && result.conflict) {
           setActiveQuoteConflict(result.conflict);
         }
-        const msg = result.message || 'Não foi possível salvar a proposta.';
+        const baseMsg = result.message || 'Não foi possível salvar a proposta.';
+        const msg = liveAuthDiag
+          ? appendAuthDiagnosticToErrorMessage(baseMsg, liveAuthDiag)
+          : baseMsg;
         setProposalSaveError(msg);
         return { ok: false, errorMessage: msg };
       }
@@ -4994,38 +5064,81 @@ export default function App() {
         : '');
 
     try {
-      const created = await executeCanonicalCreateQuote(
+      const createPayload = {
+        canonicalId,
+        protocol: allocatedProtocol,
+        origin: 'erp_manual' as const,
+        customerName: data.nome_cliente.trim(),
+        customerPhone: data.whatsapp.trim(),
+        customerDocument: data.cpf_cnpj?.trim() || undefined,
+        customerContact: data.contato?.trim() || undefined,
+        customerAddress: data.endereco?.trim() || undefined,
+        customerNeighborhood: data.bairro?.trim() || undefined,
+        customerZipCode: data.cep?.trim() || undefined,
+        cityState: data.cidade_uf?.trim() || undefined,
+        sellerName: data.vendedor?.trim() || undefined,
+        vehicleSummary: data.dados_veiculo.trim(),
+        vehicleModel: data.modelo_veiculo?.trim() || undefined,
+        vehicleEngine: data.motor_veiculo?.trim() || undefined,
+        vehicleYear: data.ano_veiculo?.trim() || undefined,
+        licensePlate: data.placa_veiculo?.trim().toUpperCase() || undefined,
+        chassis: data.chassi_veiculo?.trim().toUpperCase() || undefined,
+        rawPartsText: summaryText,
+        items: structuredItems,
+        notes: data.observacoes?.trim() || '',
+        operationNatureId: data.operationNatureId?.trim() || undefined,
+        operationNatureDescription:
+          data.operationNatureDescription?.trim() || undefined,
+        operationCfop: data.operationCfop?.trim() || undefined,
+        operationNatureType: data.operationNatureType || undefined,
+      };
+
+      let created = await executeCanonicalCreateQuote(
         canonicalAdapter,
-        {
-          canonicalId,
-          protocol: allocatedProtocol,
-          origin: 'erp_manual',
-          customerName: data.nome_cliente.trim(),
-          customerPhone: data.whatsapp.trim(),
-          customerDocument: data.cpf_cnpj?.trim() || undefined,
-          customerContact: data.contato?.trim() || undefined,
-          customerAddress: data.endereco?.trim() || undefined,
-          customerNeighborhood: data.bairro?.trim() || undefined,
-          customerZipCode: data.cep?.trim() || undefined,
-          cityState: data.cidade_uf?.trim() || undefined,
-          sellerName: data.vendedor?.trim() || undefined,
-          vehicleSummary: data.dados_veiculo.trim(),
-          vehicleModel: data.modelo_veiculo?.trim() || undefined,
-          vehicleEngine: data.motor_veiculo?.trim() || undefined,
-          vehicleYear: data.ano_veiculo?.trim() || undefined,
-          licensePlate: data.placa_veiculo?.trim().toUpperCase() || undefined,
-          chassis: data.chassi_veiculo?.trim().toUpperCase() || undefined,
-          rawPartsText: summaryText,
-          items: structuredItems,
-          notes: data.observacoes?.trim() || '',
-          operationNatureId: data.operationNatureId?.trim() || undefined,
-          operationNatureDescription:
-            data.operationNatureDescription?.trim() || undefined,
-          operationCfop: data.operationCfop?.trim() || undefined,
-          operationNatureType: data.operationNatureType || undefined,
-        },
+        createPayload,
         getBackupActor()
       );
+
+      let createAuthDiag: ProposalSaveAuthDiagnostic | undefined;
+      if (!created.ok && isFirestorePermissionDeniedText(created.message)) {
+        const activeUser = auth.currentUser || currentUser;
+        if (activeUser) {
+          try {
+            const refreshedSession = await ensureFreshVerifiedSession(
+              activeUser,
+              true
+            );
+            created = await executeCanonicalCreateQuote(
+              canonicalAdapter,
+              createPayload,
+              getBackupActor()
+            );
+            if (!created.ok && isFirestorePermissionDeniedText(created.message)) {
+              const primary = isPrimaryAdminEmail(refreshedSession.user.email);
+              let adminDocExists: boolean | null = primary ? true : null;
+              if (!primary) {
+                try {
+                  const snap = await getDoc(
+                    doc(db, ADMINS_COLLECTION, refreshedSession.user.uid)
+                  );
+                  adminDocExists = snap.exists();
+                } catch {
+                  adminDocExists = null;
+                }
+              }
+              createAuthDiag = {
+                email: refreshedSession.user.email,
+                uid: refreshedSession.user.uid,
+                tokenEmailVerified: refreshedSession.tokenEmailVerified,
+                isPrimaryAdmin: primary,
+                adminDocExists,
+              };
+            }
+          } catch {
+            // Keep original error message if refresh fails
+          }
+        }
+      }
 
       if (created.ok && created.record) {
         const newOrder = canonicalQuoteToOrder(created.record);
@@ -5043,10 +5156,13 @@ export default function App() {
 
       knownSolicitacaoIdsRef.current.delete(canonicalId);
       knownFirestoreOrderIdsRef.current.delete(canonicalId);
+      const baseErr =
+        created.message || 'Falha ao gravar o pedido manual no Firestore.';
       return {
         ok: false,
-        errorMessage:
-          created.message || 'Falha ao gravar o pedido manual no Firestore.',
+        errorMessage: createAuthDiag
+          ? appendAuthDiagnosticToErrorMessage(baseErr, createAuthDiag)
+          : baseErr,
       };
     } catch (error) {
       knownSolicitacaoIdsRef.current.delete(canonicalId);

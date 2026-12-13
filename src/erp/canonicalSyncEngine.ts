@@ -2248,7 +2248,69 @@ export async function executeCanonicalProposalSave(
   }
 }
 
-export function formatFirestoreProposalSaveError(err: unknown): string {
+export interface ProposalSaveAuthDiagnostic {
+  email?: string | null;
+  uid?: string | null;
+  tokenEmailVerified?: boolean;
+  isPrimaryAdmin?: boolean;
+  adminDocExists?: boolean | null;
+}
+
+export function isFirestorePermissionDeniedText(
+  message: string | null | undefined
+): boolean {
+  const normalized = (message || '').toLowerCase();
+  return (
+    normalized.includes('permission-denied') ||
+    normalized.includes('missing or insufficient permissions') ||
+    normalized.includes('insufficient permissions') ||
+    normalized.includes('sem permissão de gravação')
+  );
+}
+
+export function formatAuthDiagnosticSummary(
+  authDiag?: ProposalSaveAuthDiagnostic
+): string {
+  if (!authDiag) return '';
+  const emailLabel = authDiag.email?.trim() || 'sem e-mail';
+  const uidLabel = authDiag.uid?.trim()
+    ? `${authDiag.uid.trim().slice(0, 10)}...`
+    : 'sem UID';
+  const verifiedLabel =
+    typeof authDiag.tokenEmailVerified === 'boolean'
+      ? authDiag.tokenEmailVerified
+        ? 'sim'
+        : 'não (verifique o e-mail)'
+      : 'indeterminado';
+  const adminLabel = authDiag.isPrimaryAdmin
+    ? 'principal'
+    : authDiag.adminDocExists === true
+      ? 'sim'
+      : authDiag.adminDocExists === false
+        ? 'não cadastrado para este UID'
+        : 'indeterminado';
+
+  return `Diagnóstico da sessão: ${emailLabel} · UID ${uidLabel} · E-mail verificado: ${verifiedLabel} · Admin liberado: ${adminLabel}.`;
+}
+
+export function appendAuthDiagnosticToErrorMessage(
+  baseMessage: string,
+  authDiag?: ProposalSaveAuthDiagnostic
+): string {
+  const summary = formatAuthDiagnosticSummary(authDiag);
+  if (!summary) return baseMessage;
+  if (baseMessage.includes('Diagnóstico da sessão:')) return baseMessage;
+  const draftMarker = 'Seu rascunho local foi mantido.';
+  if (baseMessage.includes(draftMarker)) {
+    return baseMessage.replace(draftMarker, `${summary} ${draftMarker}`);
+  }
+  return `${baseMessage.trim()} ${summary}`;
+}
+
+export function formatFirestoreProposalSaveError(
+  err: unknown,
+  authDiag?: ProposalSaveAuthDiagnostic
+): string {
   const code =
     typeof err === 'object' &&
     err !== null &&
@@ -2262,13 +2324,22 @@ export function formatFirestoreProposalSaveError(err: unknown): string {
   const normalized = `${code} ${rawMsg}`.toLowerCase();
 
   let causeHint = '';
-  if (
+  const isPermDenied =
     normalized.includes('permission-denied') ||
     normalized.includes('missing or insufficient permissions') ||
-    normalized.includes('insufficient permissions')
-  ) {
-    causeHint =
-      'Sem permissão de gravação no Firestore para esta conta. Verifique se o usuário está liberado como administrador com e-mail verificado, ou tente sair e entrar novamente.';
+    normalized.includes('insufficient permissions');
+
+  if (isPermDenied) {
+    if (authDiag && authDiag.tokenEmailVerified === false) {
+      causeHint =
+        'O e-mail desta conta ainda não está marcado como verificado no Firebase Auth. Confirme o link no e-mail e clique em "Já verifiquei" ou saia e entre novamente.';
+    } else if (authDiag && !authDiag.isPrimaryAdmin && authDiag.adminDocExists === false) {
+      causeHint =
+        'Este UID não está liberado na lista de administradores do Firestore. Cadastre o UID desta conta em Configurações → Administradores.';
+    } else {
+      causeHint =
+        'Sem permissão de gravação no Firestore para esta conta. Verifique se o usuário está liberado como administrador com e-mail verificado, ou tente sair e entrar novamente.';
+    }
   } else if (normalized.includes('unauthenticated')) {
     causeHint =
       'Sessão expirada ou não autenticada. Saia e faça login novamente no aplicativo.';
@@ -2304,11 +2375,13 @@ export function formatFirestoreProposalSaveError(err: unknown): string {
   ].filter(Boolean);
   const detailSuffix =
     detailParts.length > 0 ? ` (${detailParts.join(' — ')})` : '';
+  const diagSummary = isPermDenied ? formatAuthDiagnosticSummary(authDiag) : '';
+  const diagPart = diagSummary ? ` ${diagSummary}` : '';
 
   if (causeHint) {
-    return `Falha ao salvar proposta no banco de dados: ${causeHint}${detailSuffix} Seu rascunho local foi mantido.`;
+    return `Falha ao salvar proposta no banco de dados: ${causeHint}${detailSuffix}${diagPart} Seu rascunho local foi mantido.`;
   }
-  return `Falha ao salvar proposta no banco de dados: ${rawMsg || 'erro desconhecido ao gravar no servidor'}${code && !rawMsg.includes(code) ? ` (código: ${code})` : ''}. Seu rascunho local foi mantido.`;
+  return `Falha ao salvar proposta no banco de dados: ${rawMsg || 'erro desconhecido ao gravar no servidor'}${code && !rawMsg.includes(code) ? ` (código: ${code})` : ''}.${diagPart} Seu rascunho local foi mantido.`;
 }
 
 // =============================================================================

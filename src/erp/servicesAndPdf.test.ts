@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   CARD_BRANDS,
   DEFAULT_COMPANY_PROFILE,
@@ -37,11 +39,13 @@ import {
   verifyQuoteDeletePassword,
 } from './securitySettings';
 import {
+  appendAuthDiagnosticToErrorMessage,
   createInMemoryCanonicalAdapter,
   executeCanonicalCreateQuote,
   executeCanonicalProposalSave,
   executeCanonicalStatusTransition,
   formatFirestoreProposalSaveError,
+  isFirestorePermissionDeniedText,
 } from './canonicalSyncEngine';
 import {
   buildNfeSummaryText,
@@ -1577,5 +1581,75 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
     assert.ok(failedSave.message?.includes('SIMULATED_TRANSACTION_FAILURE'));
     assert.ok(failedSave.message?.includes('rascunho local foi mantido'));
   });
+
+  it('inclui diagnóstico de sessão em permission-denied e garante login Google sem escopo restrito do Calendar', () => {
+    const permErr = Object.assign(new Error('Missing or insufficient permissions.'), {
+      code: 'permission-denied',
+    });
+
+    assert.equal(isFirestorePermissionDeniedText('permission-denied'), true);
+    assert.equal(
+      isFirestorePermissionDeniedText('Sem permissão de gravação no Firestore'),
+      true
+    );
+    assert.equal(isFirestorePermissionDeniedText('unavailable'), false);
+
+    const unverifiedMsg = formatFirestoreProposalSaveError(permErr, {
+      email: 'cleidison_1000@hotmail.com',
+      uid: 'A7jcznjPuGPx123456',
+      tokenEmailVerified: false,
+      isPrimaryAdmin: false,
+      adminDocExists: true,
+    });
+    assert.ok(unverifiedMsg.includes('e-mail desta conta ainda não está marcado como verificado'));
+    assert.ok(unverifiedMsg.includes('cleidison_1000@hotmail.com'));
+    assert.ok(unverifiedMsg.includes('UID A7jcznjPuG...'));
+    assert.ok(unverifiedMsg.includes('E-mail verificado: não'));
+
+    const missingAdminMsg = formatFirestoreProposalSaveError(permErr, {
+      email: 'novo@gmail.com',
+      uid: 'UID999888777666',
+      tokenEmailVerified: true,
+      isPrimaryAdmin: false,
+      adminDocExists: false,
+    });
+    assert.ok(missingAdminMsg.includes('não está liberado na lista de administradores'));
+    assert.ok(missingAdminMsg.includes('Admin liberado: não cadastrado para este UID'));
+
+    const baseMsg = formatFirestoreProposalSaveError(permErr);
+    const enriched = appendAuthDiagnosticToErrorMessage(baseMsg, {
+      email: 'cleidison_1000@hotmail.com',
+      uid: 'A7jcznjPuGPx123456',
+      tokenEmailVerified: true,
+      isPrimaryAdmin: false,
+      adminDocExists: true,
+    });
+    assert.ok(enriched.includes('Diagnóstico da sessão: cleidison_1000@hotmail.com'));
+    assert.ok(enriched.endsWith('Seu rascunho local foi mantido.'));
+    // Idempotente se chamado duas vezes
+    assert.equal(
+      appendAuthDiagnosticToErrorMessage(enriched, {
+        email: 'cleidison_1000@hotmail.com',
+        uid: 'A7jcznjPuGPx123456',
+      }),
+      enriched
+    );
+
+    // Garante que o googleProvider principal do login NÃO adiciona escopos restritos (calendar.events)
+    const firebaseSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/firebase.ts'),
+      'utf8'
+    );
+    assert.equal(
+      /googleProvider\.addScope\s*\(/.test(firebaseSrc),
+      false,
+      'googleProvider principal não pode adicionar escopo calendar.events para não bloquear login Google em modo Teste'
+    );
+    assert.ok(
+      firebaseSrc.includes('export async function connectGoogleCalendarAccess'),
+      'connectGoogleCalendarAccess deve continuar disponível sob demanda para Google Agenda'
+    );
+  });
 });
+
 
