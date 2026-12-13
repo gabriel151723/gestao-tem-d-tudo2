@@ -41,6 +41,7 @@ import {
   executeCanonicalCreateQuote,
   executeCanonicalProposalSave,
   executeCanonicalStatusTransition,
+  formatFirestoreProposalSaveError,
 } from './canonicalSyncEngine';
 import {
   buildNfeSummaryText,
@@ -55,7 +56,9 @@ import {
   getQuotePricingDraftTimestamp,
   hasQuotePricingDraft,
   loadQuotePricingDraft,
+  parseQuotePricingDraftImport,
   saveQuotePricingDraft,
+  serializeQuotePricingDraftExport,
   type MinimalStorageLike,
 } from './quoteDraftStorage';
 import {
@@ -1420,4 +1423,159 @@ describe('Cadastro de Serviços, Orçamentos Mistos (Peças + Serviços) & PDF d
     assert.equal(model.rows[2].brand, 'SERVIÇO');
     assert.equal(model.rows[2].itemTitle, 'SERVIÇO DE TROCA DE FILTROS');
   });
+
+  it('exporta e reimporta rascunhos locais em JSON preservando itens, preços e remapeando entre orçamentos quando necessário', () => {
+    const storeMap = new Map<string, string>();
+    const memoryStorage: MinimalStorageLike = {
+      getItem: (key) => storeMap.get(key) ?? null,
+      setItem: (key, val) => {
+        storeMap.set(key, val);
+      },
+      removeItem: (key) => {
+        storeMap.delete(key);
+      },
+    };
+
+    const saved = saveQuotePricingDraft(
+      'COT-0004',
+      {
+        baseVersion: 1,
+        editableItems: [
+          {
+            lineId: 'line-1',
+            sku: 'PECA-01',
+            name: 'BOMBA DE ALTA PRESSÃO',
+            quantity: 1,
+            unitPrice: 24207.85,
+            itemType: 'part',
+          },
+        ],
+        priceInputsByLine: { 'line-1': '24207.85' },
+        costInputsByLine: { 'line-1': '15000' },
+        qtyInputsByLine: { 'line-1': '1' },
+        discountInput: '0',
+        freightInput: '0',
+        paymentTerms: 'PIX À VISTA',
+        isCustomPaymentTerms: false,
+        deliveryLeadTime: 'Pronta entrega',
+        sellerNote: 'Venda IFBA',
+        vehicleModel: 'NISSAN FRONTIER',
+        vehicleEngine: '2.5 16V',
+        vehicleYear: '2013/2014',
+        licensePlate: 'OUK8143',
+        chassis: '94DVCUD40EJ653973',
+        customerName: 'INSTITUTO FEDERAL DE EDUCACAO DA BAHIA',
+        customerDocument: '10.764.307/0001-12',
+        customerContact: 'CLEIDISON',
+        customerAddress: 'AVENIDA ARAUJO PINHO, 39',
+        customerNeighborhood: 'CANELA',
+        customerZipCode: '40110-150',
+        customerCityState: 'SALVADOR - BA',
+        sellerName: 'CLEIDISON GONÇALVES',
+        isCustomSellerInput: false,
+        validityDate: '19/12/2026',
+        invoicePaymentType: 'PIX À VISTA',
+        paymentInstallments: 1,
+        paymentCardBrand: '',
+        isCustomCardBrand: false,
+        invoiceDescription: '',
+        nfeNumber: '',
+        nfeStatus: 'nao_emitida',
+        operationNatureId: '',
+        operationNatureDescription: '',
+        operationCfop: '',
+      },
+      memoryStorage
+    );
+    assert.ok(saved);
+
+    const exportedJson = serializeQuotePricingDraftExport(saved, {
+      protocol: '#COT-0004',
+      customerName: 'IFBA',
+    });
+
+    const parsedSame = parseQuotePricingDraftImport(exportedJson, 'COT-0004');
+    assert.equal(parsedSame.ok, true);
+    if (parsedSame.ok) {
+      assert.equal(parsedSame.crossQuoteRemapped, false);
+      assert.equal(parsedSame.draft.canonicalId, 'COT-0004');
+      assert.equal(parsedSame.draft.priceInputsByLine['line-1'], '24207.85');
+      assert.equal(parsedSame.draft.editableItems[0].unitPrice, 24207.85);
+    }
+
+    const parsedRemapped = parseQuotePricingDraftImport(exportedJson, 'COT-0005');
+    assert.equal(parsedRemapped.ok, true);
+    if (parsedRemapped.ok) {
+      assert.equal(parsedRemapped.crossQuoteRemapped, true);
+      assert.equal(parsedRemapped.sourceCanonicalId, 'COT-0004');
+      assert.equal(parsedRemapped.draft.canonicalId, 'COT-0005');
+    }
+
+    const badJson = parseQuotePricingDraftImport('{invalid', 'COT-0004');
+    assert.equal(badJson.ok, false);
+    const emptyItems = parseQuotePricingDraftImport(
+      JSON.stringify({ schemaVersion: 1, canonicalId: 'COT-0004', editableItems: [] }),
+      'COT-0004'
+    );
+    assert.equal(emptyItems.ok, false);
+  });
+
+  it('traduz erros do Firestore ao salvar proposta preservando o código original e garantia do rascunho local', async () => {
+    const permErr = Object.assign(new Error('Missing or insufficient permissions.'), {
+      code: 'permission-denied',
+    });
+    const permMsg = formatFirestoreProposalSaveError(permErr);
+    assert.ok(permMsg.startsWith('Falha ao salvar proposta no banco de dados:'));
+    assert.ok(permMsg.includes('Sem permissão de gravação'));
+    assert.ok(permMsg.includes('permission-denied'));
+    assert.ok(permMsg.includes('rascunho local foi mantido'));
+
+    const offlineErr = Object.assign(
+      new Error('Failed to get document because the client is offline.'),
+      { code: 'unavailable' }
+    );
+    const offlineMsg = formatFirestoreProposalSaveError(offlineErr);
+    assert.ok(offlineMsg.includes('Sem conexão estável'));
+    assert.ok(offlineMsg.includes('unavailable'));
+
+    const quotaErr = Object.assign(new Error('Quota exceeded.'), {
+      code: 'resource-exhausted',
+    });
+    assert.ok(
+      formatFirestoreProposalSaveError(quotaErr).includes('Cota diária')
+    );
+
+    const adapter = createInMemoryCanonicalAdapter();
+    const created = await executeCanonicalCreateQuote(
+      adapter,
+      {
+        origin: 'erp_manual',
+        customerName: 'IFBA Teste',
+        customerPhone: '(71) 99999-0000',
+        vehicleSummary: 'Nissan Frontier',
+        rawPartsText: 'Filtro',
+        items: [{ sku: 'P-1', name: 'Filtro', quantity: 1, unitPrice: 100 }],
+      },
+      { uid: 'adm-1', email: 'gabriel.gold1709@gmail.com' }
+    );
+    assert.ok(created.record);
+
+    adapter.failNextTransactionCommit = true;
+    const failedSave = await executeCanonicalProposalSave(adapter, {
+      canonicalId: created.record.canonicalId,
+      expectedVersion: created.record.version,
+      targetStatus: 'proposta_preparada',
+      items: [{ lineId: 'l-1', sku: 'P-1', name: 'Filtro', quantity: 1, unitPrice: 150 }],
+      discountPercent: 0,
+      freightCost: 0,
+      paymentTerms: 'PIX À VISTA',
+      deliveryLeadTime: 'Pronta entrega',
+      actor: { uid: 'adm-1', email: 'gabriel.gold1709@gmail.com', role: 'admin' },
+    });
+    assert.equal(failedSave.ok, false);
+    assert.equal(failedSave.errorCode, 'WRITE_ERROR');
+    assert.ok(failedSave.message?.includes('SIMULATED_TRANSACTION_FAILURE'));
+    assert.ok(failedSave.message?.includes('rascunho local foi mantido'));
+  });
 });
+

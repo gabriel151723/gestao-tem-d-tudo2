@@ -2243,9 +2243,72 @@ export async function executeCanonicalProposalSave(
     return {
       ok: false,
       errorCode: 'WRITE_ERROR',
-      message: `Falha ao salvar proposta no banco de dados: ${msg}`,
+      message: formatFirestoreProposalSaveError(err),
     };
   }
+}
+
+export function formatFirestoreProposalSaveError(err: unknown): string {
+  const code =
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code.trim()
+      : '';
+  const rawMsg = (
+    err instanceof Error ? err.message : String(err || '')
+  ).trim();
+  const normalized = `${code} ${rawMsg}`.toLowerCase();
+
+  let causeHint = '';
+  if (
+    normalized.includes('permission-denied') ||
+    normalized.includes('missing or insufficient permissions') ||
+    normalized.includes('insufficient permissions')
+  ) {
+    causeHint =
+      'Sem permissão de gravação no Firestore para esta conta. Verifique se o usuário está liberado como administrador com e-mail verificado, ou tente sair e entrar novamente.';
+  } else if (normalized.includes('unauthenticated')) {
+    causeHint =
+      'Sessão expirada ou não autenticada. Saia e faça login novamente no aplicativo.';
+  } else if (
+    normalized.includes('unavailable') ||
+    normalized.includes('offline') ||
+    normalized.includes('failed to get document') ||
+    normalized.includes('deadline-exceeded') ||
+    normalized.includes('network')
+  ) {
+    causeHint =
+      'Sem conexão estável com o banco de dados (computador offline ou instabilidade na rede). Confira a internet e tente novamente.';
+  } else if (
+    normalized.includes('resource-exhausted') ||
+    normalized.includes('quota')
+  ) {
+    causeHint =
+      'Cota diária gratuita de gravações no banco de dados atingida.';
+  } else if (
+    normalized.includes('aborted') ||
+    normalized.includes('contention')
+  ) {
+    causeHint =
+      'Conflito momentâneo de acesso no banco. Aguarde um instante e clique em Salvar novamente.';
+  } else if (normalized.includes('failed-precondition')) {
+    causeHint =
+      'Pré-condição do banco não atendida. Tente recarregar a página sem descartar o rascunho.';
+  }
+
+  const detailParts = [
+    code ? `código: ${code}` : '',
+    rawMsg ? rawMsg : '',
+  ].filter(Boolean);
+  const detailSuffix =
+    detailParts.length > 0 ? ` (${detailParts.join(' — ')})` : '';
+
+  if (causeHint) {
+    return `Falha ao salvar proposta no banco de dados: ${causeHint}${detailSuffix} Seu rascunho local foi mantido.`;
+  }
+  return `Falha ao salvar proposta no banco de dados: ${rawMsg || 'erro desconhecido ao gravar no servidor'}${code && !rawMsg.includes(code) ? ` (código: ${code})` : ''}. Seu rascunho local foi mantido.`;
 }
 
 // =============================================================================

@@ -29,6 +29,8 @@ import {
   Receipt,
   Truck,
   SlidersHorizontal,
+  Download,
+  Upload,
 } from 'lucide-react';
 import { getNextAdhocItemCode } from '../erp/canonicalContract';
 import {
@@ -108,8 +110,10 @@ import {
 } from './BrazilLookupInputs';
 import {
   clearQuotePricingDraft,
+  downloadQuotePricingDraftJson,
   formatDraftSavedTimePtBr,
   loadQuotePricingDraft,
+  parseQuotePricingDraftImport,
   saveQuotePricingDraft,
   type QuotePricingDraftPayload,
 } from '../erp/quoteDraftStorage';
@@ -325,6 +329,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
   const prevReloadNonceRef = useRef<number>(reloadNonce);
   const skipFlushRef = useRef<boolean>(false);
+  const draftImportInputRef = useRef<HTMLInputElement | null>(null);
   const latestDraftRef = useRef<{
     canonicalId: string;
     hasUnsavedChanges: boolean;
@@ -1253,6 +1258,156 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     );
   };
 
+  const applyDraftPayloadToForm = (draft: QuotePricingDraftPayload) => {
+    setEditableItems(draft.editableItems);
+    setPriceInputsByLine(draft.priceInputsByLine || {});
+    setCostInputsByLine(draft.costInputsByLine || {});
+    setQtyInputsByLine(draft.qtyInputsByLine || {});
+    setDiscountInput(draft.discountInput ?? '');
+    setFreightInput(draft.freightInput ?? '');
+    setPaymentTerms(draft.paymentTerms || 'PIX À VISTA');
+    setIsCustomPaymentTerms(Boolean(draft.isCustomPaymentTerms));
+    setDeliveryLeadTime(
+      draft.deliveryLeadTime ||
+        'Pronta entrega — Envio imediato após confirmação'
+    );
+    setSellerNote(draft.sellerNote ?? '');
+    setVehicleModel(draft.vehicleModel ?? '');
+    setVehicleEngine(draft.vehicleEngine ?? '');
+    setVehicleYear(draft.vehicleYear ?? '');
+    setLicensePlate(draft.licensePlate ?? '');
+    setChassis(draft.chassis ?? '');
+    setCustomerName(draft.customerName ?? order.customerName ?? '');
+    setCustomerPhone(draft.customerPhone ?? order.customerPhone ?? '');
+    setCustomerDocument(draft.customerDocument ?? '');
+    setCustomerContact(draft.customerContact ?? '');
+    setCustomerAddress(draft.customerAddress ?? '');
+    setCustomerNeighborhood(draft.customerNeighborhood ?? '');
+    setCustomerZipCode(draft.customerZipCode ?? '');
+    setCustomerCityState(draft.customerCityState ?? '');
+    setSellerName(draft.sellerName ?? '');
+    setIsCustomSellerInput(Boolean(draft.isCustomSellerInput));
+    setValidityDate(draft.validityDate ?? '');
+    setInvoicePaymentType(draft.invoicePaymentType ?? '');
+    setPaymentInstallments(
+      Math.max(1, Math.floor(Number(draft.paymentInstallments) || 1))
+    );
+    setPaymentCardBrand(draft.paymentCardBrand ?? '');
+    setIsCustomCardBrand(Boolean(draft.isCustomCardBrand));
+    setInvoiceDescription(draft.invoiceDescription ?? '');
+    setNfeNumber(draft.nfeNumber ?? '');
+    setNfeStatus(draft.nfeStatus || 'nao_emitida');
+    setOperationNatureId(draft.operationNatureId ?? '');
+    setOperationNatureDescription(draft.operationNatureDescription ?? '');
+    setOperationCfop(draft.operationCfop ?? '');
+    setOperationNatureType(draft.operationNatureType);
+  };
+
+  const handleExportDraftBackup = () => {
+    setLocalError(null);
+    const snap = latestDraftRef.current;
+    const payloadToSave = snap
+      ? snap.payload
+      : {
+          baseVersion,
+          editableItems: itemsWithUpdatedValues,
+          priceInputsByLine,
+          costInputsByLine,
+          qtyInputsByLine,
+          discountInput,
+          freightInput,
+          paymentTerms,
+          isCustomPaymentTerms,
+          deliveryLeadTime,
+          sellerNote,
+          vehicleModel,
+          vehicleEngine,
+          vehicleYear,
+          licensePlate,
+          chassis,
+          customerName,
+          customerPhone,
+          customerDocument,
+          customerContact,
+          customerAddress,
+          customerNeighborhood,
+          customerZipCode,
+          customerCityState,
+          sellerName,
+          isCustomSellerInput,
+          validityDate,
+          invoicePaymentType,
+          paymentInstallments,
+          paymentCardBrand,
+          isCustomCardBrand,
+          invoiceDescription,
+          nfeNumber,
+          nfeStatus,
+          operationNatureId,
+          operationNatureDescription,
+          operationCfop,
+          ...(operationNatureType ? { operationNatureType } : {}),
+        };
+
+    const fullDraft: QuotePricingDraftPayload = {
+      ...payloadToSave,
+      schemaVersion: 1,
+      canonicalId,
+      savedAtIso: new Date().toISOString(),
+    };
+    saveQuotePricingDraft(canonicalId, payloadToSave);
+    const filename = downloadQuotePricingDraftJson(fullDraft, {
+      protocol: order.protocol,
+      customerName: effectiveCustomerName,
+    });
+    setActionFeedback(
+      `Backup "${filename}" baixado com segurança (${itemsWithUpdatedValues.length} itens · Total ${formatCurrencyBRL(financials.finalTotal)}). Você pode enviá-lo e importar no mesmo orçamento em outro computador.`
+    );
+  };
+
+  const handleDraftImportFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setLocalError(null);
+    try {
+      const rawText = await file.text();
+      const parsed = parseQuotePricingDraftImport(rawText, canonicalId);
+      if (!parsed.ok) {
+        setLocalError(parsed.error);
+        return;
+      }
+
+      const importedDraft = parsed.draft;
+      applyDraftPayloadToForm(importedDraft);
+      saveQuotePricingDraft(canonicalId, {
+        ...importedDraft,
+        baseVersion: Math.max(
+          1,
+          Number(order.version ?? importedDraft.baseVersion ?? 1) || 1
+        ),
+      });
+      setBaseVersion(Math.max(1, Number(order.version ?? 1) || 1));
+      setHasUnsavedChanges(true);
+      setRestoredDraftSavedAt(importedDraft.savedAtIso);
+      setPostSaveSummary(null);
+      setActionFeedback(
+        `Rascunho importado com sucesso (${importedDraft.editableItems.length} itens${
+          parsed.protocol ? ` de ${parsed.protocol}` : ''
+        }). Confira os valores e clique em "Salvar" para gravar no banco de dados.`
+      );
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? `Falha ao ler o arquivo de rascunho: ${err.message}`
+          : 'Não foi possível ler o arquivo de rascunho selecionado.'
+      );
+    }
+  };
+
   const buildCurrentPdfInput = () => ({
     protocol: order.protocol,
     createdAt: order.createdAt,
@@ -1393,6 +1548,11 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     if (!financials.valid) {
       setLocalError(financials.errors.join(' '));
       return;
+    }
+
+    // Garante flush síncrono imediato antes da gravação remota (nunca perde a última digitação se falhar)
+    if (hasUnsavedChanges && latestDraftRef.current && !skipFlushRef.current) {
+      saveQuotePricingDraft(canonicalId, latestDraftRef.current.payload);
     }
 
     if (onSaveCanonicalProposal) {
@@ -1619,14 +1779,44 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               )}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar janela de cotação"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <input
+              ref={draftImportInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleDraftImportFileChange(e)}
+              className="hidden"
+              data-testid="import-quote-draft-file-input"
+            />
+            <button
+              type="button"
+              data-testid="export-quote-draft-btn"
+              onClick={handleExportDraftBackup}
+              title="Baixar arquivo .json com todos os valores e itens desta cotação para transferir ou fazer backup"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Backup (.json)</span>
+            </button>
+            <button
+              type="button"
+              data-testid="import-quote-draft-btn"
+              onClick={() => draftImportInputRef.current?.click()}
+              title="Carregar rascunho .json exportado de outro computador"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Importar (.json)</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar janela de cotação"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Barra de Navegação entre Veículos do Lote + Replicação de Condições Comerciais */}
@@ -1788,15 +1978,26 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 <strong>Salvar Proposta</strong> para gravar no banco ou descarte para voltar à versão salva.
               </span>
             </div>
-            <button
-              type="button"
-              data-testid="discard-local-draft-btn"
-              onClick={handleDiscardLocalDraft}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
-              <span>Descartar rascunho</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+              <button
+                type="button"
+                data-testid="export-restored-draft-btn"
+                onClick={handleExportDraftBackup}
+                className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-amber-400" />
+                <span>Exportar (.json)</span>
+              </button>
+              <button
+                type="button"
+                data-testid="discard-local-draft-btn"
+                onClick={handleDiscardLocalDraft}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                <span>Descartar rascunho</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -3721,8 +3922,32 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         )}
         </div>
 
-        {/* Rodapé Fixo com Total e Ações Principais */}
-        <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-slate-800 bg-[#0B0F17]/95 backdrop-blur-md flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        {/* Rodapé Fixo com Alerta de Erro Visível + Total e Ações Principais */}
+        <div className="shrink-0 border-t border-slate-800 bg-[#0B0F17]/95 backdrop-blur-md">
+          {(saveError || localError || !financials.valid) && (
+            <div
+              role="alert"
+              data-testid="quote-footer-error-banner"
+              className="px-4 sm:px-6 py-2.5 bg-rose-950/90 border-b border-rose-500/40 text-xs text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="break-words">
+                  {saveError || localError || financials.errors.join(' ')}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="footer-export-draft-btn"
+                onClick={handleExportDraftBackup}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-900/60 hover:bg-rose-800/80 border border-rose-400/40 text-rose-100 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-rose-200" />
+                <span>Baixar Backup (.json)</span>
+              </button>
+            </div>
+          )}
+          <div className="px-4 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           <div className="flex items-center justify-between lg:justify-start gap-3">
             <div>
               <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
@@ -3832,6 +4057,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               )}
               <span>Confirmar envio</span>
             </button>
+          </div>
           </div>
         </div>
       </div>
