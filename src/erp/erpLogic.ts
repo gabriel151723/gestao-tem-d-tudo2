@@ -104,6 +104,17 @@ export const AUTOMOTIVE_SYSTEMS: string[] = [
   'Pneus',
   'Ar Condicionado',
   'Baterias e Elétrica',
+  'Amortecedor',
+  'Lubrificantes',
+  'Sensor Elétrico',
+  'Kit Amortecedor',
+  'Bucha Bandeja',
+  'Disco Freio',
+  'Pastilha Freio',
+  'Sapata Freio',
+  'Câmara de Ar',
+  'Rodas',
+  'Diversos',
 ];
 
 export const STOCK_STATUSES: StockStatus[] = [

@@ -1338,7 +1338,67 @@ function inferAutomotiveSystemFromName(name: string): string {
       AUTOMOTIVE_SYSTEMS[0]
     );
   }
-  if (norm.includes('freio') || norm.includes('pastilha') || norm.includes('lona')) {
+  if (norm.includes('kit amortecedor') || (norm.includes('kit') && norm.includes('amortec'))) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Kit Amortecedor') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('amortecedor')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Amortecedor') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('bucha') && norm.includes('bandeja')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Bucha Bandeja') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('disco') && norm.includes('freio')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Disco Freio') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('pastilha')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Pastilha Freio') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('sapata')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Sapata Freio') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('sensor')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Sensor Elétrico') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('camara de ar') || norm.includes('camara ar')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Câmara de Ar') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('roda ') || norm.startsWith('roda') || norm.includes('rodas')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Rodas') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('lubrif') || norm.includes('oleo')) {
+    return (
+      AUTOMOTIVE_SYSTEMS.find((s) => s === 'Lubrificantes') ||
+      AUTOMOTIVE_SYSTEMS[0]
+    );
+  }
+  if (norm.includes('freio') || norm.includes('lona')) {
     return (
       AUTOMOTIVE_SYSTEMS.find((s) => s.toLowerCase().includes('freio')) ||
       AUTOMOTIVE_SYSTEMS[0]
@@ -1355,13 +1415,13 @@ function inferAutomotiveSystemFromName(name: string): string {
       AUTOMOTIVE_SYSTEMS[0]
     );
   }
-  if (norm.includes('filtro') || norm.includes('oleo') || norm.includes('lubrif')) {
+  if (norm.includes('filtro')) {
     return (
       AUTOMOTIVE_SYSTEMS.find((s) => s.toLowerCase().includes('motor')) ||
       AUTOMOTIVE_SYSTEMS[0]
     );
   }
-  if (norm.includes('suspens') || norm.includes('amortecedor') || norm.includes('pivo')) {
+  if (norm.includes('suspens') || norm.includes('pivo')) {
     return (
       AUTOMOTIVE_SYSTEMS.find((s) => s.toLowerCase().includes('suspens')) ||
       AUTOMOTIVE_SYSTEMS[0]

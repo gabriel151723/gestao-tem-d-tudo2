@@ -1049,11 +1049,15 @@ function resolveSystemMatch(rawSystem: string): string {
   const clean = rawSystem.trim();
   if (clean.length < 2) return AUTOMOTIVE_SYSTEMS[0];
   const norm = normalizeCsvHeader(clean);
-  const found = AUTOMOTIVE_SYSTEMS.find((sys) => {
+  const exact = AUTOMOTIVE_SYSTEMS.find(
+    (sys) => normalizeCsvHeader(sys) === norm
+  );
+  if (exact) return exact;
+  const partialMatches = AUTOMOTIVE_SYSTEMS.filter((sys) => {
     const sysNorm = normalizeCsvHeader(sys);
     return sysNorm.includes(norm) || norm.includes(sysNorm);
-  });
-  return found || clean.slice(0, 120);
+  }).sort((a, b) => normalizeCsvHeader(b).length - normalizeCsvHeader(a).length);
+  return partialMatches[0] || clean.slice(0, 120);
 }
 
 function inferCustomerTypeFromCsv(

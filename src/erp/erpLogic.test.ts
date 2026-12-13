@@ -905,7 +905,7 @@ test('calculateQuoteStatusDistribution deduplicates ord-from- and solicitacaoId 
   assert.equal(dist.pendenteCount, 1);
 });
 
-test('AUTOMOTIVE_SYSTEMS contains all 14 sections (5 original + 9 new) and filterProducts filters by new systems', () => {
+test('AUTOMOTIVE_SYSTEMS contains all 25 sections (14 previous + 11 new) and filterProducts filters by new systems', () => {
   const expectedNewSystems = [
     'Arrefecimento',
     'Exaustão',
@@ -916,8 +916,20 @@ test('AUTOMOTIVE_SYSTEMS contains all 14 sections (5 original + 9 new) and filte
     'Pneus',
     'Ar Condicionado',
     'Baterias e Elétrica',
+    'Amortecedor',
+    'Lubrificantes',
+    'Sensor Elétrico',
+    'Kit Amortecedor',
+    'Bucha Bandeja',
+    'Disco Freio',
+    'Pastilha Freio',
+    'Sapata Freio',
+    'Câmara de Ar',
+    'Rodas',
+    'Diversos',
   ];
-  assert.equal(AUTOMOTIVE_SYSTEMS.length, 14);
+  assert.equal(AUTOMOTIVE_SYSTEMS.length, 25);
+  assert.equal(new Set(AUTOMOTIVE_SYSTEMS).size, 25);
   for (const sys of expectedNewSystems) {
     assert.ok(
       AUTOMOTIVE_SYSTEMS.includes(sys),
