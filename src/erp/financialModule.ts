@@ -1181,7 +1181,11 @@ export function computePendingFinancialSyncBatch(params: {
 }): FinancialEntry[] {
   const existingActiveKeys = new Set<string>();
   const existingActiveIds = new Set<string>();
+  const existingPurchaseInvoiceKeys = new Set<string>();
   for (const e of params.existingEntries) {
+    if (e.sourceType === 'purchase_invoice' && e.sourceId) {
+      existingPurchaseInvoiceKeys.add(`purchase_invoice:${e.sourceId}`);
+    }
     if (e.status === 'canceled') continue;
     existingActiveIds.add(e.id);
     if (e.sourceId && e.sourceType !== 'manual') {
@@ -1234,7 +1238,12 @@ export function computePendingFinancialSyncBatch(params: {
 
   for (const inv of params.purchaseInvoices) {
     const sourceKey = `purchase_invoice:${inv.id}`;
-    if (existingActiveKeys.has(sourceKey)) continue;
+    if (
+      existingActiveKeys.has(sourceKey) ||
+      existingPurchaseInvoiceKeys.has(sourceKey)
+    ) {
+      continue;
+    }
     const payables = buildPayablesFromPurchaseInvoice(inv).filter(
       (p) => !existingActiveIds.has(p.id) && !plannedIds.has(p.id)
     );
@@ -1267,6 +1276,72 @@ export function computePendingFinancialSyncBatch(params: {
   }
 
   return toCreate;
+}
+
+export type BatchOverdueScope = 'purchase_invoices' | 'all_overdue';
+export type BatchOverdueAction = 'settle_paid' | 'cancel_stock_only';
+
+export interface BatchOverdueSettlementOptions {
+  scope: BatchOverdueScope;
+  action: BatchOverdueAction;
+  settleDateIso?: string;
+  paymentMethod?: string;
+  todayIso?: string;
+  nowIso?: string;
+}
+
+/**
+ * Gera em lote os lançamentos financeiros atualizados para zerar notas/títulos em atraso:
+ * - 'cancel_stock_only': cancela títulos sem contabilizar saída no fluxo de caixa (ideal para NF-es importadas só para carga de estoque);
+ * - 'settle_paid': registra baixa total como quitado/pago na data informada.
+ */
+export function buildBatchOverdueSettlementEntries(
+  entries: FinancialEntry[],
+  options: BatchOverdueSettlementOptions
+): FinancialEntry[] {
+  const todayIso =
+    options.todayIso && isValidIsoDate(options.todayIso)
+      ? options.todayIso
+      : getTodayIsoDate();
+  const nowIso = options.nowIso || new Date().toISOString();
+  const safeSettleDate =
+    options.settleDateIso && isValidIsoDate(options.settleDateIso)
+      ? options.settleDateIso
+      : todayIso;
+
+  const targets = entries.filter((entry) => {
+    if (!isFinancialEntryOverdue(entry, todayIso)) return false;
+    if (options.scope === 'purchase_invoices') {
+      return entry.sourceType === 'purchase_invoice';
+    }
+    return true;
+  });
+
+  return targets.map((entry) => {
+    if (options.action === 'cancel_stock_only') {
+      return buildCanceledFinancialEntry(
+        entry,
+        'Baixa em lote — nota importada apenas para carga de estoque (sem impacto no caixa).',
+        nowIso
+      );
+    }
+
+    const auditTag = `[Baixa em lote ${formatIsoDateBr(safeSettleDate)}]`;
+    const mergedNotes = entry.notes
+      ? `${entry.notes} · ${auditTag}`.slice(0, 500)
+      : auditTag;
+
+    return {
+      ...entry,
+      status: 'paid',
+      paidAmount: fromCents(toCents(entry.amount)),
+      paidDate: safeSettleDate,
+      paymentMethod:
+        options.paymentMethod?.trim() || entry.paymentMethod || 'PIX',
+      notes: mergedNotes,
+      updatedAt: nowIso,
+    };
+  });
 }
 
 export interface FinancialSummaryMetrics {

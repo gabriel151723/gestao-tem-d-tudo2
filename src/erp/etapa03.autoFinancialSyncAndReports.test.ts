@@ -5,6 +5,7 @@ import type { PublicBidItem } from './biddingModule';
 import type { PurchaseInvoiceRecord } from './nfeXmlImporter';
 import type { ServiceOrderRecord } from './serviceOrderModule';
 import {
+  buildBatchOverdueSettlementEntries,
   buildReceivablesFromOrder,
   computePendingFinancialSyncBatch,
   getOrderEffectiveFinalTotal,
@@ -591,6 +592,83 @@ describe('Etapa 3 — Sincronização Financeira Automática & Consistência de 
     const r90 = resolveReportDateRange('last_90_days', undefined, lateEvening);
     assert.equal(r90.endDate, '2026-12-13');
     assert.equal(r90.startDate, '2026-09-15');
+  });
+
+  it('buildBatchOverdueSettlementEntries dá baixa em lote em NF-es vencidas sem ressuscitar no Sincronizar ERP', () => {
+    const overdueNfeInvoice = makeInvoice({
+      id: 'NFE-OLD-STOCK',
+      invoiceNumber: '9001',
+      issueDate: '2026-05-01',
+      totalAmount: 1200,
+      installments: [
+        { number: '001', dueDate: '2026-06-01', amount: 600 },
+        { number: '002', dueDate: '2026-07-01', amount: 600 },
+      ],
+    });
+    const nfePayables = planPurchaseInvoiceFinancialSync({
+      invoice: overdueNfeInvoice,
+      action: 'imported',
+      existingEntries: [],
+    }).upsert;
+    assert.equal(nfePayables.length, 2);
+
+    const otherOverdueManual: FinancialEntry = {
+      id: 'FIN-MAN-OLD',
+      type: 'payable',
+      status: 'pending',
+      category: 'despesa_fixa',
+      description: 'Aluguel antigo',
+      counterpartyName: 'Imobiliária',
+      issueDate: '2026-10-01',
+      dueDate: '2026-11-01',
+      amount: 500,
+      paidAmount: 0,
+      sourceType: 'manual',
+      createdAt: '2026-10-01T10:00:00.000Z',
+      updatedAt: '2026-10-01T10:00:00.000Z',
+    };
+
+    const allEntries = [...nfePayables, otherOverdueManual];
+
+    // 1) Modo carga de estoque: cancela somente NF-es vencidas sem afetar o caixa nem a despesa manual
+    const canceledNfes = buildBatchOverdueSettlementEntries(allEntries, {
+      scope: 'purchase_invoices',
+      action: 'cancel_stock_only',
+      todayIso: '2026-12-13',
+    });
+    assert.equal(canceledNfes.length, 2);
+    for (const item of canceledNfes) {
+      assert.equal(item.status, 'canceled');
+      assert.equal(item.paidAmount, 0);
+      assert.equal(item.paidDate, undefined);
+      const fsPayload = toFirestoreFinancialEntryPayload(item);
+      assert.equal('paidDate' in fsPayload, false);
+    }
+
+    // Sincronizar ERP NÃO deve ressuscitar as NF-es canceladas de carga de estoque
+    const pendingAfterCancel = computePendingFinancialSyncBatch({
+      orders: [],
+      purchaseInvoices: [overdueNfeInvoice],
+      bids: [],
+      serviceOrders: [],
+      existingEntries: [...canceledNfes, otherOverdueManual],
+    });
+    assert.equal(pendingAfterCancel.length, 0);
+
+    // 2) Modo quitar todas as vencidas: quita inclusive o título manual vencido
+    const settledAll = buildBatchOverdueSettlementEntries(allEntries, {
+      scope: 'all_overdue',
+      action: 'settle_paid',
+      settleDateIso: '2026-12-13',
+      paymentMethod: 'PIX',
+      todayIso: '2026-12-13',
+    });
+    assert.equal(settledAll.length, 3);
+    for (const item of settledAll) {
+      assert.equal(item.status, 'paid');
+      assert.equal(item.paidAmount, item.amount);
+      assert.equal(item.paidDate, '2026-12-13');
+    }
   });
 });
 

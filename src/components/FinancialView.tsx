@@ -39,6 +39,7 @@ import {
   FINANCIAL_PAYMENT_METHOD_OPTIONS,
   FINANCIAL_STATUS_LABELS,
   FINANCIAL_TYPE_LABELS,
+  buildBatchOverdueSettlementEntries,
   computeFinancialSummary,
   computeMonthlyCashFlowSeries,
   computePendingFinancialSyncBatch,
@@ -48,6 +49,8 @@ import {
   getTodayIsoDate,
   isFinancialEntryOverdue,
   validateFinancialEntryDraft,
+  type BatchOverdueAction,
+  type BatchOverdueScope,
   type FinancialCategory,
   type FinancialEntry,
   type FinancialEntryStatus,
@@ -157,6 +160,15 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isBatchOverdueOpen, setIsBatchOverdueOpen] = useState(false);
+  const [batchOverdueScope, setBatchOverdueScope] =
+    useState<BatchOverdueScope>('purchase_invoices');
+  const [batchOverdueAction, setBatchOverdueAction] =
+    useState<BatchOverdueAction>('cancel_stock_only');
+  const [batchSettleDate, setBatchSettleDate] = useState(getTodayIsoDate());
+  const [batchSettleMethod, setBatchSettleMethod] = useState('PIX');
+  const [batchOverdueError, setBatchOverdueError] = useState<string | null>(null);
+  const [isBatchSettling, setIsBatchSettling] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -168,6 +180,45 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
     () => computeFinancialSummary(entries, todayIso),
     [entries, todayIso]
   );
+
+  const overdueEntries = useMemo(
+    () => entries.filter((e) => isFinancialEntryOverdue(e, todayIso)),
+    [entries, todayIso]
+  );
+
+  const overduePurchaseEntries = useMemo(
+    () =>
+      overdueEntries.filter((e) => e.sourceType === 'purchase_invoice'),
+    [overdueEntries]
+  );
+
+  const batchPreviewEntries = useMemo(
+    () =>
+      buildBatchOverdueSettlementEntries(entries, {
+        scope: batchOverdueScope,
+        action: batchOverdueAction,
+        settleDateIso: batchSettleDate,
+        paymentMethod: batchSettleMethod,
+        todayIso,
+      }),
+    [
+      entries,
+      batchOverdueScope,
+      batchOverdueAction,
+      batchSettleDate,
+      batchSettleMethod,
+      todayIso,
+    ]
+  );
+
+  const batchPreviewRemainingTotal = useMemo(() => {
+    const ids = new Set(batchPreviewEntries.map((e) => e.id));
+    return fromCents(
+      entries
+        .filter((e) => ids.has(e.id))
+        .reduce((acc, e) => acc + toCents(getEntryRemainingAmount(e)), 0)
+    );
+  }, [entries, batchPreviewEntries]);
 
   const cashFlowSeries = useMemo(
     () => computeMonthlyCashFlowSeries(entries, 6),
@@ -245,6 +296,14 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
       if (!isSettling) setSettlingEntry(null);
     },
     disableEscape: isSettling,
+  });
+
+  const batchOverdueDialogRef = useAccessibleDialog<HTMLDivElement>({
+    isOpen: isBatchOverdueOpen,
+    onClose: () => {
+      if (!isBatchSettling) setIsBatchOverdueOpen(false);
+    },
+    disableEscape: isBatchSettling,
   });
 
   const showTempFeedback = (
@@ -474,6 +533,51 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
     }
   };
 
+  const openBatchOverdueModal = () => {
+    const hasOverdueNfes = overduePurchaseEntries.length > 0;
+    setBatchOverdueScope(hasOverdueNfes ? 'purchase_invoices' : 'all_overdue');
+    setBatchOverdueAction(hasOverdueNfes ? 'cancel_stock_only' : 'settle_paid');
+    setBatchSettleDate(getTodayIsoDate());
+    setBatchSettleMethod('PIX');
+    setBatchOverdueError(null);
+    setIsBatchOverdueOpen(true);
+  };
+
+  const handleConfirmBatchOverdue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBatchSettling) return;
+    const updatedEntries = buildBatchOverdueSettlementEntries(entries, {
+      scope: batchOverdueScope,
+      action: batchOverdueAction,
+      settleDateIso: batchSettleDate,
+      paymentMethod: batchSettleMethod,
+      todayIso,
+    });
+    if (updatedEntries.length === 0) {
+      setBatchOverdueError('Nenhum título vencido encontrado para este filtro.');
+      return;
+    }
+    setBatchOverdueError(null);
+    setIsBatchSettling(true);
+    try {
+      await onBatchCreateEntries(updatedEntries);
+      setIsBatchOverdueOpen(false);
+      showTempFeedback(
+        batchOverdueAction === 'cancel_stock_only'
+          ? `${updatedEntries.length} nota(s)/título(s) em atraso baixado(s) sem impacto no fluxo de caixa.`
+          : `${updatedEntries.length} nota(s)/título(s) em atraso quitado(s) com sucesso.`
+      );
+    } catch (err) {
+      setBatchOverdueError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Falha ao dar baixa em lote nos títulos vencidos.'
+      );
+    } finally {
+      setIsBatchSettling(false);
+    }
+  };
+
   const handleExportCsv = () => {
     const csv = generateFinancialCsv(filteredEntries);
     downloadCsvFile(
@@ -503,6 +607,22 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {overdueEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={openBatchOverdueModal}
+              data-testid="financial-batch-settle-overdue-btn"
+              className="px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-300 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>
+                {overduePurchaseEntries.length > 0
+                  ? `Baixar NF-es Vencidas (${overduePurchaseEntries.length})`
+                  : `Baixar Vencidas (${overdueEntries.length})`}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleSyncErp}
@@ -1485,6 +1605,207 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
                   className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 cursor-pointer"
                 >
                   {isSettling ? 'Registrando...' : 'Confirmar Baixa'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Baixa em Lote de Notas / Contas Vencidas */}
+      {isBatchOverdueOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Dar baixa em lote nas contas vencidas"
+        >
+          <div
+            ref={batchOverdueDialogRef}
+            tabIndex={-1}
+            className="bg-[#111827] border border-slate-700 rounded-xl w-full max-w-lg shadow-2xl"
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white">
+                Dar Baixa em Lote · Notas e Contas Vencidas
+              </h3>
+              <button
+                type="button"
+                onClick={() => !isBatchSettling && setIsBatchOverdueOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmBatchOverdue} className="p-5 space-y-4">
+              <div className="bg-[#0B0F17] border border-slate-800 rounded-lg p-3.5 space-y-1.5 text-xs">
+                <div className="text-slate-200 font-semibold">
+                  Resumo atual de atrasos no Financeiro
+                </div>
+                <div className="text-slate-400 font-mono tabular-nums">
+                  NF-es (XML importadas):{' '}
+                  <strong className="text-amber-300">
+                    {overduePurchaseEntries.length} título(s)
+                  </strong>{' '}
+                  · Total vencido geral:{' '}
+                  <strong className="text-white">
+                    {overdueEntries.length} título(s)
+                  </strong>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  1. Quais títulos baixar?
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#0B0F17] border border-slate-700/80 cursor-pointer hover:border-amber-500/50">
+                    <input
+                      type="radio"
+                      name="batchOverdueScope"
+                      checked={batchOverdueScope === 'purchase_invoices'}
+                      onChange={() => setBatchOverdueScope('purchase_invoices')}
+                      disabled={overduePurchaseEntries.length === 0}
+                      className="mt-0.5 accent-amber-500"
+                    />
+                    <div className="text-xs">
+                      <div className="font-semibold text-white">
+                        Apenas NF-es / Notas Fiscais importadas em atraso (
+                        {overduePurchaseEntries.length})
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Seleciona somente os títulos gerados por XML de NF-e vencidos.
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#0B0F17] border border-slate-700/80 cursor-pointer hover:border-amber-500/50">
+                    <input
+                      type="radio"
+                      name="batchOverdueScope"
+                      checked={batchOverdueScope === 'all_overdue'}
+                      onChange={() => setBatchOverdueScope('all_overdue')}
+                      className="mt-0.5 accent-amber-500"
+                    />
+                    <div className="text-xs">
+                      <div className="font-semibold text-white">
+                        Todas as contas em atraso ({overdueEntries.length})
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Inclui NF-es e quaisquer outros lançamentos vencidos em aberto.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  2. Como registrar a baixa?
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#0B0F17] border border-slate-700/80 cursor-pointer hover:border-emerald-500/50">
+                    <input
+                      type="radio"
+                      name="batchOverdueAction"
+                      checked={batchOverdueAction === 'cancel_stock_only'}
+                      onChange={() => setBatchOverdueAction('cancel_stock_only')}
+                      className="mt-0.5 accent-emerald-500"
+                    />
+                    <div className="text-xs">
+                      <div className="font-semibold text-emerald-300">
+                        Baixar / Zerar sem afetar o Caixa (Recomendado p/ carga de estoque)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Remove as notas da lista de vencidas e mantém o estoque intacto, sem somar saída falsa no Fluxo de Caixa.
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#0B0F17] border border-slate-700/80 cursor-pointer hover:border-emerald-500/50">
+                    <input
+                      type="radio"
+                      name="batchOverdueAction"
+                      checked={batchOverdueAction === 'settle_paid'}
+                      onChange={() => setBatchOverdueAction('settle_paid')}
+                      className="mt-0.5 accent-emerald-500"
+                    />
+                    <div className="text-xs">
+                      <div className="font-semibold text-white">
+                        Marcar como Pagas / Quitadas (Lança saída no Caixa)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Registra o pagamento integral na data escolhida e contabiliza no Saldo Realizado.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {batchOverdueAction === 'settle_paid' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Data da Baixa
+                    </label>
+                    <input
+                      type="date"
+                      value={batchSettleDate}
+                      onChange={(e) => setBatchSettleDate(e.target.value)}
+                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-emerald-500"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Forma de Pagamento
+                    </label>
+                    <select
+                      value={batchSettleMethod}
+                      onChange={(e) => setBatchSettleMethod(e.target.value)}
+                      className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                    >
+                      {FINANCIAL_PAYMENT_METHOD_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-amber-950/30 border border-amber-500/30 rounded-lg px-3.5 py-2.5 text-xs text-amber-200 font-mono tabular-nums">
+                Serão atualizados{' '}
+                <strong>{batchPreviewEntries.length} título(s)</strong>{' '}
+                totalizando{' '}
+                <strong>{formatCurrencyBRL(batchPreviewRemainingTotal)}</strong>{' '}
+                em aberto. O estoque das peças não será alterado.
+              </div>
+
+              {batchOverdueError && (
+                <div className="bg-rose-950/60 border border-rose-700/70 rounded-lg px-3.5 py-2 text-xs text-rose-200">
+                  {batchOverdueError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsBatchOverdueOpen(false)}
+                  disabled={isBatchSettling}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isBatchSettling || batchPreviewEntries.length === 0}
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 cursor-pointer"
+                >
+                  {isBatchSettling
+                    ? 'Aplicando baixa em lote...'
+                    : `Confirmar Baixa (${batchPreviewEntries.length})`}
                 </button>
               </div>
             </form>
