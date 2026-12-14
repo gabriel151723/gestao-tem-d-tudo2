@@ -37,6 +37,7 @@ import {
 interface ProductFormViewProps {
   editingProduct: Product | null;
   nextAutoCode: string;
+  canEditInternalCosts?: boolean;
   isSaving?: boolean;
   saveError?: string | null;
   onSaveProduct: (productData: {
@@ -77,6 +78,7 @@ function formatDecimalInputBR(value: number | undefined): string {
 export const ProductFormView: React.FC<ProductFormViewProps> = ({
   editingProduct,
   nextAutoCode,
+  canEditInternalCosts = true,
   isSaving = false,
   saveError = null,
   onSaveProduct,
@@ -498,6 +500,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                 </select>
               </div>
 
+              {canEditInternalCosts && (
               <div className="sm:col-span-3">
                 <label
                   htmlFor="form-cost-price-input"
@@ -527,6 +530,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
                   </p>
                 )}
               </div>
+              )}
 
               <div className="sm:col-span-3">
                 <label
@@ -559,7 +563,7 @@ export const ProductFormView: React.FC<ProductFormViewProps> = ({
               </div>
             </div>
 
-            {pricingPreview && (
+            {canEditInternalCosts && pricingPreview && (
               <div
                 data-testid="product-form-margin-preview"
                 className={`rounded-lg px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 border ${

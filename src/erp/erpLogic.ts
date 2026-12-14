@@ -131,8 +131,11 @@ export const ORDER_STATUSES: OrderStatus[] = [
 ];
 
 /**
- * Estrutura exata exigida pela coleção "products" do Firestore
- * (banco compartilhado com a Landing Page: ai-studio-mangueirasengenh-32e9732f-8e30-4eaf-bc45-b518026cd7f1)
+ * Estrutura exata exigida pela coleção pública "products" do Firestore
+ * (banco compartilhado com a Landing Page: ai-studio-mangueirasengenh-32e9732f-8e30-4eaf-bc45-b518026cd7f1).
+ *
+ * SEGURANÇA (Missão 02): `costPrice` NÃO faz parte deste contrato público.
+ * Custos internos existem exclusivamente na coleção privada `/product_internal_costs/{productId}`.
  */
 export interface FirestoreProductPayload {
   id: string;
@@ -145,7 +148,6 @@ export interface FirestoreProductPayload {
   stock: number;
   demo: boolean;
   madeToOrder?: boolean;
-  costPrice?: number;
   referencePrice?: number;
   brand?: string;
   ncm?: string;
@@ -156,7 +158,33 @@ export interface FirestoreProductPayload {
   fiscalUnit?: string;
 }
 
+export const PUBLIC_PRODUCT_ALLOWED_KEYS = [
+  'id',
+  'sku',
+  'name',
+  'oem',
+  'category',
+  'system',
+  'application',
+  'stock',
+  'demo',
+  'madeToOrder',
+  'referencePrice',
+  'brand',
+  'ncm',
+  'cest',
+  'fiscalOrigin',
+  'defaultCsosn',
+  'defaultCfop',
+  'fiscalUnit',
+] as const;
+
 export interface Product extends FirestoreProductPayload {
+  /**
+   * Custo interno de fornecedor hidratado EXCLUSIVAMENTE em memória a partir da
+   * coleção administrativa `/product_internal_costs/{productId}` (nunca de `/products`).
+   */
+  costPrice?: number;
   stockStatus?: StockStatus;
   referencePrice?: number;
   vehicleModel: string;
@@ -710,8 +738,8 @@ export function toFirestoreProductPayload(
       payload.cest = cleanCest;
     }
   }
-  if (typeof input.fiscalOrigin === 'string') {
-    const cleanOrig = input.fiscalOrigin.trim();
+  if (input.fiscalOrigin != null) {
+    const cleanOrig = String(input.fiscalOrigin).trim();
     if (/^[0-8]$/.test(cleanOrig)) {
       payload.fiscalOrigin = cleanOrig;
     }
@@ -736,6 +764,69 @@ export function toFirestoreProductPayload(
   }
 
   return payload;
+}
+
+/**
+ * Higieniza qualquer documento bruto lido de `/products/{docId}` antes de regravá-lo
+ * (ex.: baixa/estorno atômico de estoque ou limpeza de migração Etapa 2),
+ * garantindo que `costPrice` e quaisquer campos fora da allowlist pública sejam
+ * removidos antes da escrita no Firestore.
+ */
+export function sanitizePublicProductDocForFirestore(
+  docId: string,
+  raw: Record<string, unknown>,
+  overrides?: { stock?: number }
+): FirestoreProductPayload {
+  const normalized = normalizeFirestoreProduct(docId, raw, {
+    includeLegacyCostPrice: false,
+  });
+  return toFirestoreProductPayload({
+    ...normalized,
+    id: sanitizeDocumentId(String(raw.id || docId)).slice(0, 128),
+    ...(overrides?.stock !== undefined ? { stock: overrides.stock } : {}),
+  });
+}
+
+/**
+ * Mescla produtos públicos de `/products` com o mapa de custos privados lido
+ * EXCLUSIVAMENTE da coleção administrativa `/product_internal_costs/{productId}`.
+ * Qualquer eventual `costPrice` residual no objeto de entrada público é descartado.
+ */
+export function mergeProductsWithPrivateCosts(
+  publicProducts: Product[],
+  privateProductCosts: Record<string, number>
+): Product[] {
+  return publicProducts.map((prod) => {
+    const privateCost =
+      privateProductCosts[prod.id] ?? privateProductCosts[prod.sku];
+    const hasValidPrivateCost =
+      typeof privateCost === 'number' &&
+      Number.isFinite(privateCost) &&
+      privateCost >= 0;
+
+    if (hasValidPrivateCost) {
+      const safeCost = fromCents(toCents(privateCost));
+      return prod.costPrice === safeCost ? prod : { ...prod, costPrice: safeCost };
+    }
+
+    if ('costPrice' in prod) {
+      const { costPrice: _discarded, ...cleanProduct } = prod;
+      return cleanProduct;
+    }
+    return prod;
+  });
+}
+
+/**
+ * Remove `costPrice` antes de armazenar ou carregar o cache local de produtos públicos
+ * (`localStorage`), evitando persistir custos confidenciais fora do estado autenticado.
+ */
+export function stripCostPriceFromProductsCache(products: Product[]): Product[] {
+  return products.map((prod) => {
+    if (!('costPrice' in prod)) return prod;
+    const { costPrice: _discarded, ...cleanProduct } = prod;
+    return cleanProduct;
+  });
 }
 
 export interface FirestoreProductInternalCostPayload {
@@ -811,7 +902,8 @@ export function getEstimatedProductUnitValue(product: Partial<Product>): number 
 
 export function normalizeFirestoreProduct(
   docId: string,
-  raw: Record<string, unknown>
+  raw: Record<string, unknown>,
+  options?: { includeLegacyCostPrice?: boolean }
 ): Product {
   const stockNum = roundQuantity(Math.max(0, Number(raw.stock ?? 0) || 0), 4);
   const id = String(raw.id || docId);
@@ -848,7 +940,16 @@ export function normalizeFirestoreProduct(
       ? formatChassis(raw.chassis)
       : decoded.chassis;
 
-  const rawCostPrice = Number(raw.costPrice);
+  // SEGURANÇA (Missão 02): leituras da coleção pública `/products` ignoram `raw.costPrice`
+  // por padrão. O custo interno só é lido aqui quando explicitamente solicitado na
+  // restauração de backups administrativos (`includeLegacyCostPrice: true`).
+  const rawCostPrice =
+    options?.includeLegacyCostPrice === true &&
+    raw.costPrice !== undefined &&
+    raw.costPrice !== null &&
+    raw.costPrice !== ''
+      ? Number(raw.costPrice)
+      : Number.NaN;
   const costPrice =
     Number.isFinite(rawCostPrice) && rawCostPrice >= 0
       ? fromCents(toCents(rawCostPrice))
@@ -869,8 +970,8 @@ export function normalizeFirestoreProduct(
   const cest = cestDigits.length === 7 ? cestDigits : undefined;
 
   const fiscalOrigin =
-    typeof raw.fiscalOrigin === 'string' && /^[0-8]$/.test(raw.fiscalOrigin.trim())
-      ? raw.fiscalOrigin.trim()
+    raw.fiscalOrigin != null && /^[0-8]$/.test(String(raw.fiscalOrigin).trim())
+      ? String(raw.fiscalOrigin).trim()
       : undefined;
 
   const csosnDigits =
@@ -906,7 +1007,7 @@ export function normalizeFirestoreProduct(
     ...(brand ? { brand } : {}),
     ...(ncm ? { ncm } : {}),
     ...(cest ? { cest } : {}),
-    ...(fiscalOrigin ? { fiscalOrigin } : {}),
+    ...(fiscalOrigin != null ? { fiscalOrigin } : {}),
     ...(defaultCsosn ? { defaultCsosn } : {}),
     ...(defaultCfop ? { defaultCfop } : {}),
     ...(fiscalUnit ? { fiscalUnit } : {}),
@@ -4310,7 +4411,9 @@ export function parseAndValidateErpBackupJson(
     const name = String(obj.name || '').trim();
     if (!sku || !name) continue;
 
-    restoredProducts.push(normalizeFirestoreProduct(sku, obj));
+    restoredProducts.push(
+      normalizeFirestoreProduct(sku, obj, { includeLegacyCostPrice: true })
+    );
   }
 
   const restoredOrders: Order[] = [];

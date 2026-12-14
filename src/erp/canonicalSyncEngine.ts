@@ -48,6 +48,7 @@ import {
   ensureQuoteLineId,
   roundQuantity,
 } from './pricingAndWhatsApp';
+import { sanitizePublicProductDocForFirestore } from './erpLogic';
 
 export type CanonicalCollectionName =
   | 'solicitacoes_orcamento'
@@ -1281,10 +1282,11 @@ export async function executeCanonicalStatusTransition(
 
               stockUpdates.push({
                 docId: demand.productId,
-                payload: {
-                  ...prodRaw,
-                  stock: newStock,
-                },
+                payload: sanitizePublicProductDocForFirestore(
+                  demand.productId,
+                  prodRaw,
+                  { stock: newStock }
+                ) as unknown as Record<string, unknown>,
               });
 
               ledgerLines.push({
@@ -1430,10 +1432,11 @@ export async function executeCanonicalStatusTransition(
 
             stockUpdates.push({
               docId: revItem.productId,
-              payload: {
-                ...prodRaw,
-                stock: newStock,
-              },
+              payload: sanitizePublicProductDocForFirestore(
+                revItem.productId,
+                prodRaw,
+                { stock: newStock }
+              ) as unknown as Record<string, unknown>,
             });
 
             reversalLedgerLines.push({

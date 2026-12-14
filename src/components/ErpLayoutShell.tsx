@@ -30,11 +30,17 @@ import type { UserSoundSettings } from '../erp/erpLogic';
 import type { ActiveTab } from '../hooks/useErpNavigation';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { PWAInstallButton, OfflineIndicator } from './PWAInstallButton';
+import {
+  canAccessTab,
+  ERP_ROLES_METADATA,
+  type ErpRole,
+} from '../erp/rbac';
 
 export interface ErpLayoutShellProps {
   activeTab: ActiveTab;
   viewTitle: string;
   currentUser: User;
+  currentUserRole?: ErpRole;
   firestoreConnected: boolean;
   lastSyncTime: string;
   activeOrdersCount: number;
@@ -80,6 +86,7 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   activeTab,
   viewTitle,
   currentUser,
+  currentUserRole = 'proprietario',
   firestoreConnected,
   lastSyncTime,
   activeOrdersCount,
@@ -127,6 +134,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
     activeTab === 'events' ||
     activeTab === 'contract';
 
+  const roleMeta = ERP_ROLES_METADATA[currentUserRole];
+  const allowTab = (tab: ActiveTab) => canAccessTab(currentUserRole, tab);
+
   const mobileDrawerRef = useAccessibleDialog<HTMLDivElement>({
     isOpen: isMobileMenuOpen,
     onClose: () => onToggleMobileMenu(false),
@@ -158,6 +168,7 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
         </span>
       </button>
 
+      {allowTab('orders') && (
       <button
         type="button"
         onClick={() => onNavigateTab('orders')}
@@ -206,7 +217,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           </span>
         </span>
       </button>
+      )}
 
+      {allowTab('history') && (
       <button
         type="button"
         onClick={() => onNavigateTab('history')}
@@ -237,7 +250,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           {historyOrdersCount}
         </span>
       </button>
+      )}
 
+      {allowTab('workshop') && (
       <button
         type="button"
         onClick={() => onNavigateTab('workshop')}
@@ -263,7 +278,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           {openServiceOrdersCount}
         </span>
       </button>
+      )}
 
+      {allowTab('finance') && (
       <button
         type="button"
         onClick={() => onNavigateTab('finance')}
@@ -291,7 +308,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           </span>
         )}
       </button>
+      )}
 
+      {allowTab('reports') && (
       <button
         type="button"
         onClick={() => onNavigateTab('reports')}
@@ -308,7 +327,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           <span className="truncate">Relatórios &amp; Lucro</span>
         </span>
       </button>
+      )}
 
+      {allowTab('bidding') && (
       <button
         type="button"
         onClick={() => onNavigateTab('bidding')}
@@ -349,7 +370,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           </span>
         </span>
       </button>
+      )}
 
+      {allowTab('purchases') && (
       <button
         type="button"
         onClick={() => onNavigateTab('purchases')}
@@ -377,7 +400,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           {purchaseInvoicesCount}
         </span>
       </button>
+      )}
 
+      {allowTab('cadastros') && (
       <button
         type="button"
         onClick={() => onNavigateTab('cadastros')}
@@ -407,7 +432,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           {productsCount + servicesCount + cadastrosCount}
         </span>
       </button>
+      )}
 
+      {allowTab('settings') && (
       <button
         type="button"
         onClick={() => onNavigateTab('settings')}
@@ -449,6 +476,7 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           </span>
         </span>
       </button>
+      )}
     </nav>
   );
 
@@ -468,6 +496,7 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
         </p>
       </div>
 
+      {allowTab('orders') && (
       <button
         type="button"
         data-testid={
@@ -479,7 +508,9 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
         <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
         <span>Orçamentos em Aberto ({activeOrdersCount})</span>
       </button>
+      )}
 
+      {allowTab('settings') && (
       <button
         type="button"
         data-testid={
@@ -491,12 +522,21 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
         <ShieldCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
         <span>Backups em Nuvem (14d)</span>
       </button>
+      )}
 
       <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-[11px] font-semibold text-slate-200 truncate">
-            {currentUser.displayName || 'Administrador'}
-          </p>
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <p className="text-[11px] font-semibold text-slate-200 truncate">
+              {currentUser.displayName || roleMeta.shortLabel}
+            </p>
+            <span
+              data-testid={isMobileDrawer ? 'mobile-user-role-badge' : 'sidebar-user-role-badge'}
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold shrink-0 ${roleMeta.badgeClass}`}
+            >
+              {roleMeta.shortLabel}
+            </span>
+          </div>
           <p className="text-[10px] font-mono text-slate-400 truncate">
             {currentUser.email}
           </p>
@@ -701,7 +741,8 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
               </span>
             </button>
 
-            {/* Atalho para Aba de Configurações & Backups */}
+            {/* Atalho para Aba de Configurações & Backups (somente cargos autorizados) */}
+            {allowTab('settings') && (
             <button
               type="button"
               data-testid="open-user-settings-btn"
@@ -719,13 +760,15 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
               />
               <span className="hidden md:inline">Configurações</span>
             </button>
+            )}
 
+            {(allowTab('orders') || allowTab('form')) && (
             <button
               type="button"
               data-testid="header-new-product-btn"
-              onClick={onOpenQuickNewQuote || onOpenNewProduct}
+              onClick={allowTab('orders') && onOpenQuickNewQuote ? onOpenQuickNewQuote : onOpenNewProduct}
               aria-label={
-                onOpenQuickNewQuote
+                allowTab('orders') && onOpenQuickNewQuote
                   ? 'Registrar novo orçamento'
                   : 'Cadastrar nova peça'
               }
@@ -733,9 +776,10 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
             >
               <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">
-                {onOpenQuickNewQuote ? 'Novo Orçamento' : 'Nova Peça'}
+                {allowTab('orders') && onOpenQuickNewQuote ? 'Novo Orçamento' : 'Nova Peça'}
               </span>
             </button>
+            )}
           </div>
         </header>
 

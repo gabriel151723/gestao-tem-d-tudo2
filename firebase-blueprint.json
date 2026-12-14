@@ -2,7 +2,7 @@
   "entities": {
     "Product": {
       "title": "Product",
-      "description": "Peça automotiva ou hidráulica cadastrada no Catálogo e Controle de Estoque do ERP.",
+      "description": "Peça automotiva ou hidráulica pública cadastrada no Catálogo e Controle de Estoque (/products). Não armazena custos internos de fornecedor (isolados exclusivamente em /product_internal_costs/{productId}).",
       "type": "object",
       "properties": {
         "id": {
@@ -59,10 +59,6 @@
         "madeToOrder": {
           "type": "boolean",
           "description": "Indica se a peça é vendida sob encomenda (não exige nem baixa estoque físico)."
-        },
-        "costPrice": {
-          "type": "number",
-          "description": "Campo legado opcional mantido apenas por retrocompatibilidade; novos custos internos são gravados exclusivamente na coleção privada product_internal_costs."
         },
         "referencePrice": {
           "type": "number",
@@ -574,26 +570,44 @@
         },
         "role": {
           "type": "string",
-          "description": "Papel administrativo autorizado.",
+          "description": "Cargo RBAC autorizado do usuário no ERP.",
           "enum": [
-            "admin"
+            "proprietario",
+            "gerente",
+            "vendedor",
+            "estoquista",
+            "mecanico",
+            "financeiro",
+            "licitacoes"
           ]
         },
         "displayName": {
           "type": "string",
-          "description": "Nome ou apelido amigável do administrador (ex.: Pai / Sócio).",
+          "description": "Nome ou apelido amigável do operador.",
           "minLength": 1,
           "maxLength": 120
         },
         "addedAt": {
           "type": "string",
-          "description": "Data e hora ISO de criação da autorização administrativa.",
+          "description": "Data e hora ISO de criação da autorização.",
           "minLength": 1,
           "maxLength": 80
         },
         "addedByEmail": {
           "type": "string",
-          "description": "E-mail do administrador principal que autorizou este acesso.",
+          "description": "E-mail do proprietário que autorizou este acesso.",
+          "minLength": 5,
+          "maxLength": 200
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Data e hora ISO da última alteração de cargo.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "description": "E-mail do proprietário que realizou a última alteração de cargo.",
           "minLength": 5,
           "maxLength": 200
         }
@@ -603,6 +617,50 @@
         "email",
         "role"
       ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro imutável (append-only) da trilha de auditoria do ERP em /audit_logs/{logId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "actorRole": {
+          "type": "string",
+          "enum": ["proprietario", "gerente", "vendedor", "estoquista", "mecanico", "financeiro", "licitacoes"]
+        },
+        "createdAt": { "type": "string", "description": "Timestamp de servidor (request.time)." },
+        "createdAtClientIso": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Estoque", "Produtos", "Orçamentos", "Sistema"] },
+        "operation": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entity": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "recordId": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "previousValue": { "type": "string", "maxLength": 2000 },
+        "newValue": { "type": "string", "maxLength": 2000 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "reference": { "type": "string", "maxLength": 120 },
+        "delta": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["id", "actorUid", "actorEmail", "actorRole", "createdAt", "createdAtClientIso", "category", "operation", "entity", "recordId", "action", "description"]
+    },
+    "MigrationSnapshot": {
+      "title": "MigrationSnapshot",
+      "description": "Snapshot SHA-256 imutável gravado antes de escritas de migração de custos em /migration_snapshots/{snapshotId}.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "number" },
+        "snapshotId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "stage": { "type": "string", "enum": ["stage1_copy_to_private", "stage2_strip_public_cost"] },
+        "createdAtIso": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 5, "maxLength": 200 },
+        "checksum": { "type": "string", "pattern": "^sha256-[0-9a-f]{64}$" },
+        "payloadJson": { "type": "string", "minLength": 2, "maxLength": 900000 }
+      },
+      "required": ["schemaVersion", "snapshotId", "stage", "createdAtIso", "actorUid", "checksum", "payloadJson"]
     },
     "ErpProductCounter": {
       "title": "ErpProductCounter",
@@ -1959,6 +2017,18 @@
         "$ref": "#/entities/SupplierProductLink"
       },
       "description": "Memória administrativa que relaciona código do fornecedor (XML) à peça interna e ao fator de conversão para compras futuras sem retrabalho."
+    },
+    "/audit_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLog"
+      },
+      "description": "Trilha de auditoria imutável (append-only) com autoria vinculada ao UID autenticado e timestamp de servidor."
+    },
+    "/migration_snapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "#/entities/MigrationSnapshot"
+      },
+      "description": "Snapshots criptográficos SHA-256 imutáveis gravados antes de execuções de migração de custos."
     }
   }
 }

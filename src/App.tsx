@@ -17,6 +17,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   limit,
   setDoc,
   deleteDoc,
@@ -42,6 +43,12 @@ import {
   OperationType,
   type User,
 } from './firebase';
+import {
+  createPdfEmissionEventPayload,
+  type CanonicalProposalSaveOutcome,
+  type QuotePdfEmissionRecord,
+  type ServerConfirmedQuoteFetchOutcome,
+} from './erp/quotePdfIntegrity';
 import {
   PRODUCTS_STORAGE_KEY,
   DELETED_PRODUCTS_STORAGE_KEY,
@@ -69,6 +76,8 @@ import {
   toFirestoreProductPayload,
   toFirestoreProductInternalCostPayload,
   normalizeFirestoreProduct,
+  mergeProductsWithPrivateCosts,
+  stripCostPriceFromProductsCache,
   normalizeFirestoreOrder,
   normalizeSolicitacaoOrcamento,
   convertSolicitacaoToOrderForPricing,
@@ -384,10 +393,30 @@ import {
   listAuthorizedAdmins,
   revokeAdminInFirestore,
   translateFirebaseAuthError,
+  updateAdminRoleInFirestore,
   validateAdminRegistrationInput,
   verifyUserAdminAuthorization,
   type AdminUserRecord,
 } from './erp/adminAccessService';
+import {
+  ERP_ROLES_METADATA,
+  canAccessTab,
+  canEditInternalCosts,
+  canManageBackups,
+  canManageUsers,
+  canViewAuditLogs,
+  canViewInternalCosts,
+  getAllowedFirestoreSubscriptions,
+  getDefaultTabForRole,
+  type ErpRole,
+} from './erp/rbac';
+import {
+  auditLogRecordToSystemEvent,
+  subscribeImmutableAuditLogs,
+  writeImmutableAuditLog,
+  type AuditOperation,
+} from './erp/auditLogService';
+import type { EnrichedAuditEvent } from './components/EventLogView';
 
 export default function App() {
   const {
@@ -415,6 +444,17 @@ export default function App() {
     'signed_out' | 'verifying' | 'authorized' | 'unverified_email' | 'unauthorized'
   >('signed_out');
   const [isPrimaryAdmin, setIsPrimaryAdmin] = useState<boolean>(false);
+  const [currentUserRole, setCurrentUserRole] = useState<ErpRole>('vendedor');
+  const [cloudAuditEvents, setCloudAuditEvents] = useState<EnrichedAuditEvent[]>(
+    []
+  );
+  const [cloudAuditConnected, setCloudAuditConnected] =
+    useState<boolean>(false);
+  const currentUserRef = useRef<User | null>(null);
+  const currentUserRoleRef = useRef<ErpRole>('vendedor');
+  const authAccessStateRef = useRef<
+    'signed_out' | 'verifying' | 'authorized' | 'unverified_email' | 'unauthorized'
+  >('signed_out');
   const [rememberDevice, setRememberDevice] = useState<boolean>(() => {
     try {
       return localStorage.getItem('tem_de_tudo_remember_device') !== 'false';
@@ -438,6 +478,25 @@ export default function App() {
   const [firestoreErrorBanner, setFirestoreErrorBanner] = useState<
     string | null
   >(null);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
+  useEffect(() => {
+    currentUserRoleRef.current = currentUserRole;
+  }, [currentUserRole]);
+
+  useEffect(() => {
+    authAccessStateRef.current = authAccessState;
+  }, [authAccessState]);
+
+  useEffect(() => {
+    if (authAccessState !== 'authorized') return;
+    if (!canAccessTab(currentUserRole, activeTab)) {
+      navigateToTab(getDefaultTabForRole(currentUserRole));
+    }
+  }, [authAccessState, currentUserRole, activeTab, navigateToTab]);
 
   const handleChangeRememberDevice = (next: boolean) => {
     setRememberDevice(next);
@@ -467,7 +526,11 @@ export default function App() {
           activeUser,
           session.tokenEmailVerified
         );
+        const resolvedRole: ErpRole =
+          check.role ||
+          (check.isPrimaryAdmin ? 'proprietario' : 'vendedor');
         setIsPrimaryAdmin(check.isPrimaryAdmin);
+        setCurrentUserRole(resolvedRole);
         setAuthAccessState(check.status);
         return {
           status: check.status,
@@ -479,6 +542,7 @@ export default function App() {
         const fallbackVerified = Boolean(user.emailVerified);
         if (isPrimaryAdminEmail(user.email) && fallbackVerified) {
           setIsPrimaryAdmin(true);
+          setCurrentUserRole('proprietario');
           setAuthAccessState('authorized');
           return {
             status: 'authorized' as const,
@@ -487,6 +551,7 @@ export default function App() {
           };
         } else {
           setIsPrimaryAdmin(false);
+          setCurrentUserRole('vendedor');
           const nextStatus = fallbackVerified
             ? ('unauthorized' as const)
             : ('unverified_email' as const);
@@ -520,7 +585,11 @@ export default function App() {
       if (!user) {
         setAuthAccessState('signed_out');
         setIsPrimaryAdmin(false);
+        setCurrentUserRole('vendedor');
         setAdminsList([]);
+        setCloudAuditEvents([]);
+        setCloudAuditConnected(false);
+        setPrivateProductCosts({});
         setSecuritySettingsDoc(null);
         setFirestoreConnected(false);
         setFirestoreErrorBanner(null);
@@ -638,6 +707,10 @@ export default function App() {
   const handleSignOut = async () => {
     try {
       await signOutFromFirebase();
+      setCurrentUserRole('vendedor');
+      setPrivateProductCosts({});
+      setCloudAuditEvents([]);
+      setCloudAuditConnected(false);
       setFirestoreConnected(false);
       setFirestoreErrorBanner(null);
       setAuthError(null);
@@ -647,14 +720,16 @@ export default function App() {
     }
   };
 
-  // Cache local apenas para leitura rápida inicial; fonte oficial é sempre o Firestore
+  // Cache local apenas para leitura rápida inicial (sempre sem costPrice); fonte oficial é sempre o Firestore
   const [rawProducts, setRawProducts] = useState<Product[]>(() => {
     try {
       const saved = localStorage.getItem(PRODUCTS_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          const realProducts = filterOutDemoProducts(parsed);
+          const realProducts = stripCostPriceFromProductsCache(
+            filterOutDemoProducts(parsed)
+          );
           if (realProducts.length !== parsed.length) {
             localStorage.setItem(
               PRODUCTS_STORAGE_KEY,
@@ -678,19 +753,16 @@ export default function App() {
     Record<string, number>
   >({});
 
-  const products = useMemo<Product[]>(() => {
-    if (Object.keys(privateProductCosts).length === 0) return rawProducts;
-    return rawProducts.map((prod) => {
-      const privateCost =
-        privateProductCosts[prod.id] ?? privateProductCosts[prod.sku];
-      if (typeof privateCost === 'number' && Number.isFinite(privateCost)) {
-        return prod.costPrice === privateCost
-          ? prod
-          : { ...prod, costPrice: privateCost };
-      }
-      return prod;
-    });
-  }, [rawProducts, privateProductCosts]);
+  // Hidrata `costPrice` EXCLUSIVAMENTE a partir da coleção privada `product_internal_costs`
+  // e somente para cargos com permissão RBAC de leitura de custos internos.
+  const products = useMemo<Product[]>(
+    () =>
+      mergeProductsWithPrivateCosts(
+        rawProducts,
+        canViewInternalCosts(currentUserRole) ? privateProductCosts : {}
+      ),
+    [rawProducts, privateProductCosts, currentUserRole]
+  );
 
   const [productCodeLastNumber, setProductCodeLastNumber] = useState<number>(
     () => {
@@ -1231,6 +1303,12 @@ export default function App() {
       description: string;
       reference?: string;
       delta?: string;
+      operation?: AuditOperation | string;
+      entity?: string;
+      recordId?: string;
+      previousValue?: unknown;
+      newValue?: unknown;
+      reason?: string;
     }) => {
       const newEvt = createSystemEvent(params);
       setEvents((prev) => {
@@ -1248,6 +1326,60 @@ export default function App() {
         }
         return prunedEvents;
       });
+
+      const actorUser = currentUserRef.current;
+      const actorRole = currentUserRoleRef.current;
+      if (
+        actorUser &&
+        actorUser.emailVerified &&
+        authAccessStateRef.current === 'authorized'
+      ) {
+        const inferredEntity =
+          params.entity ||
+          (params.category === 'Produtos'
+            ? 'products'
+            : params.category === 'Estoque'
+              ? 'stock'
+              : params.category === 'Orçamentos'
+                ? 'solicitacoes_orcamento'
+                : 'system');
+        const inferredOperation =
+          params.operation ||
+          params.action
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '')
+            .slice(0, 64) ||
+          'system_event';
+
+        void writeImmutableAuditLog(db, {
+          actorUid: actorUser.uid,
+          actorEmail: actorUser.email || 'usuario@temdetudo.local',
+          actorRole,
+          category: params.category,
+          operation: inferredOperation,
+          entity: inferredEntity,
+          recordId: params.recordId || params.reference || newEvt.id,
+          action: params.action,
+          description: params.description,
+          ...(params.previousValue !== undefined
+            ? { previousValue: params.previousValue }
+            : {}),
+          ...(params.newValue !== undefined
+            ? { newValue: params.newValue }
+            : {}),
+          ...(params.reason ? { reason: params.reason } : {}),
+          ...(params.reference ? { reference: params.reference } : {}),
+          ...(params.delta ? { delta: params.delta } : {}),
+        }).catch((auditErr) => {
+          console.warn(
+            'Aviso: falha ao gravar trilha imutável em /audit_logs:',
+            auditErr
+          );
+        });
+      }
     },
     []
   );
@@ -1321,7 +1453,7 @@ export default function App() {
       !currentUser ||
       !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
-      !isPrimaryAdmin ||
+      !canManageUsers(currentUserRole) ||
       isUpdatingAuthCredential
     ) {
       setAdminsList([]);
@@ -1345,7 +1477,7 @@ export default function App() {
   }, [
     currentUser,
     authAccessState,
-    isPrimaryAdmin,
+    currentUserRole,
     isUpdatingAuthCredential,
     reportFirestoreError,
   ]);
@@ -1356,7 +1488,7 @@ export default function App() {
       !currentUser ||
       !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
-      !isPrimaryAdmin ||
+      !canManageUsers(currentUserRole) ||
       isUpdatingAuthCredential
     ) {
       setAdminsList([]);
@@ -1369,7 +1501,7 @@ export default function App() {
     authReady,
     currentUser,
     authAccessState,
-    isPrimaryAdmin,
+    currentUserRole,
     isUpdatingAuthCredential,
     activeTab,
     refreshAuthorizedAdmins,
@@ -1447,11 +1579,12 @@ export default function App() {
     displayName: string;
     email: string;
     password: string;
+    role: ErpRole;
   }): Promise<{ ok: boolean; message: string }> => {
-    if (!currentUser || !isPrimaryAdmin) {
+    if (!currentUser || !canManageUsers(currentUserRole)) {
       return {
         ok: false,
-        message: 'Apenas o administrador principal pode cadastrar novos acessos.',
+        message: 'Apenas o Proprietário pode cadastrar novos usuários e atribuir cargos.',
       };
     }
     const validation = validateAdminRegistrationInput({
@@ -1459,6 +1592,7 @@ export default function App() {
       email: params.email,
       password: params.password,
       requirePassword: true,
+      role: params.role,
     });
     if (!validation.valid) {
       return { ok: false, message: validation.error || 'Dados inválidos.' };
@@ -1470,10 +1604,11 @@ export default function App() {
         password: params.password,
         displayName: params.displayName,
       });
+      const roleLabel = ERP_ROLES_METADATA[params.role].label;
       await authorizeAdminInFirestore(db, {
         uid: created.uid,
         email: created.email,
-        role: 'admin',
+        role: params.role,
         displayName: params.displayName.trim(),
         addedAt: new Date().toISOString(),
         addedByEmail: currentUser.email || undefined,
@@ -1481,15 +1616,20 @@ export default function App() {
       await refreshAuthorizedAdmins();
       appendEvent({
         category: 'Sistema',
-        action: 'Novo Administrador Cadastrado e Autorizado',
-        description: `Acesso administrativo liberado para ${params.displayName.trim()} (${created.email}).`,
+        operation: 'user_authorized',
+        entity: 'admins',
+        recordId: created.uid,
+        action: `Novo Usuário Autorizado (${roleLabel})`,
+        description: `Acesso ao ERP liberado para ${params.displayName.trim()} (${created.email}) no cargo ${roleLabel}.`,
+        newValue: { email: created.email, role: params.role },
         reference: created.email,
+        delta: `Cargo: ${roleLabel}`,
       });
       return {
         ok: true,
         message: created.verificationEmailSent
-          ? `Acesso criado e autorizado para ${created.email}! Enviamos um link de confirmação para o e-mail cadastrado; ele deve clicar nesse link uma vez antes do primeiro login.`
-          : `Acesso criado e autorizado para ${created.email}! Peça para ele entrar e usar a opção de confirmar o e-mail na tela inicial.`,
+          ? `Acesso criado para ${created.email} como ${roleLabel}! Enviamos um link de confirmação para o e-mail cadastrado.`
+          : `Acesso criado para ${created.email} como ${roleLabel}! Peça para o usuário confirmar o e-mail na tela inicial.`,
       };
     } catch (error) {
       return {
@@ -1503,11 +1643,12 @@ export default function App() {
     displayName: string;
     email: string;
     uid: string;
+    role: ErpRole;
   }): Promise<{ ok: boolean; message: string }> => {
-    if (!currentUser || !isPrimaryAdmin) {
+    if (!currentUser || !canManageUsers(currentUserRole)) {
       return {
         ok: false,
-        message: 'Apenas o administrador principal pode autorizar novos acessos.',
+        message: 'Apenas o Proprietário pode autorizar novos acessos.',
       };
     }
     const validation = validateAdminRegistrationInput({
@@ -1516,16 +1657,18 @@ export default function App() {
       password: '',
       requirePassword: false,
       uid: params.uid,
+      role: params.role,
     });
     if (!validation.valid) {
       return { ok: false, message: validation.error || 'Dados inválidos.' };
     }
     try {
       const cleanEmail = params.email.trim().toLowerCase();
+      const roleLabel = ERP_ROLES_METADATA[params.role].label;
       await authorizeAdminInFirestore(db, {
         uid: params.uid.trim(),
         email: cleanEmail,
-        role: 'admin',
+        role: params.role,
         displayName: params.displayName.trim(),
         addedAt: new Date().toISOString(),
         addedByEmail: currentUser.email || undefined,
@@ -1533,16 +1676,78 @@ export default function App() {
       await refreshAuthorizedAdmins();
       appendEvent({
         category: 'Sistema',
-        action: 'Conta Google/Existente Autorizada como Admin',
-        description: `UID ${params.uid.trim()} (${cleanEmail}) adicionado à equipe administrativa.`,
+        operation: 'user_authorized',
+        entity: 'admins',
+        recordId: params.uid.trim(),
+        action: `Conta Existente Autorizada (${roleLabel})`,
+        description: `UID ${params.uid.trim()} (${cleanEmail}) adicionado à equipe no cargo ${roleLabel}.`,
+        newValue: { email: cleanEmail, role: params.role },
         reference: cleanEmail,
+        delta: `Cargo: ${roleLabel}`,
       });
       return {
         ok: true,
-        message: `Conta ${cleanEmail} autorizada com sucesso! O usuário já pode atualizar a tela ou entrar novamente.`,
+        message: `Conta ${cleanEmail} autorizada como ${roleLabel}! O usuário já pode atualizar a tela ou entrar novamente.`,
       };
     } catch (error) {
       const msg = reportFirestoreError(error, OperationType.WRITE, 'admins');
+      return { ok: false, message: msg };
+    }
+  };
+
+  const handleUpdateUserRole = async (params: {
+    uid: string;
+    email: string;
+    newRole: ErpRole;
+    reason?: string;
+    displayName?: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!currentUser || !canManageUsers(currentUserRole)) {
+      return {
+        ok: false,
+        message: 'Apenas o Proprietário pode alterar cargos de usuários.',
+      };
+    }
+    try {
+      const result = await updateAdminRoleInFirestore(db, {
+        actorUid: currentUser.uid,
+        actorRole: currentUserRole,
+        actorEmail: currentUser.email || PRIMARY_ADMIN_EMAIL,
+        targetUid: params.uid,
+        targetEmail: params.email,
+        newRole: params.newRole,
+        displayName: params.displayName,
+      });
+      await refreshAuthorizedAdmins();
+      const prevLabel =
+        !result.previousRole
+          ? 'Sem cargo anterior'
+          : result.previousRole === 'admin'
+            ? 'Admin Legado'
+            : ERP_ROLES_METADATA[result.previousRole].label;
+      const nextLabel = ERP_ROLES_METADATA[result.newRole].label;
+      appendEvent({
+        category: 'Sistema',
+        operation: 'role_changed',
+        entity: 'admins',
+        recordId: params.uid,
+        action: `Cargo Alterado: ${prevLabel} → ${nextLabel}`,
+        description: `Cargo de ${params.email} alterado de ${prevLabel} para ${nextLabel}.`,
+        previousValue: { email: params.email, role: result.previousRole },
+        newValue: { email: params.email, role: result.newRole },
+        reason: params.reason || 'Atualização administrativa de cargo RBAC',
+        reference: params.email,
+        delta: `${prevLabel} → ${nextLabel}`,
+      });
+      return {
+        ok: true,
+        message: `Cargo de ${params.email} atualizado para ${nextLabel} com registro na trilha de auditoria.`,
+      };
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : reportFirestoreError(error, OperationType.UPDATE, `admins/${params.uid}`);
       return { ok: false, message: msg };
     }
   };
@@ -1551,20 +1756,29 @@ export default function App() {
     uid: string,
     email: string
   ): Promise<{ ok: boolean; message: string }> => {
-    if (!currentUser || !isPrimaryAdmin) {
+    if (!currentUser || !canManageUsers(currentUserRole)) {
       return {
         ok: false,
-        message: 'Apenas o administrador principal pode remover acessos.',
+        message: 'Apenas o Proprietário pode remover acessos.',
       };
     }
     try {
-      await revokeAdminInFirestore(db, uid, email);
+      const existingMember = adminsList.find((m) => m.uid === uid);
+      await revokeAdminInFirestore(db, uid, email, currentUser.uid);
       await refreshAuthorizedAdmins();
       appendEvent({
         category: 'Sistema',
-        action: 'Acesso Administrativo Revogado',
-        description: `Permissão administrativa removida para ${email}.`,
+        operation: 'user_revoked',
+        entity: 'admins',
+        recordId: uid,
+        action: 'Acesso de Usuário Revogado',
+        description: `Permissão de acesso removida para ${email}.`,
+        previousValue: existingMember
+          ? { email, role: existingMember.role }
+          : { email },
+        newValue: null,
         reference: email,
+        delta: 'Acesso revogado',
       });
       return {
         ok: true,
@@ -1583,11 +1797,11 @@ export default function App() {
     newPassword: string,
     confirmPassword: string
   ): Promise<{ ok: boolean; message: string }> => {
-    if (!currentUser || !isPrimaryAdmin) {
+    if (!currentUser || !canManageUsers(currentUserRole)) {
       return {
         ok: false,
         message:
-          'Apenas o Administrador Principal pode alterar a senha de exclusão de orçamentos.',
+          'Apenas o Proprietário pode alterar a senha de exclusão de orçamentos.',
       };
     }
     const validation = validateNewDeletePassword(newPassword, confirmPassword);
@@ -1606,8 +1820,11 @@ export default function App() {
       setSecuritySettingsDoc(payload);
       appendEvent({
         category: 'Sistema',
+        operation: 'security_settings_updated',
+        entity: 'erp_metadata/security_settings',
+        recordId: 'security_settings',
         action: 'Senha de Exclusão de Orçamentos Atualizada',
-        description: `O administrador principal (${payload.updatedByEmail}) atualizou a senha necessária para apagar orçamentos.`,
+        description: `O proprietário (${payload.updatedByEmail}) atualizou a senha necessária para apagar orçamentos.`,
         reference: 'erp_metadata/security_settings',
       });
       return {
@@ -1630,6 +1847,7 @@ export default function App() {
       !currentUser ||
       !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
+      !canManageBackups(currentUserRole) ||
       isUpdatingAuthCredential
     ) {
       return;
@@ -1668,6 +1886,7 @@ export default function App() {
   }, [
     currentUser,
     authAccessState,
+    currentUserRole,
     isUpdatingAuthCredential,
     appendEvent,
     reportFirestoreError,
@@ -1679,6 +1898,7 @@ export default function App() {
       !currentUser ||
       !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
+      !canManageBackups(currentUserRole) ||
       isUpdatingAuthCredential
     ) {
       setCloudSnapshots([]);
@@ -1691,6 +1911,7 @@ export default function App() {
     authReady,
     currentUser,
     authAccessState,
+    currentUserRole,
     isUpdatingAuthCredential,
     refreshCloudSnapshots,
   ]);
@@ -1768,6 +1989,7 @@ export default function App() {
       !authReady ||
       !currentUser ||
       authAccessState !== 'authorized' ||
+      !canManageBackups(currentUserRole) ||
       !firestoreConnected ||
       !initialProductsLoadedRef.current ||
       !initialSolicitacoesLoadedRef.current ||
@@ -1793,6 +2015,7 @@ export default function App() {
     authReady,
     currentUser,
     authAccessState,
+    currentUserRole,
     firestoreConnected,
     products.length,
     orders.length,
@@ -1976,6 +2199,9 @@ export default function App() {
       return;
     }
 
+    const allowedSubs = getAllowedFirestoreSubscriptions(currentUserRole);
+    const noopUnsub = () => {};
+
     const unsubscribeProductCounter = onSnapshot(
       doc(db, 'erp_metadata', 'product_counter'),
       (docSnap) => {
@@ -2034,27 +2260,29 @@ export default function App() {
       }
     );
 
-    const unsubscribeSecuritySettings = onSnapshot(
-      doc(db, 'erp_metadata', 'security_settings'),
-      (docSnap) => {
-        if (docSnap.exists()) {
-          setSecuritySettingsDoc(
-            normalizeSecuritySettingsDoc(
-              docSnap.data() as Record<string, unknown>
-            )
-          );
-        } else {
-          setSecuritySettingsDoc(null);
-        }
-      },
-      (error) => {
-        reportFirestoreError(
-          error,
-          OperationType.GET,
-          'erp_metadata/security_settings'
-        );
-      }
-    );
+    const unsubscribeSecuritySettings = allowedSubs.security_settings
+      ? onSnapshot(
+          doc(db, 'erp_metadata', 'security_settings'),
+          (docSnap) => {
+            if (docSnap.exists()) {
+              setSecuritySettingsDoc(
+                normalizeSecuritySettingsDoc(
+                  docSnap.data() as Record<string, unknown>
+                )
+              );
+            } else {
+              setSecuritySettingsDoc(null);
+            }
+          },
+          (error) => {
+            reportFirestoreError(
+              error,
+              OperationType.GET,
+              'erp_metadata/security_settings'
+            );
+          }
+        )
+      : (setSecuritySettingsDoc(null), noopUnsub);
 
     const servicesQuery = query(
       collection(db, 'services'),
@@ -2124,30 +2352,32 @@ export default function App() {
       limit(1500)
     );
 
-    const unsubscribeSuppliers = onSnapshot(
-      suppliersQuery,
-      (snapshot) => {
-        const loaded: SupplierItem[] = [];
-        snapshot.forEach((docSnap) => {
-          loaded.push(
-            normalizeFirestoreSupplier(
-              docSnap.id,
-              docSnap.data() as Record<string, unknown>
-            )
-          );
-        });
-        loaded.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-        setSuppliers(loaded);
-        try {
-          localStorage.setItem(SUPPLIERS_STORAGE_KEY, JSON.stringify(loaded));
-        } catch {
-          // Ignore storage quota
-        }
-      },
-      (error) => {
-        reportFirestoreError(error, OperationType.LIST, 'suppliers');
-      }
-    );
+    const unsubscribeSuppliers = allowedSubs.suppliers
+      ? onSnapshot(
+          suppliersQuery,
+          (snapshot) => {
+            const loaded: SupplierItem[] = [];
+            snapshot.forEach((docSnap) => {
+              loaded.push(
+                normalizeFirestoreSupplier(
+                  docSnap.id,
+                  docSnap.data() as Record<string, unknown>
+                )
+              );
+            });
+            loaded.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+            setSuppliers(loaded);
+            try {
+              localStorage.setItem(SUPPLIERS_STORAGE_KEY, JSON.stringify(loaded));
+            } catch {
+              // Ignore storage quota
+            }
+          },
+          (error) => {
+            reportFirestoreError(error, OperationType.LIST, 'suppliers');
+          }
+        )
+      : (setSuppliers([]), noopUnsub);
 
     const publicBidsQuery = query(
       collection(db, 'public_bids'),
@@ -2161,30 +2391,32 @@ export default function App() {
       limit(200)
     );
 
-    const unsubscribePublicBids = onSnapshot(
-      publicBidsQuery,
-      (snapshot) => {
-        const loaded: PublicBidItem[] = [];
-        snapshot.forEach((docSnap) => {
-          loaded.push(
-            normalizeFirestorePublicBid(
-              docSnap.id,
-              docSnap.data() as Record<string, unknown>
-            )
-          );
-        });
-        loaded.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-        setPublicBids(loaded);
-        try {
-          localStorage.setItem(PUBLIC_BIDS_STORAGE_KEY, JSON.stringify(loaded));
-        } catch {
-          // Ignore storage quota
-        }
-      },
-      (error) => {
-        reportFirestoreError(error, OperationType.LIST, 'public_bids');
-      }
-    );
+    const unsubscribePublicBids = allowedSubs.public_bids
+      ? onSnapshot(
+          publicBidsQuery,
+          (snapshot) => {
+            const loaded: PublicBidItem[] = [];
+            snapshot.forEach((docSnap) => {
+              loaded.push(
+                normalizeFirestorePublicBid(
+                  docSnap.id,
+                  docSnap.data() as Record<string, unknown>
+                )
+              );
+            });
+            loaded.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+            setPublicBids(loaded);
+            try {
+              localStorage.setItem(PUBLIC_BIDS_STORAGE_KEY, JSON.stringify(loaded));
+            } catch {
+              // Ignore storage quota
+            }
+          },
+          (error) => {
+            reportFirestoreError(error, OperationType.LIST, 'public_bids');
+          }
+        )
+      : (setPublicBids([]), noopUnsub);
 
     const certificatesQuery = query(
       collection(db, 'company_certificates'),
@@ -2192,30 +2424,32 @@ export default function App() {
       limit(100)
     );
 
-    const unsubscribeCertificates = onSnapshot(
-      certificatesQuery,
-      (snapshot) => {
-        const loaded: CompanyCertificateItem[] = [];
-        snapshot.forEach((docSnap) => {
-          loaded.push(
-            normalizeFirestoreCertificate(
-              docSnap.id,
-              docSnap.data() as Record<string, unknown>
-            )
-          );
-        });
-        loaded.sort((a, b) => (a.expiryDate || '').localeCompare(b.expiryDate || ''));
-        setCertificates(loaded);
-        try {
-          localStorage.setItem(CERTIFICATES_STORAGE_KEY, JSON.stringify(loaded));
-        } catch {
-          // Ignore storage quota
-        }
-      },
-      (error) => {
-        reportFirestoreError(error, OperationType.LIST, 'company_certificates');
-      }
-    );
+    const unsubscribeCertificates = allowedSubs.company_certificates
+      ? onSnapshot(
+          certificatesQuery,
+          (snapshot) => {
+            const loaded: CompanyCertificateItem[] = [];
+            snapshot.forEach((docSnap) => {
+              loaded.push(
+                normalizeFirestoreCertificate(
+                  docSnap.id,
+                  docSnap.data() as Record<string, unknown>
+                )
+              );
+            });
+            loaded.sort((a, b) => (a.expiryDate || '').localeCompare(b.expiryDate || ''));
+            setCertificates(loaded);
+            try {
+              localStorage.setItem(CERTIFICATES_STORAGE_KEY, JSON.stringify(loaded));
+            } catch {
+              // Ignore storage quota
+            }
+          },
+          (error) => {
+            reportFirestoreError(error, OperationType.LIST, 'company_certificates');
+          }
+        )
+      : (setCertificates([]), noopUnsub);
 
     const purchaseInvoicesQuery = query(
       collection(db, 'purchase_invoices'),
@@ -2223,37 +2457,39 @@ export default function App() {
       limit(200)
     );
 
-    const unsubscribePurchaseInvoices = onSnapshot(
-      purchaseInvoicesQuery,
-      (snapshot) => {
-        const loaded: PurchaseInvoiceRecord[] = [];
-        snapshot.forEach((docSnap) => {
-          loaded.push(
-            normalizeFirestorePurchaseInvoice(
-              docSnap.id,
-              docSnap.data() as Record<string, unknown>
-            )
-          );
-        });
-        loaded.sort((a, b) =>
-          (b.issueDate || b.importedAt || '').localeCompare(
-            a.issueDate || a.importedAt || ''
-          )
-        );
-        setPurchaseInvoices(loaded);
-        try {
-          localStorage.setItem(
-            PURCHASE_INVOICES_STORAGE_KEY,
-            JSON.stringify(loaded.map(({ rawXml: _omit, ...summary }) => summary))
-          );
-        } catch {
-          // Ignore storage quota
-        }
-      },
-      (error) => {
-        reportFirestoreError(error, OperationType.LIST, 'purchase_invoices');
-      }
-    );
+    const unsubscribePurchaseInvoices = allowedSubs.purchase_invoices
+      ? onSnapshot(
+          purchaseInvoicesQuery,
+          (snapshot) => {
+            const loaded: PurchaseInvoiceRecord[] = [];
+            snapshot.forEach((docSnap) => {
+              loaded.push(
+                normalizeFirestorePurchaseInvoice(
+                  docSnap.id,
+                  docSnap.data() as Record<string, unknown>
+                )
+              );
+            });
+            loaded.sort((a, b) =>
+              (b.issueDate || b.importedAt || '').localeCompare(
+                a.issueDate || a.importedAt || ''
+              )
+            );
+            setPurchaseInvoices(loaded);
+            try {
+              localStorage.setItem(
+                PURCHASE_INVOICES_STORAGE_KEY,
+                JSON.stringify(loaded.map(({ rawXml: _omit, ...summary }) => summary))
+              );
+            } catch {
+              // Ignore storage quota
+            }
+          },
+          (error) => {
+            reportFirestoreError(error, OperationType.LIST, 'purchase_invoices');
+          }
+        )
+      : (setPurchaseInvoices([]), noopUnsub);
 
     const supplierLinksQuery = query(
       collection(db, 'supplier_product_links'),
@@ -2261,35 +2497,37 @@ export default function App() {
       limit(500)
     );
 
-    const unsubscribeSupplierLinks = onSnapshot(
-      supplierLinksQuery,
-      (snapshot) => {
-        const loaded: SupplierProductLink[] = [];
-        snapshot.forEach((docSnap) => {
-          const parsed = normalizeFirestoreSupplierProductLink(
-            docSnap.id,
-            docSnap.data() as Record<string, unknown>
-          );
-          if (parsed) loaded.push(parsed);
-        });
-        setSupplierLinks(loaded);
-        try {
-          localStorage.setItem(
-            SUPPLIER_PRODUCT_LINKS_STORAGE_KEY,
-            JSON.stringify(loaded)
-          );
-        } catch {
-          // Ignore storage quota
-        }
-      },
-      (error) => {
-        reportFirestoreError(
-          error,
-          OperationType.LIST,
-          'supplier_product_links'
-        );
-      }
-    );
+    const unsubscribeSupplierLinks = allowedSubs.supplier_product_links
+      ? onSnapshot(
+          supplierLinksQuery,
+          (snapshot) => {
+            const loaded: SupplierProductLink[] = [];
+            snapshot.forEach((docSnap) => {
+              const parsed = normalizeFirestoreSupplierProductLink(
+                docSnap.id,
+                docSnap.data() as Record<string, unknown>
+              );
+              if (parsed) loaded.push(parsed);
+            });
+            setSupplierLinks(loaded);
+            try {
+              localStorage.setItem(
+                SUPPLIER_PRODUCT_LINKS_STORAGE_KEY,
+                JSON.stringify(loaded)
+              );
+            } catch {
+              // Ignore storage quota
+            }
+          },
+          (error) => {
+            reportFirestoreError(
+              error,
+              OperationType.LIST,
+              'supplier_product_links'
+            );
+          }
+        )
+      : (setSupplierLinks([]), noopUnsub);
 
     const financialEntriesQuery = query(
       collection(db, 'financial_entries'),
@@ -2297,32 +2535,34 @@ export default function App() {
       limit(2000)
     );
 
-    const unsubscribeFinancialEntries = onSnapshot(
-      financialEntriesQuery,
-      (snapshot) => {
-        const loaded: FinancialEntry[] = [];
-        snapshot.forEach((docSnap) => {
-          const parsed = normalizeFirestoreFinancialEntry(
-            docSnap.id,
-            docSnap.data() as Record<string, unknown>
-          );
-          if (parsed) loaded.push(parsed);
-        });
-        loaded.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-        setFinancialEntries(loaded);
-        try {
-          localStorage.setItem(
-            FINANCIAL_ENTRIES_STORAGE_KEY,
-            JSON.stringify(loaded)
-          );
-        } catch {
-          // Ignore storage quota
-        }
-      },
-      (error) => {
-        reportFirestoreError(error, OperationType.LIST, 'financial_entries');
-      }
-    );
+    const unsubscribeFinancialEntries = allowedSubs.financial_entries
+      ? onSnapshot(
+          financialEntriesQuery,
+          (snapshot) => {
+            const loaded: FinancialEntry[] = [];
+            snapshot.forEach((docSnap) => {
+              const parsed = normalizeFirestoreFinancialEntry(
+                docSnap.id,
+                docSnap.data() as Record<string, unknown>
+              );
+              if (parsed) loaded.push(parsed);
+            });
+            loaded.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+            setFinancialEntries(loaded);
+            try {
+              localStorage.setItem(
+                FINANCIAL_ENTRIES_STORAGE_KEY,
+                JSON.stringify(loaded)
+              );
+            } catch {
+              // Ignore storage quota
+            }
+          },
+          (error) => {
+            reportFirestoreError(error, OperationType.LIST, 'financial_entries');
+          }
+        )
+      : (setFinancialEntries([]), noopUnsub);
 
     const serviceOrdersQuery = query(
       collection(db, 'service_orders'),
@@ -2338,32 +2578,34 @@ export default function App() {
       limit(500)
     );
 
-    const unsubscribeServiceOrders = onSnapshot(
-      serviceOrdersQuery,
-      (snapshot) => {
-        const loaded: ServiceOrderRecord[] = [];
-        snapshot.forEach((docSnap) => {
-          const parsed = normalizeFirestoreServiceOrder(
-            docSnap.id,
-            docSnap.data() as Record<string, unknown>
-          );
-          if (parsed) loaded.push(parsed);
-        });
-        loaded.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-        setServiceOrders(loaded);
-        try {
-          localStorage.setItem(
-            SERVICE_ORDERS_STORAGE_KEY,
-            JSON.stringify(loaded)
-          );
-        } catch {
-          // Ignore storage quota
-        }
-      },
-      (error) => {
-        reportFirestoreError(error, OperationType.LIST, 'service_orders');
-      }
-    );
+    const unsubscribeServiceOrders = allowedSubs.service_orders
+      ? onSnapshot(
+          serviceOrdersQuery,
+          (snapshot) => {
+            const loaded: ServiceOrderRecord[] = [];
+            snapshot.forEach((docSnap) => {
+              const parsed = normalizeFirestoreServiceOrder(
+                docSnap.id,
+                docSnap.data() as Record<string, unknown>
+              );
+              if (parsed) loaded.push(parsed);
+            });
+            loaded.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            setServiceOrders(loaded);
+            try {
+              localStorage.setItem(
+                SERVICE_ORDERS_STORAGE_KEY,
+                JSON.stringify(loaded)
+              );
+            } catch {
+              // Ignore storage quota
+            }
+          },
+          (error) => {
+            reportFirestoreError(error, OperationType.LIST, 'service_orders');
+          }
+        )
+      : (setServiceOrders([]), noopUnsub);
 
     const sellersQuery = query(
       collection(db, 'sellers'),
@@ -2500,11 +2742,12 @@ export default function App() {
           });
         }
 
-        setRawProducts(loadedProducts);
+        const cleanPublicProducts = stripCostPriceFromProductsCache(loadedProducts);
+        setRawProducts(cleanPublicProducts);
         try {
           localStorage.setItem(
             PRODUCTS_STORAGE_KEY,
-            JSON.stringify(loadedProducts)
+            JSON.stringify(cleanPublicProducts)
           );
         } catch {
           // Ignore storage quota
@@ -2516,34 +2759,52 @@ export default function App() {
       }
     );
 
+    // Consulta SEM filtro `costPrice >= 0` para nunca omitir registros legados/inválidos;
+    // assinada exclusivamente para cargos autorizados pelo RBAC.
     const productInternalCostsQuery = query(
       collection(db, 'product_internal_costs'),
-      where('costPrice', '>=', 0),
       limit(5000)
     );
 
-    const unsubscribeProductInternalCosts = onSnapshot(
-      productInternalCostsQuery,
-      (snapshot) => {
-        const nextCosts: Record<string, number> = {};
-        for (const docSnap of snapshot.docs) {
-          const data = docSnap.data() as Record<string, unknown>;
-          const val = Number(data.costPrice);
-          const pid = String(data.productId || docSnap.id).trim();
-          if (pid && Number.isFinite(val) && val >= 0) {
-            nextCosts[pid] = Math.round(val * 100) / 100;
+    const unsubscribeProductInternalCosts = allowedSubs.product_internal_costs
+      ? onSnapshot(
+          productInternalCostsQuery,
+          (snapshot) => {
+            const nextCosts: Record<string, number> = {};
+            for (const docSnap of snapshot.docs) {
+              const data = docSnap.data() as Record<string, unknown>;
+              const val = Number(data.costPrice);
+              const pid = String(data.productId || docSnap.id).trim();
+              if (pid && Number.isFinite(val) && val >= 0) {
+                nextCosts[pid] = Math.round(val * 100) / 100;
+              }
+            }
+            setPrivateProductCosts(nextCosts);
+          },
+          (error) => {
+            reportFirestoreError(
+              error,
+              OperationType.LIST,
+              'product_internal_costs'
+            );
           }
-        }
-        setPrivateProductCosts(nextCosts);
-      },
-      (error) => {
-        reportFirestoreError(
-          error,
-          OperationType.LIST,
-          'product_internal_costs'
-        );
-      }
-    );
+        )
+      : (setPrivateProductCosts({}), noopUnsub);
+
+    const unsubscribeAuditLogs = allowedSubs.audit_logs
+      ? subscribeImmutableAuditLogs(
+          db,
+          (records) => {
+            setCloudAuditConnected(true);
+            setCloudAuditEvents(records.map(auditLogRecordToSystemEvent));
+          },
+          (error) => {
+            setCloudAuditConnected(false);
+            reportFirestoreError(error, OperationType.LIST, 'audit_logs');
+          },
+          200
+        )
+      : (setCloudAuditConnected(false), setCloudAuditEvents([]), noopUnsub);
 
     const ordersQuery = query(
       collection(db, 'orders'),
@@ -2551,10 +2812,11 @@ export default function App() {
       limit(500)
     );
 
-    const unsubscribeOrders = onSnapshot(
-      ordersQuery,
-      (snapshot) => {
-        setFirestoreConnected(true);
+    const unsubscribeOrders = allowedSubs.orders
+      ? onSnapshot(
+          ordersQuery,
+          (snapshot) => {
+            setFirestoreConnected(true);
         const rawOrderEntries = snapshot.docs.map((docSnap) => ({
           docId: docSnap.id,
           raw: docSnap.data() as Record<string, unknown>,
@@ -2644,7 +2906,8 @@ export default function App() {
       (error) => {
         reportFirestoreError(error, OperationType.LIST, 'orders');
       }
-    );
+        )
+      : (setOrders([]), noopUnsub);
 
     const solicitacoesQuery = query(
       collection(db, 'solicitacoes_orcamento'),
@@ -2652,10 +2915,11 @@ export default function App() {
       limit(500)
     );
 
-    const unsubscribeSolicitacoes = onSnapshot(
-      solicitacoesQuery,
-      (snapshot) => {
-        setFirestoreConnected(true);
+    const unsubscribeSolicitacoes = allowedSubs.solicitacoes_orcamento
+      ? onSnapshot(
+          solicitacoesQuery,
+          (snapshot) => {
+            setFirestoreConnected(true);
         const rawSolEntries = snapshot.docs.map((docSnap) => ({
           docId: docSnap.id,
           raw: docSnap.data() as Record<string, unknown>,
@@ -2811,7 +3075,8 @@ export default function App() {
           'solicitacoes_orcamento'
         );
       }
-    );
+        )
+      : (setSolicitacoes([]), noopUnsub);
 
     return () => {
       unsubscribeProductCounter();
@@ -2830,6 +3095,7 @@ export default function App() {
       unsubscribeOperationNatures();
       unsubscribeProducts();
       unsubscribeProductInternalCosts();
+      unsubscribeAuditLogs();
       unsubscribeOrders();
       unsubscribeSolicitacoes();
     };
@@ -2837,6 +3103,7 @@ export default function App() {
     authReady,
     currentUser,
     authAccessState,
+    currentUserRole,
     isUpdatingAuthCredential,
     appendEvent,
     reportFirestoreError,
@@ -2939,7 +3206,7 @@ export default function App() {
       costPrice: number | undefined,
       notes?: string
     ): Promise<void> => {
-      if (!currentUser) return;
+      if (!currentUser || !canEditInternalCosts(currentUserRole)) return;
       if (
         typeof costPrice === 'number' &&
         Number.isFinite(costPrice) &&
@@ -2974,7 +3241,7 @@ export default function App() {
         });
       }
     },
-    [currentUser]
+    [currentUser, currentUserRole]
   );
 
   const handleSaveProduct = async (productData: {
@@ -3065,11 +3332,12 @@ export default function App() {
 
       setRawProducts((prev) => {
         const exists = prev.some((p) => p.id === payload.id);
-        const next = (
-          exists
+        const next = stripCostPriceFromProductsCache(
+          (exists
             ? prev.map((p) => (p.id === payload.id ? savedPublicProduct : p))
             : [savedPublicProduct, ...prev]
-        ).sort(compareProductCodes);
+          ).sort(compareProductCodes)
+        );
         try {
           localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(next));
         } catch {
@@ -3155,8 +3423,8 @@ export default function App() {
       }
 
       setRawProducts((prev) => {
-        const next = prev.filter(
-          (p) => p.id !== productId && p.sku !== productId
+        const next = stripCostPriceFromProductsCache(
+          prev.filter((p) => p.id !== productId && p.sku !== productId)
         );
         try {
           localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(next));
@@ -3295,7 +3563,9 @@ export default function App() {
 
     if (succeededIds.size > 0) {
       setRawProducts((prev) => {
-        const remaining = prev.filter((p) => !succeededIds.has(p.id));
+        const remaining = stripCostPriceFromProductsCache(
+          prev.filter((p) => !succeededIds.has(p.id))
+        );
         try {
           localStorage.setItem(
             DELETED_PRODUCTS_STORAGE_KEY,
@@ -3379,7 +3649,9 @@ export default function App() {
 
     if (succeededMap.size > 0) {
       setRawProducts((prev) => {
-        const next = prev.map((p) => succeededMap.get(p.id) ?? p);
+        const next = stripCostPriceFromProductsCache(
+          prev.map((p) => succeededMap.get(p.id) ?? p)
+        );
         try {
           localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(next));
         } catch {
@@ -4652,11 +4924,7 @@ export default function App() {
       operationCfop?: string;
       operationNatureType?: OperationNatureType;
     };
-  }): Promise<{
-    ok: boolean;
-    errorMessage?: string;
-    savedRecord?: CanonicalQuoteRecord;
-  }> => {
+  }): Promise<CanonicalProposalSaveOutcome> => {
     setIsSavingProposal(true);
     setProposalSaveError(null);
     try {
@@ -4776,7 +5044,12 @@ export default function App() {
           ? appendAuthDiagnosticToErrorMessage(baseMsg, liveAuthDiag)
           : baseMsg;
         setProposalSaveError(msg);
-        return { ok: false, errorMessage: msg };
+        return {
+          ok: false,
+          errorMessage: msg,
+          errorCode: result.errorCode,
+          conflict: result.conflict,
+        };
       }
 
       if (result.record) {
@@ -4790,21 +5063,30 @@ export default function App() {
               : o
           )
         );
+        const partialMirrorNote = result.partialMirrorFailure
+          ? ' (Atenção: salvo na coleção canônica, mas houve falha no espelhamento "orders" — pendente de recuperação)'
+          : '';
         appendEvent({
           category: 'Orçamentos',
-          action: `Proposta Comercial Salva (${CANONICAL_STATUS_METADATA[params.targetStatus].shortLabel})`,
+          action: result.partialMirrorFailure
+            ? `Proposta Comercial Salva (${CANONICAL_STATUS_METADATA[params.targetStatus].shortLabel} · Espelho Pendente)`
+            : `Proposta Comercial Salva (${CANONICAL_STATUS_METADATA[params.targetStatus].shortLabel})`,
           description: `Proposta de ${updatedOrder.customerName} gravada na versão v${result.record.version}${
             result.record.proposal.proposalVersionNumber
               ? ` (Proposta #${result.record.proposal.proposalVersionNumber})`
               : ''
-          }.`,
+          }.${partialMirrorNote}`,
           reference: updatedOrder.protocol,
           delta: `Total: ${formatCurrencyBRL(result.record.proposal.finalTotal)}`,
         });
       }
 
       setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
-      return { ok: true, savedRecord: result.record };
+      return {
+        ok: true,
+        savedRecord: result.record,
+        partialMirrorFailure: Boolean(result.partialMirrorFailure),
+      };
     } catch (error) {
       const msg = reportFirestoreError(
         error,
@@ -4815,6 +5097,53 @@ export default function App() {
       return { ok: false, errorMessage: msg };
     } finally {
       setIsSavingProposal(false);
+    }
+  };
+
+  const handleFetchConfirmedProposalFromServer = async (
+    canonicalId: string
+  ): Promise<ServerConfirmedQuoteFetchOutcome> => {
+    const cleanId = canonicalId.trim();
+    if (!cleanId) {
+      return {
+        ok: false,
+        record: null,
+        errorCode: 'NOT_FOUND',
+        errorMessage: 'Identidade canônica ausente para confirmação no servidor Firestore.',
+      };
+    }
+    try {
+      const snap = await getDocFromServer(
+        doc(db, 'solicitacoes_orcamento', cleanId)
+      );
+      if (!snap.exists()) {
+        return {
+          ok: false,
+          record: null,
+          errorCode: 'NOT_FOUND',
+          errorMessage: `A proposta "${cleanId}" não existe no servidor Firestore.`,
+        };
+      }
+      const raw = snap.data() as Record<string, unknown>;
+      const confirmedRecord = normalizeRawToCanonicalQuote(
+        cleanId,
+        raw,
+        'solicitacoes_orcamento'
+      );
+      return { ok: true, record: confirmedRecord };
+    } catch (error) {
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      const isUnavailable =
+        /offline|unavailable|network|failed to get document from server|client is offline|timeout/i.test(
+          rawMsg
+        );
+      return {
+        ok: false,
+        errorCode: isUnavailable ? 'SERVER_UNAVAILABLE' : 'READ_ERROR',
+        errorMessage: isUnavailable
+          ? 'Servidor Firestore indisponível ou sem conexão no momento. Não foi possível confirmar a versão oficial da proposta.'
+          : `Falha ao confirmar leitura no servidor Firestore: ${rawMsg}`,
+      };
     }
   };
 
@@ -7187,6 +7516,7 @@ export default function App() {
         activeTab={activeTab}
         viewTitle={viewTitles[activeTab]}
         currentUser={currentUser}
+        currentUserRole={currentUserRole}
         firestoreConnected={firestoreConnected}
         lastSyncTime={lastSyncTime}
         activeOrdersCount={activeOrdersCount}
@@ -7205,7 +7535,11 @@ export default function App() {
           sellers.length +
           operationNatures.length
         }
-        eventsCount={events.length}
+        eventsCount={
+          cloudAuditConnected && cloudAuditEvents.length > 0
+            ? cloudAuditEvents.length
+            : events.length
+        }
         migrationPendingCount={migrationPendingCount}
         cloudBackupsCount={cloudSnapshots.length}
         editingProductSku={editingProduct?.sku ?? null}
@@ -7325,7 +7659,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'orders' && (
+        {activeTab === 'orders' && canAccessTab(currentUserRole, 'orders') && (
           <OrdersView
             orders={deduplicatedOrders}
             mode="active"
@@ -7365,10 +7699,11 @@ export default function App() {
             linkedServiceOrders={serviceOrders}
             onOpenBiddingTab={() => navigateToTab('bidding')}
             onOpenWorkshopTab={() => navigateToTab('workshop')}
+            canViewInternalCosts={canViewInternalCosts(currentUserRole)}
           />
         )}
 
-        {activeTab === 'history' && (
+        {activeTab === 'history' && canAccessTab(currentUserRole, 'history') && (
           <OrdersView
             orders={deduplicatedOrders}
             mode="history"
@@ -7400,10 +7735,11 @@ export default function App() {
             linkedServiceOrders={serviceOrders}
             onOpenBiddingTab={() => navigateToTab('bidding')}
             onOpenWorkshopTab={() => navigateToTab('workshop')}
+            canViewInternalCosts={canViewInternalCosts(currentUserRole)}
           />
         )}
 
-        {activeTab === 'workshop' && (
+        {activeTab === 'workshop' && canAccessTab(currentUserRole, 'workshop') && (
           <ServiceOrdersView
             serviceOrders={serviceOrders}
             orders={deduplicatedOrders}
@@ -7419,7 +7755,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'finance' && (
+        {activeTab === 'finance' && canAccessTab(currentUserRole, 'finance') && (
           <FinancialView
             entries={financialEntries}
             orders={orders}
@@ -7437,7 +7773,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'reports' && (
+        {activeTab === 'reports' && canAccessTab(currentUserRole, 'reports') && (
           <ReportsView
             orders={orders}
             products={products}
@@ -7447,7 +7783,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'bidding' && (
+        {activeTab === 'bidding' && canAccessTab(currentUserRole, 'bidding') && (
           <BiddingView
             bids={publicBids}
             certificates={certificates}
@@ -7472,7 +7808,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'purchases' && (
+        {activeTab === 'purchases' && canAccessTab(currentUserRole, 'purchases') && (
           <PurchaseXmlImportView
             products={products}
             suppliers={suppliers}
@@ -7555,12 +7891,13 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'form' && (
+        {activeTab === 'form' && canAccessTab(currentUserRole, 'form') && (
           <ProductFormView
             editingProduct={editingProduct}
             nextAutoCode={nextAutoProductCode.formattedCode}
             isSaving={isSavingProduct}
             saveError={productSaveError}
+            canEditInternalCosts={canEditInternalCosts(currentUserRole)}
             onSaveProduct={handleSaveProduct}
             onCancel={() => {
               setEditingProduct(null);
@@ -7572,7 +7909,8 @@ export default function App() {
 
         {(activeTab === 'settings' ||
           activeTab === 'events' ||
-          activeTab === 'contract') && (
+          activeTab === 'contract') &&
+          canAccessTab(currentUserRole, activeTab) && (
           <SettingsBackupsView
             initialSubTab={
               activeTab === 'events'
@@ -7586,18 +7924,29 @@ export default function App() {
               else if (subTab === 'contract') navigateToTab('contract');
               else navigateToTab('settings');
             }}
-            eventsCount={events.length}
+            eventsCount={
+              cloudAuditConnected && cloudAuditEvents.length > 0
+                ? cloudAuditEvents.length
+                : events.length
+            }
             migrationPendingCount={migrationPendingCount}
             eventsContent={
-              <EventLogView
-                events={events}
-                filters={eventLogFilters}
-                onFiltersChange={(next) =>
-                  setEventLogFilters((prev) => ({ ...prev, ...next }))
-                }
-                onResetEvents={handleResetEvents}
-                onPruneEvents={handlePruneEvents}
-              />
+              canViewAuditLogs(currentUserRole) ? (
+                <EventLogView
+                  events={
+                    cloudAuditConnected && cloudAuditEvents.length > 0
+                      ? cloudAuditEvents
+                      : events
+                  }
+                  cloudAuditConnected={cloudAuditConnected}
+                  filters={eventLogFilters}
+                  onFiltersChange={(next) =>
+                    setEventLogFilters((prev) => ({ ...prev, ...next }))
+                  }
+                  onResetEvents={handleResetEvents}
+                  onPruneEvents={handlePruneEvents}
+                />
+              ) : null
             }
             contractContent={
               <ContractMigrationView
@@ -7632,6 +7981,7 @@ export default function App() {
             onExecuteRestorePlan={handleExecuteRestorePlan}
             onRollbackRestore={handleRollbackRestore}
             currentUser={currentUser}
+            currentUserRole={currentUserRole}
             isPrimaryAdmin={isPrimaryAdmin}
             adminsList={adminsList}
             isLoadingAdmins={isLoadingAdmins}
@@ -7640,6 +7990,7 @@ export default function App() {
             onSaveOwnPassword={handleSaveOwnPassword}
             onRegisterNewAdmin={handleRegisterNewAdmin}
             onAuthorizeExistingByUid={handleAuthorizeExistingByUid}
+            onUpdateUserRole={handleUpdateUserRole}
             onRevokeAdmin={handleRevokeAdmin}
             isUsingDefaultDeletePassword={!securitySettingsDoc}
             deletePasswordUpdatedAt={securitySettingsDoc?.updatedAt}
@@ -7673,6 +8024,7 @@ export default function App() {
             onReloadLatestVersion={handleReloadLatestQuoteVersion}
             onDismissConflict={() => setActiveQuoteConflict(null)}
             onClose={() => {
+              if (isSavingProposal) return;
               activeDraftRef.current = null;
               setActiveQuoteConflict(null);
               setProposalSaveError(null);
@@ -7680,6 +8032,33 @@ export default function App() {
             }}
             onSaveCanonicalProposal={handleSaveCanonicalProposal}
             onSaveQuoteAndReply={handleSaveQuoteAndReply}
+            currentOperatorLabel={
+              currentUser?.displayName ||
+              currentUser?.email ||
+              'Administrador'
+            }
+            onFetchConfirmedProposal={handleFetchConfirmedProposalFromServer}
+            onRemoteVersionMismatch={(conflict) => {
+              setActiveQuoteConflict(conflict);
+            }}
+            onRecordPdfEmission={(emission: QuotePdfEmissionRecord) => {
+              const pdfEvt = createPdfEmissionEventPayload(
+                emission,
+                activeQuoteOrder?.customerName
+              );
+              appendEvent({
+                ...pdfEvt,
+                operation: 'proposal_pdf_emitted',
+                entity: 'solicitacoes_orcamento',
+                recordId: emission.canonicalId,
+                newValue: {
+                  protocol: emission.protocol,
+                  documentVersion: emission.documentVersion,
+                  finalTotal: emission.finalTotal,
+                  autoSavedBeforeEmission: emission.autoSavedBeforeEmission,
+                },
+              });
+            }}
             batchSiblingOrders={getBatchSiblingOrders(
               deduplicatedOrders,
               activeQuoteOrder
@@ -7691,6 +8070,7 @@ export default function App() {
               setActiveQuoteOrder(siblingOrder);
             }}
             onApplyBatchCommercialTerms={handleApplyBatchCommercialTerms}
+            canViewInternalCosts={canViewInternalCosts(currentUserRole)}
           />
         </Suspense>
       )}
