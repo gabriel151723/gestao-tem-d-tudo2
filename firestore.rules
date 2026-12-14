@@ -10,7 +10,7 @@ service cloud.firestore {
     }
 
     function isValidQuoteRefId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^#?[a-zA-Z0-9_-]+$');
+      return id is string && id.size() <= 128 && id.matches('^#?[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -29,25 +29,116 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isBootstrappedAdmin() {
+    function isBootstrappedOwner() {
       return isVerifiedUser()
         && ('email' in request.auth.token)
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'gabriel.gold1709@gmail.com';
     }
 
-    function isAdmin() {
+    function isCanonicalErpRole(val) {
+      return val is string && val in [
+        'proprietario',
+        'gerente',
+        'vendedor',
+        'estoquista',
+        'mecanico',
+        'financeiro',
+        'licitacoes'
+      ];
+    }
+
+    function hasAdminDoc() {
       return isVerifiedUser()
-        && (
-          (('email' in request.auth.token)
-            && request.auth.token.email is string
-            && request.auth.token.email.lower() == 'gabriel.gold1709@gmail.com')
-          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-        );
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function rawStoredRole() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role;
+    }
+
+    function getUserRole() {
+      return isBootstrappedOwner()
+        ? 'proprietario'
+        : (hasAdminDoc()
+            ? (rawStoredRole() == 'admin' ? 'gerente' : rawStoredRole())
+            : '');
+    }
+
+    function hasAnyRole(roles) {
+      return isVerifiedUser() && getUserRole() in roles;
+    }
+
+    function isOwner() {
+      return isBootstrappedOwner() || hasAnyRole(['proprietario']);
+    }
+
+    function isPrimaryOwnerDoc(adminId) {
+      return exists(/databases/$(database)/documents/admins/$(adminId))
+        && ('email' in get(/databases/$(database)/documents/admins/$(adminId)).data)
+        && get(/databases/$(database)/documents/admins/$(adminId)).data.email is string
+        && get(/databases/$(database)/documents/admins/$(adminId)).data.email.lower() == 'gabriel.gold1709@gmail.com';
+    }
+
+    function isActiveStaff() {
+      return isBootstrappedOwner()
+        || (hasAdminDoc() && (isCanonicalErpRole(rawStoredRole()) || rawStoredRole() == 'admin'));
+    }
+
+    function canReadInternalCosts() {
+      return hasAnyRole(['proprietario', 'gerente', 'financeiro', 'licitacoes']);
+    }
+
+    function canWriteInternalCosts() {
+      return hasAnyRole(['proprietario', 'gerente', 'financeiro']);
+    }
+
+    function canReadFinance() {
+      return hasAnyRole(['proprietario', 'gerente', 'financeiro']);
+    }
+
+    function canWriteFinance() {
+      return hasAnyRole(['proprietario', 'gerente', 'financeiro']);
+    }
+
+    function canReadOrders() {
+      return hasAnyRole(['proprietario', 'gerente', 'vendedor', 'financeiro', 'licitacoes']);
+    }
+
+    function canWriteOrders() {
+      return hasAnyRole(['proprietario', 'gerente', 'vendedor', 'licitacoes']);
+    }
+
+    function canReadWorkshop() {
+      return hasAnyRole(['proprietario', 'gerente', 'mecanico', 'financeiro']);
+    }
+
+    function canWriteWorkshop() {
+      return hasAnyRole(['proprietario', 'gerente', 'mecanico']);
+    }
+
+    function canReadBidding() {
+      return hasAnyRole(['proprietario', 'gerente', 'licitacoes']);
+    }
+
+    function canWriteBidding() {
+      return hasAnyRole(['proprietario', 'gerente', 'licitacoes']);
+    }
+
+    function canReadPurchases() {
+      return hasAnyRole(['proprietario', 'gerente', 'estoquista', 'financeiro']);
+    }
+
+    function canWritePurchases() {
+      return hasAnyRole(['proprietario', 'gerente', 'estoquista']);
+    }
+
+    function canWriteProducts() {
+      return hasAnyRole(['proprietario', 'gerente', 'estoquista', 'vendedor', 'mecanico']);
     }
 
     function isValidCanonicalStatus(val) {
-      return val is string && val in [
+      return val in [
         'novo_pedido',
         'em_analise',
         'proposta_preparada',
@@ -61,13 +152,81 @@ service cloud.firestore {
 
     function isValidAdminDoc(data) {
       return data.keys().hasAll(['uid', 'email', 'role'])
-        && data.keys().hasOnly(['uid', 'email', 'role', 'displayName', 'addedAt', 'addedByEmail'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'displayName', 'addedAt', 'addedByEmail', 'updatedAt', 'updatedByEmail'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 200
-        && data.role == 'admin'
+        && isCanonicalErpRole(data.role)
         && (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120))
         && (!('addedAt' in data) || (data.addedAt is string && data.addedAt.size() >= 1 && data.addedAt.size() <= 80))
-        && (!('addedByEmail' in data) || (data.addedByEmail is string && data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 200));
+        && (!('addedByEmail' in data) || (data.addedByEmail is string && data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 200))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 80))
+        && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() >= 5 && data.updatedByEmail.size() <= 200));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id',
+          'actorUid',
+          'actorEmail',
+          'actorRole',
+          'createdAt',
+          'createdAtClientIso',
+          'category',
+          'operation',
+          'entity',
+          'recordId',
+          'action',
+          'description'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'actorUid',
+          'actorEmail',
+          'actorRole',
+          'createdAt',
+          'createdAtClientIso',
+          'category',
+          'operation',
+          'entity',
+          'recordId',
+          'action',
+          'description',
+          'previousValue',
+          'newValue',
+          'reason',
+          'reference',
+          'delta'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() >= 5 && data.actorEmail.size() <= 200
+        && isCanonicalErpRole(data.actorRole)
+        && data.createdAt == request.time
+        && data.createdAtClientIso is string && data.createdAtClientIso.size() >= 1 && data.createdAtClientIso.size() <= 80
+        && data.category in ['Estoque', 'Produtos', 'Orçamentos', 'Sistema']
+        && data.operation is string && data.operation.size() >= 1 && data.operation.size() <= 80
+        && data.entity is string && data.entity.size() >= 1 && data.entity.size() <= 80
+        && data.recordId is string && data.recordId.size() >= 1 && data.recordId.size() <= 140
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 180
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 1000
+        && (!('previousValue' in data) || (data.previousValue is string && data.previousValue.size() <= 2000))
+        && (!('newValue' in data) || (data.newValue is string && data.newValue.size() <= 2000))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && (!('reference' in data) || (data.reference is string && data.reference.size() <= 120))
+        && (!('delta' in data) || (data.delta is string && data.delta.size() <= 200));
+    }
+
+    function isValidMigrationSnapshot(data) {
+      return data.keys().hasAll(['schemaVersion', 'snapshotId', 'stage', 'createdAtIso', 'actorUid', 'checksum', 'payloadJson'])
+        && data.keys().hasOnly(['schemaVersion', 'snapshotId', 'stage', 'createdAtIso', 'actorUid', 'actorEmail', 'checksum', 'payloadJson'])
+        && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 10
+        && isValidId(data.snapshotId)
+        && data.stage in ['stage1_copy_to_private', 'stage2_strip_public_cost']
+        && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 80
+        && isValidId(data.actorUid)
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() >= 5 && data.actorEmail.size() <= 200))
+        && data.checksum is string && data.checksum.matches('^sha256-[0-9a-f]{64}$')
+        && data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 900000;
     }
 
     function isValidProductCounter(data) {
@@ -395,7 +554,6 @@ service cloud.firestore {
           'stock',
           'demo',
           'madeToOrder',
-          'costPrice',
           'referencePrice',
           'brand',
           'ncm',
@@ -405,6 +563,7 @@ service cloud.firestore {
           'defaultCfop',
           'fiscalUnit'
         ])
+        && !('costPrice' in data)
         && isValidId(data.id)
         && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 64
         && data.name is string && data.name.size() >= 3 && data.name.size() <= 200
@@ -415,7 +574,6 @@ service cloud.firestore {
         && data.stock is number && data.stock >= 0 && data.stock <= 1000000
         && data.demo is bool
         && (!('madeToOrder' in data) || data.madeToOrder is bool)
-        && (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 10000000))
         && (!('referencePrice' in data) || (data.referencePrice is number && data.referencePrice >= 0 && data.referencePrice <= 10000000))
         && (!('brand' in data) || (data.brand is string && data.brand.size() <= 80))
         && (!('ncm' in data) || (data.ncm is string && data.ncm.size() <= 16))
@@ -821,33 +979,20 @@ service cloud.firestore {
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 200 && data.items[0] is map;
     }
 
-    function isValidCanonicalBatchFields(data) {
-      return (!('batchId' in data) || data.batchId == null || (data.batchId is string && data.batchId.size() <= 128))
-        && (!('batchCode' in data) || data.batchCode == null || (data.batchCode is string && data.batchCode.size() <= 64))
-        && (!('batchIndex' in data) || data.batchIndex == null || (data.batchIndex is number && data.batchIndex >= 0 && data.batchIndex <= 500))
-        && (!('batchTotal' in data) || data.batchTotal == null || (data.batchTotal is number && data.batchTotal >= 1 && data.batchTotal <= 500))
-        && (!('batchLabel' in data) || data.batchLabel == null || (data.batchLabel is string && data.batchLabel.size() <= 160))
-        && (!('vehicle' in data) || data.vehicle == null || (data.vehicle is string && data.vehicle.size() <= 500) || (data.vehicle is map && data.vehicle.keys().size() <= 25));
-    }
-
-    function isValidBatchFields(data) {
-      return isValidCanonicalBatchFields(data)
-        && (!('isBatch' in data) || data.isBatch == null || data.isBatch is bool)
-        && (!('vehiclesCount' in data) || data.vehiclesCount == null || (data.vehiclesCount is number && data.vehiclesCount >= 1 && data.vehiclesCount <= 100))
-        && (!('vehicleCount' in data) || data.vehicleCount == null || (data.vehicleCount is number && data.vehicleCount >= 1 && data.vehicleCount <= 100))
-        && (!('vehicles' in data) || data.vehicles == null || (data.vehicles is list && data.vehicles.size() <= 30))
+    function isValidPublicBatchAndMeta(data) {
+      return (!('vehicles' in data) || data.vehicles == null || (data.vehicles is list && data.vehicles.size() <= 30))
         && (!('services' in data) || data.services == null || (data.services is list && data.services.size() <= 100))
-        && (!('servicos' in data) || data.servicos == null || (data.servicos is list && data.servicos.size() <= 100));
+        && (!('servicos' in data) || data.servicos == null || (data.servicos is list && data.servicos.size() <= 100))
+        && (!('vehicle' in data) || data.vehicle == null || (data.vehicle is string && data.vehicle.size() <= 500) || (data.vehicle is map && data.vehicle.size() <= 25))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 5000))
+        && (!('observacoes' in data) || data.observacoes == null || (data.observacoes is string && data.observacoes.size() <= 5000))
+        && (!('batchIndex' in data) || data.batchIndex == null || (data.batchIndex is number && data.batchIndex >= 0 && data.batchIndex <= 500))
+        && (!('batchTotal' in data) || data.batchTotal == null || (data.batchTotal is number && data.batchTotal >= 1 && data.batchTotal <= 500));
     }
 
-    function isValidStorefrontMetadataFields(data) {
-      return (!('motor' in data) || data.motor == null || (data.motor is string && data.motor.size() <= 160))
-        && (!('modelo' in data) || data.modelo == null || (data.modelo is string && data.modelo.size() <= 160))
-        && (!('ano' in data) || data.ano == null || (data.ano is string && data.ano.size() <= 40) || (data.ano is number && data.ano >= 1900 && data.ano <= 2100))
-        && (!('segmento' in data) || data.segmento == null || (data.segmento is string && data.segmento.size() <= 160))
-        && (!('segment' in data) || data.segment == null || (data.segment is string && data.segment.size() <= 160))
-        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 5000))
-        && (!('observacoes' in data) || data.observacoes == null || (data.observacoes is string && data.observacoes.size() <= 5000));
+    function isImmutableQuoteIdentity(inc, ext, docId) {
+      return (!('canonicalId' in ext) || inc.canonicalId == ext.canonicalId || (ext.canonicalId != docId && inc.canonicalId == docId))
+        && (!('id' in ext) || inc.id == ext.id || (ext.id != docId && inc.id == docId));
     }
 
     function isValidOrderCoreFields(data) {
@@ -855,7 +1000,6 @@ service cloud.firestore {
         && (!('id' in data) || isValidQuoteRefId(data.id))
         && (!('canonicalId' in data) || isValidQuoteRefId(data.canonicalId))
         && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 64))
-        && isValidCanonicalBatchFields(data)
         && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
         && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000000))
         && (!('canonicalStatus' in data) || isValidCanonicalStatus(data.canonicalStatus))
@@ -863,10 +1007,10 @@ service cloud.firestore {
         && (!('freightCost' in data) || (data.freightCost is number && data.freightCost >= 0 && data.freightCost <= 10000000))
         && (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100))
         && (!('stockDeducted' in data) || data.stockDeducted is bool)
-        && (!('items' in data) || (data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
-        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
-        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
-        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20 && (data.recognizedDuplicateIds.size() == 0 || data.recognizedDuplicateIds[0] is string)));
+        && (!('items' in data) || (data.items is list && data.items.size() <= 300))
+        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300))
+        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25))
+        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20));
     }
 
     function isValidOrderCreate(data) {
@@ -974,50 +1118,51 @@ service cloud.firestore {
     }
 
     function isPublicSafeOrderCreate(data, orderId) {
-      return isValidId(orderId)
-        && data.keys().hasAll(['itemsCount'])
-        && data.keys().size() >= 2
-        && data.keys().size() <= 80
+      return data.keys().hasAll(['itemsCount'])
+        && data.size() >= 2
+        && data.size() <= 80
         && !data.keys().hasAny([
           'activeStockOperationId',
           'lastStockReversalOperationId',
-          'proposalVersions'
+          'proposalVersions',
+          'proposal',
+          'freightCost',
+          'discountPercent',
+          'finalTotal',
+          'preco_final',
+          'precos_itens',
+          'frete',
+          'desconto',
+          'desconto_percentual',
+          'custo_fornecedor',
+          'margem_lucro',
+          'paymentTerms',
+          'condicoes_pagamento',
+          'deliveryLeadTime',
+          'prazo_entrega',
+          'stockDeducted',
+          'estoque_baixado',
+          'changeHistory',
+          'migrationMeta'
         ])
         && data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 10000
-        && (!('id' in data) || data.id == null || isValidQuoteRefId(data.id))
-        && (!('canonicalId' in data) || data.canonicalId == null || isValidQuoteRefId(data.canonicalId))
+        && (!('id' in data) || data.id == null || data.id == orderId || data.id == ('#' + orderId))
+        && (!('canonicalId' in data) || data.canonicalId == null || data.canonicalId == orderId)
         && (!('solicitacaoId' in data) || data.solicitacaoId == null || isValidQuoteRefId(data.solicitacaoId))
         && (!('version' in data) || data.version == null || (data.version is number && data.version >= 1 && data.version <= 10))
-        && (!('stockDeducted' in data) || data.stockDeducted == null || data.stockDeducted == false)
-        && (!('estoque_baixado' in data) || data.estoque_baixado == null || data.estoque_baixado == false)
-        && (!('freightCost' in data) || data.freightCost == null || data.freightCost == 0)
-        && (!('discountPercent' in data) || data.discountPercent == null || data.discountPercent == 0)
-        && (!('finalTotal' in data) || data.finalTotal == null || data.finalTotal == 0)
-        && (!('preco_final' in data) || data.preco_final == null || data.preco_final == 0)
-        && (!('frete' in data) || data.frete == null || data.frete == 0)
-        && (!('desconto' in data) || data.desconto == null || data.desconto == 0)
-        && (!('desconto_percentual' in data) || data.desconto_percentual == null || data.desconto_percentual == 0)
-        && (!('custo_fornecedor' in data) || data.custo_fornecedor == null || data.custo_fornecedor == 0)
-        && (!('margem_lucro' in data) || data.margem_lucro == null || data.margem_lucro == 0)
-        && (!('paymentTerms' in data) || data.paymentTerms == null || data.paymentTerms == '')
-        && (!('deliveryLeadTime' in data) || data.deliveryLeadTime == null || data.deliveryLeadTime == '')
         && (!('status' in data) || data.status == null || data.status in ['Pendente de Análise', 'Pendente', 'pendente', 'Novo', 'novo', 'Aguardando Análise', 'novo_pedido'])
         && (!('canonicalStatus' in data) || data.canonicalStatus == null || data.canonicalStatus == 'novo_pedido')
         && (!('origin' in data) || isValidPublicOrigin(data.origin))
         && (!('origem' in data) || isValidPublicOrigin(data.origem))
-        && isValidBatchFields(data)
-        && isValidStorefrontMetadataFields(data)
-        && ('customer' in data || 'customerName' in data || 'name' in data || 'clientName' in data || 'nome_cliente' in data || 'cliente_nome' in data || 'nome' in data || 'cliente' in data || 'customerPhone' in data || 'customerWhatsapp' in data || 'phone' in data || 'whatsapp' in data || 'telefone' in data || 'clientPhone' in data);
+        && data.keys().hasAny(['customer', 'customerName', 'name', 'clientName', 'nome_cliente', 'cliente_nome', 'nome', 'cliente', 'customerPhone', 'customerWhatsapp', 'phone', 'whatsapp', 'telefone', 'clientPhone'])
+        && isValidPublicBatchAndMeta(data);
     }
 
     function isValidSolicitacaoCoreFields(data) {
-      return ('status' in data)
-        && data.status is string
-        && data.status in ['pendente', 'respondido', 'fechado', 'cancelado']
+      return data.status in ['pendente', 'respondido', 'fechado', 'cancelado']
         && (!('id' in data) || isValidQuoteRefId(data.id))
         && (!('canonicalId' in data) || isValidQuoteRefId(data.canonicalId))
         && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 64))
-        && isValidCanonicalBatchFields(data)
         && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
         && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000000))
         && (!('canonicalStatus' in data) || isValidCanonicalStatus(data.canonicalStatus))
@@ -1026,15 +1171,15 @@ service cloud.firestore {
         && (!('frete' in data) || (data.frete is number && data.frete >= 0 && data.frete <= 10000000))
         && (!('desconto_percentual' in data) || (data.desconto_percentual is number && data.desconto_percentual >= 0 && data.desconto_percentual <= 100))
         && (!('stockDeducted' in data) || data.stockDeducted is bool)
-        && (!('customer' in data) || (data.customer is map && data.customer.keys().size() <= 20))
-        && (!('proposal' in data) || (data.proposal is map && data.proposal.keys().size() <= 45))
-        && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.keys().size() <= 300))
-        && (!('items' in data) || (data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
-        && (!('itens_proposta' in data) || (data.itens_proposta is list && data.itens_proposta.size() <= 300 && (data.itens_proposta.size() == 0 || data.itens_proposta[0] is map)))
-        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
-        && (!('changeHistory' in data) || (data.changeHistory is list && data.changeHistory.size() <= 50 && (data.changeHistory.size() == 0 || data.changeHistory[0] is map)))
-        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
-        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20 && (data.recognizedDuplicateIds.size() == 0 || data.recognizedDuplicateIds[0] is string)));
+        && (!('customer' in data) || (data.customer is map && data.customer.size() <= 20))
+        && (!('proposal' in data) || (data.proposal is map && data.proposal.size() <= 45))
+        && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.size() <= 300))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 300))
+        && (!('itens_proposta' in data) || (data.itens_proposta is list && data.itens_proposta.size() <= 300))
+        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300))
+        && (!('changeHistory' in data) || (data.changeHistory is list && data.changeHistory.size() <= 50))
+        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25))
+        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20));
     }
 
     function isValidSolicitacaoOrcamentoCreate(data) {
@@ -1169,48 +1314,48 @@ service cloud.firestore {
     }
 
     function isPublicSafeSolicitacaoCreate(data, solicitacaoId) {
-      return isValidId(solicitacaoId)
-        && data.keys().hasAll(['status'])
-        && data.keys().size() >= 2
-        && data.keys().size() <= 80
+      return data.keys().hasAll(['status'])
+        && data.size() >= 2
+        && data.size() <= 80
         && !data.keys().hasAny([
           'activeStockOperationId',
           'lastStockReversalOperationId',
-          'proposalVersions'
+          'proposalVersions',
+          'proposal',
+          'preco_final',
+          'finalTotal',
+          'precos_itens',
+          'frete',
+          'freightCost',
+          'desconto',
+          'desconto_percentual',
+          'discountPercent',
+          'custo_fornecedor',
+          'margem_lucro',
+          'condicoes_pagamento',
+          'paymentTerms',
+          'prazo_entrega',
+          'deliveryLeadTime',
+          'estoque_baixado',
+          'stockDeducted',
+          'changeHistory',
+          'migrationMeta'
         ])
         && data.status == 'pendente'
-        && (!('id' in data) || data.id == null || isValidQuoteRefId(data.id))
-        && (!('canonicalId' in data) || data.canonicalId == null || isValidQuoteRefId(data.canonicalId))
-        && (!('solicitacaoId' in data) || data.solicitacaoId == null || isValidQuoteRefId(data.solicitacaoId))
+        && (!('id' in data) || data.id == null || data.id == solicitacaoId || data.id == ('#' + solicitacaoId))
+        && (!('canonicalId' in data) || data.canonicalId == null || data.canonicalId == solicitacaoId)
+        && (!('solicitacaoId' in data) || data.solicitacaoId == null || data.solicitacaoId == solicitacaoId)
         && (!('legacyStatus' in data) || data.legacyStatus == null || data.legacyStatus == 'pendente')
         && (!('version' in data) || data.version == null || (data.version is number && data.version >= 1 && data.version <= 10))
         && (!('canonicalStatus' in data) || data.canonicalStatus == null || data.canonicalStatus == 'novo_pedido')
-        && (!('estoque_baixado' in data) || data.estoque_baixado == null || data.estoque_baixado == false)
-        && (!('stockDeducted' in data) || data.stockDeducted == null || data.stockDeducted == false)
-        && (!('preco_final' in data) || data.preco_final == null || data.preco_final == 0)
-        && (!('finalTotal' in data) || data.finalTotal == null || data.finalTotal == 0)
-        && (!('frete' in data) || data.frete == null || data.frete == 0)
-        && (!('freightCost' in data) || data.freightCost == null || data.freightCost == 0)
-        && (!('desconto' in data) || data.desconto == null || data.desconto == 0)
-        && (!('desconto_percentual' in data) || data.desconto_percentual == null || data.desconto_percentual == 0)
-        && (!('discountPercent' in data) || data.discountPercent == null || data.discountPercent == 0)
-        && (!('custo_fornecedor' in data) || data.custo_fornecedor == null || data.custo_fornecedor == 0)
-        && (!('margem_lucro' in data) || data.margem_lucro == null || data.margem_lucro == 0)
-        && (!('condicoes_pagamento' in data) || data.condicoes_pagamento == null || data.condicoes_pagamento == '')
-        && (!('paymentTerms' in data) || data.paymentTerms == null || data.paymentTerms == '')
-        && (!('prazo_entrega' in data) || data.prazo_entrega == null || data.prazo_entrega == '')
-        && (!('deliveryLeadTime' in data) || data.deliveryLeadTime == null || data.deliveryLeadTime == '')
-        && (!('precos_itens' in data) || data.precos_itens == null || (data.precos_itens is map && data.precos_itens.keys().size() <= 100 && (!('line_1' in data.precos_itens) || data.precos_itens.line_1 == 0)))
-        && (!('proposal' in data) || data.proposal == null || (data.proposal is map && data.proposal.keys().size() <= 45 && (!('finalTotal' in data.proposal) || data.proposal.finalTotal == 0) && (!('supplierCost' in data.proposal) || data.proposal.supplierCost == 0) && (!('freightCost' in data.proposal) || data.proposal.freightCost == 0)))
-        && (!('customer' in data) || data.customer == null || (data.customer is map && data.customer.keys().size() <= 25))
-        && (!('cliente' in data) || data.cliente == null || (data.cliente is string && data.cliente.size() <= 160) || (data.cliente is map && data.cliente.keys().size() <= 20))
+        && (!('customer' in data) || data.customer == null || (data.customer is map && data.customer.size() <= 25))
+        && (!('cliente' in data) || data.cliente == null || (data.cliente is string && data.cliente.size() <= 160) || (data.cliente is map && data.cliente.size() <= 20))
         && (!('items' in data) || data.items == null || (data.items is list && data.items.size() <= 100))
         && (!('itens_proposta' in data) || data.itens_proposta == null || (data.itens_proposta is list && data.itens_proposta.size() <= 100))
         && (!('origin' in data) || isValidPublicOrigin(data.origin))
         && (!('origem' in data) || isValidPublicOrigin(data.origem))
-        && ('peca_solicitada' in data || 'items' in data || 'itens' in data || 'peca' in data || 'descricao' in data || 'itemsText' in data || 'itemsSummary' in data || 'vehicles' in data || 'services' in data || 'servicos' in data)
-        && isValidBatchFields(data)
-        && isValidStorefrontMetadataFields(data);
+        && data.keys().hasAny(['peca_solicitada', 'items', 'itens', 'peca', 'descricao', 'itemsText', 'itemsSummary', 'vehicles', 'services', 'servicos'])
+        && isValidPublicBatchAndMeta(data);
     }
 
     match /test/{docId} {
@@ -1220,146 +1365,188 @@ service cloud.firestore {
     }
 
     match /admins/{adminId} {
-      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isBootstrappedAdmin());
-      allow list: if isBootstrappedAdmin();
-      allow create: if isBootstrappedAdmin() && isValidId(adminId) && isValidAdminDoc(incoming()) && incoming().uid == adminId;
-      allow update: if isBootstrappedAdmin()
+      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isOwner());
+      allow list: if isOwner();
+      allow create: if isOwner()
+        && request.auth.uid != adminId
+        && isValidId(adminId)
+        && isValidAdminDoc(incoming())
+        && incoming().uid == adminId;
+      allow update: if isOwner()
+        && request.auth.uid != adminId
+        && !isPrimaryOwnerDoc(adminId)
         && isValidId(adminId)
         && isValidAdminDoc(incoming())
         && incoming().uid == existing().uid
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'displayName']);
-      allow delete: if isBootstrappedAdmin() && isValidId(adminId);
+        && incoming().uid == adminId;
+      allow delete: if isOwner()
+        && request.auth.uid != adminId
+        && !isPrimaryOwnerDoc(adminId)
+        && isValidId(adminId);
+    }
+
+    match /audit_logs/{logId} {
+      allow get, list: if hasAnyRole(['proprietario', 'gerente']);
+      allow create: if isActiveStaff()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().actorRole == getUserRole();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /migration_snapshots/{snapshotId} {
+      allow get, list: if isOwner();
+      allow create: if isOwner()
+        && isValidId(snapshotId)
+        && isValidMigrationSnapshot(incoming())
+        && incoming().snapshotId == snapshotId
+        && incoming().actorUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if false;
     }
 
     match /erp_metadata/{docId} {
-      allow get: if docId == 'quote_counter' || (isAdmin() && isValidId(docId));
+      allow get: if docId == 'quote_counter'
+        || (docId == 'security_settings' && isOwner())
+        || (docId in ['product_counter', 'company_profile'] && isActiveStaff());
       allow list: if false;
       allow create: if (docId == 'quote_counter'
           && isValidQuoteCounter(incoming())
           && incoming().lastCode >= 1
           && incoming().lastCode <= 100000)
-        || (isAdmin()
-          && ((docId == 'product_counter' && isValidProductCounter(incoming()))
-            || (docId == 'quote_counter' && isValidQuoteCounter(incoming()))
-            || (docId == 'company_profile' && isValidCompanyProfile(incoming()))))
-        || (isBootstrappedAdmin()
+        || (hasAnyRole(['proprietario', 'gerente', 'estoquista'])
+          && docId == 'product_counter'
+          && isValidProductCounter(incoming()))
+        || (hasAnyRole(['proprietario', 'gerente', 'vendedor', 'licitacoes'])
+          && docId == 'quote_counter'
+          && isValidQuoteCounter(incoming()))
+        || (isOwner()
+          && docId == 'company_profile'
+          && isValidCompanyProfile(incoming()))
+        || (isOwner()
           && docId == 'security_settings'
           && isValidSecuritySettings(incoming()));
       allow update: if (docId == 'quote_counter'
           && isValidQuoteCounter(incoming())
           && incoming().lastCode > existing().lastCode
           && incoming().lastCode <= existing().lastCode + 50)
-        || (isAdmin()
-          && ((docId == 'product_counter'
-              && isValidProductCounter(incoming())
-              && incoming().lastCode >= existing().lastCode
-              && incoming().diff(existing()).affectedKeys().hasOnly(['lastCode', 'updatedAt']))
-            || (docId == 'quote_counter'
-              && isValidQuoteCounter(incoming())
-              && incoming().lastCode >= 0)
-            || (docId == 'company_profile' && isValidCompanyProfile(incoming()))))
-        || (isBootstrappedAdmin()
+        || (hasAnyRole(['proprietario', 'gerente', 'estoquista'])
+          && docId == 'product_counter'
+          && isValidProductCounter(incoming())
+          && incoming().lastCode >= existing().lastCode
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastCode', 'updatedAt']))
+        || (hasAnyRole(['proprietario', 'gerente', 'vendedor', 'licitacoes'])
+          && docId == 'quote_counter'
+          && isValidQuoteCounter(incoming())
+          && incoming().lastCode >= 0)
+        || (isOwner()
+          && docId == 'company_profile'
+          && isValidCompanyProfile(incoming()))
+        || (isOwner()
           && docId == 'security_settings'
           && isValidSecuritySettings(incoming()));
       allow delete: if false;
     }
 
     match /services/{serviceId} {
-      allow get: if isAdmin() && isValidId(serviceId);
-      allow list: if isAdmin() && existing().defaultPrice >= 0;
-      allow create: if isAdmin() && isValidId(serviceId) && isValidService(incoming()) && incoming().id == serviceId;
-      allow update: if isAdmin()
+      allow get: if isActiveStaff() && isValidId(serviceId);
+      allow list: if isActiveStaff() && existing().defaultPrice >= 0;
+      allow create: if hasAnyRole(['proprietario', 'gerente']) && isValidId(serviceId) && isValidService(incoming()) && incoming().id == serviceId;
+      allow update: if hasAnyRole(['proprietario', 'gerente'])
         && isValidId(serviceId)
         && isValidService(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(serviceId);
+      allow delete: if isOwner() && isValidId(serviceId);
     }
 
     match /sellers/{sellerId} {
-      allow get: if isAdmin() && isValidId(sellerId);
-      allow list: if isAdmin() && existing().active in [true, false];
-      allow create: if isAdmin() && isValidId(sellerId) && isValidSeller(incoming()) && incoming().id == sellerId;
-      allow update: if isAdmin()
+      allow get: if isActiveStaff() && isValidId(sellerId);
+      allow list: if isActiveStaff() && existing().active in [true, false];
+      allow create: if hasAnyRole(['proprietario', 'gerente']) && isValidId(sellerId) && isValidSeller(incoming()) && incoming().id == sellerId;
+      allow update: if hasAnyRole(['proprietario', 'gerente'])
         && isValidId(sellerId)
         && isValidSeller(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(sellerId);
+      allow delete: if isOwner() && isValidId(sellerId);
     }
 
     match /operation_natures/{natureId} {
-      allow get: if isAdmin() && isValidId(natureId);
-      allow list: if isAdmin() && existing().type in ['peca', 'servico', 'ambos'];
-      allow create: if isAdmin() && isValidId(natureId) && isValidOperationNature(incoming()) && incoming().id == natureId;
-      allow update: if isAdmin()
+      allow get: if isActiveStaff() && isValidId(natureId);
+      allow list: if isActiveStaff() && existing().type in ['peca', 'servico', 'ambos'];
+      allow create: if hasAnyRole(['proprietario', 'gerente', 'financeiro']) && isValidId(natureId) && isValidOperationNature(incoming()) && incoming().id == natureId;
+      allow update: if hasAnyRole(['proprietario', 'gerente', 'financeiro'])
         && isValidId(natureId)
         && isValidOperationNature(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(natureId);
+      allow delete: if isOwner() && isValidId(natureId);
     }
 
     match /customers/{customerId} {
-      allow get: if isAdmin() && isValidId(customerId);
-      allow list: if isAdmin() && existing().active in [true, false];
-      allow create: if isAdmin() && isValidId(customerId) && isValidCustomer(incoming()) && incoming().id == customerId;
-      allow update: if isAdmin()
+      allow get: if hasAnyRole(['proprietario', 'gerente', 'vendedor', 'mecanico', 'financeiro', 'licitacoes']) && isValidId(customerId);
+      allow list: if hasAnyRole(['proprietario', 'gerente', 'vendedor', 'mecanico', 'financeiro', 'licitacoes']) && existing().active in [true, false];
+      allow create: if hasAnyRole(['proprietario', 'gerente', 'vendedor', 'licitacoes']) && isValidId(customerId) && isValidCustomer(incoming()) && incoming().id == customerId;
+      allow update: if hasAnyRole(['proprietario', 'gerente', 'vendedor', 'licitacoes'])
         && isValidId(customerId)
         && isValidCustomer(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(customerId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(customerId);
     }
 
     match /suppliers/{supplierId} {
-      allow get: if isAdmin() && isValidId(supplierId);
-      allow list: if isAdmin() && existing().active in [true, false];
-      allow create: if isAdmin() && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == supplierId;
-      allow update: if isAdmin()
+      allow get: if canReadPurchases() && isValidId(supplierId);
+      allow list: if canReadPurchases() && existing().active in [true, false];
+      allow create: if canWritePurchases() && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == supplierId;
+      allow update: if canWritePurchases()
         && isValidId(supplierId)
         && isValidSupplier(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(supplierId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(supplierId);
     }
 
     match /public_bids/{bidId} {
-      allow get: if isAdmin() && isValidId(bidId);
-      allow list: if isAdmin() && existing().modality in ['pregao_eletronico', 'dispensa_eletronica', 'inexigibilidade', 'ata_registro_precos', 'cotacao_direta'];
-      allow create: if isAdmin() && isValidId(bidId) && isValidPublicBid(incoming()) && incoming().id == bidId;
-      allow update: if isAdmin()
+      allow get: if canReadBidding() && isValidId(bidId);
+      allow list: if canReadBidding() && existing().modality in ['pregao_eletronico', 'dispensa_eletronica', 'inexigibilidade', 'ata_registro_precos', 'cotacao_direta'];
+      allow create: if canWriteBidding() && isValidId(bidId) && isValidPublicBid(incoming()) && incoming().id == bidId;
+      allow update: if canWriteBidding()
         && isValidId(bidId)
         && isValidPublicBid(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(bidId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(bidId);
     }
 
     match /company_certificates/{certId} {
-      allow get: if isAdmin() && isValidId(certId);
-      allow list: if isAdmin() && existing().active in [true, false];
-      allow create: if isAdmin() && isValidId(certId) && isValidCompanyCertificate(incoming()) && incoming().id == certId;
-      allow update: if isAdmin()
+      allow get: if canReadBidding() && isValidId(certId);
+      allow list: if canReadBidding() && existing().active in [true, false];
+      allow create: if canWriteBidding() && isValidId(certId) && isValidCompanyCertificate(incoming()) && incoming().id == certId;
+      allow update: if canWriteBidding()
         && isValidId(certId)
         && isValidCompanyCertificate(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(certId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(certId);
     }
 
     match /product_internal_costs/{productId} {
-      allow get: if isAdmin() && isValidId(productId);
-      allow list: if isAdmin() && existing().costPrice >= 0;
-      allow create: if isAdmin()
+      allow get: if canReadInternalCosts() && isValidId(productId);
+      allow list: if canReadInternalCosts();
+      allow create: if canWriteInternalCosts()
         && isValidId(productId)
         && isValidProductInternalCost(incoming())
         && incoming().productId == productId;
-      allow update: if isAdmin()
+      allow update: if canWriteInternalCosts()
         && isValidId(productId)
         && isValidProductInternalCost(incoming())
         && incoming().productId == existing().productId
         && incoming().diff(existing()).affectedKeys().hasOnly(['costPrice', 'updatedAt', 'updatedByUid', 'updatedByEmail', 'notes']);
-      allow delete: if isAdmin() && isValidId(productId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(productId);
     }
 
     match /stock_operations/{operationId} {
-      allow get: if isAdmin() && isValidId(operationId);
-      allow list: if isAdmin() && existing().type in ['deduction', 'reversal'];
-      allow create: if isAdmin()
+      allow get: if hasAnyRole(['proprietario', 'gerente', 'estoquista', 'vendedor', 'mecanico']) && isValidId(operationId);
+      allow list: if hasAnyRole(['proprietario', 'gerente', 'estoquista']) && existing().type in ['deduction', 'reversal'];
+      allow create: if hasAnyRole(['proprietario', 'gerente', 'estoquista', 'vendedor', 'mecanico'])
         && isValidId(operationId)
         && isValidStockOperation(incoming())
         && incoming().operationId == operationId;
@@ -1368,19 +1555,19 @@ service cloud.firestore {
     }
 
     match /erp_backups/{backupId} {
-      allow get: if isAdmin() && isValidId(backupId);
-      allow list: if isAdmin() && existing().schemaVersion >= 1;
-      allow create: if isAdmin()
+      allow get: if hasAnyRole(['proprietario', 'gerente']) && isValidId(backupId);
+      allow list: if hasAnyRole(['proprietario', 'gerente']) && existing().schemaVersion >= 1;
+      allow create: if hasAnyRole(['proprietario', 'gerente'])
         && isValidId(backupId)
         && isValidErpBackup(incoming())
         && incoming().id == backupId;
       allow update: if false;
-      allow delete: if isAdmin() && isValidId(backupId);
+      allow delete: if isOwner() && isValidId(backupId);
 
       match /chunks/{chunkId} {
-        allow get: if isAdmin() && isValidId(backupId) && isValidId(chunkId);
-        allow list: if isAdmin() && isValidId(backupId) && existing().backupId == backupId;
-        allow create: if isAdmin()
+        allow get: if hasAnyRole(['proprietario', 'gerente']) && isValidId(backupId) && isValidId(chunkId);
+        allow list: if hasAnyRole(['proprietario', 'gerente']) && isValidId(backupId) && existing().backupId == backupId;
+        allow create: if hasAnyRole(['proprietario', 'gerente'])
           && isValidId(backupId)
           && isValidId(chunkId)
           && (exists(/databases/$(database)/documents/erp_backups/$(backupId))
@@ -1389,52 +1576,52 @@ service cloud.firestore {
           && incoming().id == chunkId
           && incoming().backupId == backupId;
         allow update: if false;
-        allow delete: if isAdmin() && isValidId(backupId) && isValidId(chunkId);
+        allow delete: if isOwner() && isValidId(backupId) && isValidId(chunkId);
       }
     }
 
     match /purchase_invoices/{invoiceId} {
-      allow get: if isAdmin() && isValidId(invoiceId);
-      allow list: if isAdmin() && existing().totalAmount >= 0;
-      allow create: if isAdmin()
+      allow get: if canReadPurchases() && isValidId(invoiceId);
+      allow list: if canReadPurchases() && existing().totalAmount >= 0;
+      allow create: if canWritePurchases()
         && isValidId(invoiceId)
         && isValidPurchaseInvoice(incoming())
         && incoming().id == invoiceId;
       allow update: if false;
-      allow delete: if isAdmin() && isValidId(invoiceId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(invoiceId);
     }
 
     match /supplier_product_links/{linkId} {
-      allow get: if isAdmin() && isValidId(linkId);
-      allow list: if isAdmin() && existing().conversionFactor > 0;
-      allow create: if isAdmin()
+      allow get: if canReadPurchases() && isValidId(linkId);
+      allow list: if canReadPurchases() && existing().conversionFactor > 0;
+      allow create: if canWritePurchases()
         && isValidId(linkId)
         && isValidSupplierProductLink(incoming())
         && incoming().id == linkId;
-      allow update: if isAdmin()
+      allow update: if canWritePurchases()
         && isValidId(linkId)
         && isValidSupplierProductLink(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(linkId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(linkId);
     }
 
     match /financial_entries/{entryId} {
-      allow get: if isAdmin() && isValidId(entryId);
-      allow list: if isAdmin() && existing().type in ['receivable', 'payable'];
-      allow create: if isAdmin()
+      allow get: if canReadFinance() && isValidId(entryId);
+      allow list: if canReadFinance() && existing().type in ['receivable', 'payable'];
+      allow create: if canWriteFinance()
         && isValidId(entryId)
         && isValidFinancialEntry(incoming())
         && incoming().id == entryId;
-      allow update: if isAdmin()
+      allow update: if canWriteFinance()
         && isValidId(entryId)
         && isValidFinancialEntry(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(entryId);
+      allow delete: if hasAnyRole(['proprietario', 'financeiro']) && isValidId(entryId);
     }
 
     match /service_orders/{osId} {
-      allow get: if isAdmin() && isValidId(osId);
-      allow list: if isAdmin() && existing().status in [
+      allow get: if canReadWorkshop() && isValidId(osId);
+      allow list: if canReadWorkshop() && existing().status in [
         'aberta',
         'diagnostico',
         'aguardando_aprovacao',
@@ -1443,52 +1630,53 @@ service cloud.firestore {
         'entregue',
         'cancelada'
       ];
-      allow create: if isAdmin()
+      allow create: if canWriteWorkshop()
         && isValidId(osId)
         && isValidServiceOrder(incoming())
         && incoming().id == osId;
-      allow update: if isAdmin()
+      allow update: if canWriteWorkshop()
         && isValidId(osId)
         && isValidServiceOrder(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(osId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(osId);
     }
 
     match /products/{productId} {
       allow get: if isValidId(productId);
       allow list: if true;
-      allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId;
-      allow update: if isAdmin()
+      allow create: if hasAnyRole(['proprietario', 'gerente', 'estoquista'])
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().id == productId;
+      allow update: if canWriteProducts()
         && isValidId(productId)
         && isValidProduct(incoming())
         && incoming().id == existing().id;
-      allow delete: if isAdmin() && isValidId(productId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(productId);
     }
 
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && (isAdmin() || resource == null);
-      allow list: if isAdmin() && existing().itemsCount >= 1;
-      allow create: if isValidId(orderId)
-        && ((isAdmin() && isValidOrderCreate(incoming())) || isPublicSafeOrderCreate(incoming(), orderId));
-      allow update: if isAdmin()
+      allow get: if isValidId(orderId) && (canReadOrders() || resource == null);
+      allow list: if canReadOrders() && existing().itemsCount >= 1;
+      allow create: if isValidId(orderId) && canWriteOrders() && isValidOrderCreate(incoming());
+      allow create: if isValidId(orderId) && !isSignedIn() && isPublicSafeOrderCreate(incoming(), orderId);
+      allow update: if canWriteOrders()
         && isValidId(orderId)
         && isValidOrderCreate(incoming())
-        && (!('canonicalId' in existing()) || incoming().canonicalId == existing().canonicalId || (existing().canonicalId != orderId && incoming().canonicalId == orderId))
-        && (!('id' in existing()) || incoming().id == existing().id || (existing().id != orderId && incoming().id == orderId));
-      allow delete: if isAdmin() && isValidId(orderId);
+        && isImmutableQuoteIdentity(incoming(), existing(), orderId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(orderId);
     }
 
     match /solicitacoes_orcamento/{solicitacaoId} {
-      allow get: if isValidId(solicitacaoId) && (isAdmin() || resource == null);
-      allow list: if isAdmin() && existing().status in ['pendente', 'respondido', 'fechado', 'cancelado'];
-      allow create: if isValidId(solicitacaoId)
-        && ((isAdmin() && isValidSolicitacaoOrcamentoCreate(incoming())) || isPublicSafeSolicitacaoCreate(incoming(), solicitacaoId));
-      allow update: if isAdmin()
+      allow get: if isValidId(solicitacaoId) && (canReadOrders() || resource == null);
+      allow list: if canReadOrders() && existing().status in ['pendente', 'respondido', 'fechado', 'cancelado'];
+      allow create: if isValidId(solicitacaoId) && canWriteOrders() && isValidSolicitacaoOrcamentoCreate(incoming());
+      allow create: if isValidId(solicitacaoId) && !isSignedIn() && isPublicSafeSolicitacaoCreate(incoming(), solicitacaoId);
+      allow update: if canWriteOrders()
         && isValidId(solicitacaoId)
         && isValidSolicitacaoOrcamentoCreate(incoming())
-        && (!('canonicalId' in existing()) || incoming().canonicalId == existing().canonicalId || (existing().canonicalId != solicitacaoId && incoming().canonicalId == solicitacaoId))
-        && (!('id' in existing()) || incoming().id == existing().id || (existing().id != solicitacaoId && incoming().id == solicitacaoId));
-      allow delete: if isAdmin() && isValidId(solicitacaoId);
+        && isImmutableQuoteIdentity(incoming(), existing(), solicitacaoId);
+      allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(solicitacaoId);
     }
   }
 }

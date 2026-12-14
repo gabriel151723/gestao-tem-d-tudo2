@@ -222,6 +222,7 @@ interface OrdersViewProps {
   linkedServiceOrders?: ServiceOrderRecord[];
   onOpenBiddingTab?: () => void;
   onOpenWorkshopTab?: () => void;
+  canViewInternalCosts?: boolean;
 }
 
 export const OrdersView: React.FC<OrdersViewProps> = ({
@@ -256,6 +257,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   linkedServiceOrders = [],
   onOpenBiddingTab,
   onOpenWorkshopTab,
+  canViewInternalCosts = true,
 }) => {
   const isHistoryMode = mode === 'history';
   const [duplicatingOrderId, setDuplicatingOrderId] = useState<string | null>(
@@ -1812,7 +1814,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             const ageInfo = getOrderPendingAgeInfo(order, nowMs);
             const isOverdue24h = !isHistoryMode && ageInfo.isOverdue24h;
 
-            const isMarkupOpen = Boolean(openMarkupByOrderId[order.id]);
+            const isMarkupOpen =
+              canViewInternalCosts && Boolean(openMarkupByOrderId[order.id]);
             const rawCost = costByOrderId[order.id] ?? '';
             const rawMargin = marginByOrderId[order.id] ?? '35';
             const markupCalc = calculateQuickMarkupPrice(
@@ -2545,20 +2548,22 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         )}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOpenMarkupByOrderId((prev) => ({
-                            ...prev,
-                            [order.id]: !prev[order.id],
-                          }))
-                        }
-                        className="px-3 py-1.5 rounded-lg border border-slate-700 hover:border-slate-600 text-slate-300 hover:text-white text-xs font-medium transition-colors cursor-pointer"
-                      >
-                        {isMarkupOpen
-                          ? 'Ocultar Simulador'
-                          : 'Simular Margem'}
-                      </button>
+                      {canViewInternalCosts && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenMarkupByOrderId((prev) => ({
+                              ...prev,
+                              [order.id]: !prev[order.id],
+                            }))
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-slate-700 hover:border-slate-600 text-slate-300 hover:text-white text-xs font-medium transition-colors cursor-pointer"
+                        >
+                          {isMarkupOpen
+                            ? 'Ocultar Simulador'
+                            : 'Simular Margem'}
+                        </button>
+                      )}
 
                       {onDeleteOrder && (
                         <button

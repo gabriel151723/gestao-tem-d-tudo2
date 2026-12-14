@@ -59,6 +59,7 @@ import {
 import type { User } from '../firebase';
 import type { AdminUserRecord } from '../erp/adminAccessService';
 import { AdminAccessSettingsSection } from './AdminAccessSettingsSection';
+import type { ErpRole } from '../erp/rbac';
 import { CnpjLookupField } from './BrazilLookupInputs';
 import type { CnpjLookupResult } from '../erp/brazilLookup';
 
@@ -102,6 +103,7 @@ export interface SettingsBackupsViewProps {
     onProgress: (event: RestoreProgressEvent) => void;
   }) => Promise<RestoreExecutionReport>;
   currentUser: User;
+  currentUserRole?: ErpRole;
   isPrimaryAdmin: boolean;
   adminsList: AdminUserRecord[];
   isLoadingAdmins: boolean;
@@ -115,11 +117,20 @@ export interface SettingsBackupsViewProps {
     displayName: string;
     email: string;
     password: string;
+    role: ErpRole;
   }) => Promise<{ ok: boolean; message: string }>;
   onAuthorizeExistingByUid: (params: {
     displayName: string;
     email: string;
     uid: string;
+    role: ErpRole;
+  }) => Promise<{ ok: boolean; message: string }>;
+  onUpdateUserRole?: (params: {
+    uid: string;
+    email: string;
+    newRole: ErpRole;
+    reason?: string;
+    displayName?: string;
   }) => Promise<{ ok: boolean; message: string }>;
   onRevokeAdmin: (
     uid: string,
@@ -161,6 +172,7 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   onExecuteRestorePlan,
   onRollbackRestore,
   currentUser,
+  currentUserRole = 'proprietario',
   isPrimaryAdmin,
   adminsList,
   isLoadingAdmins,
@@ -169,6 +181,7 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   onSaveOwnPassword,
   onRegisterNewAdmin,
   onAuthorizeExistingByUid,
+  onUpdateUserRole,
   onRevokeAdmin,
   isUsingDefaultDeletePassword,
   deletePasswordUpdatedAt,
@@ -1265,6 +1278,7 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
       {/* Seção 2: Acesso ao Sistema (E-mail/Senha) & Equipe Administrativa */}
       <AdminAccessSettingsSection
         currentUser={currentUser}
+        currentUserRole={currentUserRole}
         isPrimaryAdmin={isPrimaryAdmin}
         adminsList={adminsList}
         isLoadingAdmins={isLoadingAdmins}
@@ -1273,6 +1287,7 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
         onSaveOwnPassword={onSaveOwnPassword}
         onRegisterNewAdmin={onRegisterNewAdmin}
         onAuthorizeExistingByUid={onAuthorizeExistingByUid}
+        onUpdateUserRole={onUpdateUserRole}
         onRevokeAdmin={onRevokeAdmin}
         isUsingDefaultDeletePassword={isUsingDefaultDeletePassword}
         deletePasswordUpdatedAt={deletePasswordUpdatedAt}

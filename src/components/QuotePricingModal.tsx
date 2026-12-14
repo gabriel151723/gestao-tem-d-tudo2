@@ -122,6 +122,17 @@ import {
   saveQuotePricingDraft,
   type QuotePricingDraftPayload,
 } from '../erp/quoteDraftStorage';
+import {
+  buildPartialMirrorWarningMessage,
+  canCloseQuoteModal,
+  createPdfEmissionConcurrencyGuard,
+  executeVerifiedQuotePdfEmission,
+  formatPdfEmissionTimestampPtBr,
+  type CanonicalProposalSaveOutcome,
+  type QuotePdfAutoSaveTargetStatus,
+  type QuotePdfEmissionRecord,
+  type ServerConfirmedQuoteFetchOutcome,
+} from '../erp/quotePdfIntegrity';
 
 interface QuotePricingModalProps {
   order: Order | null;
@@ -151,6 +162,7 @@ interface QuotePricingModalProps {
   operationNatures?: OperationNatureItem[];
   companyProfile?: CompanyProfile;
   remoteConflict?: ConcurrencyConflictInfo | null;
+  canViewInternalCosts?: boolean;
   isSaving?: boolean;
   saveError?: string | null;
   reloadNonce?: number;
@@ -202,7 +214,7 @@ interface QuotePricingModalProps {
       operationCfop?: string;
       operationNatureType?: OperationNatureType;
     };
-  }) => Promise<{ ok: boolean; errorMessage?: string; savedRecord?: CanonicalQuoteRecord }>;
+  }) => Promise<CanonicalProposalSaveOutcome>;
   onSaveQuoteAndReply: (
     orderId: string,
     updatedPrices: Record<string, number>,
@@ -212,6 +224,12 @@ interface QuotePricingModalProps {
     deliveryLeadTime: string,
     updatedItems?: OrderItem[]
   ) => void;
+  currentOperatorLabel?: string;
+  onFetchConfirmedProposal?: (
+    canonicalId: string
+  ) => Promise<ServerConfirmedQuoteFetchOutcome>;
+  onRemoteVersionMismatch?: (conflict: ConcurrencyConflictInfo) => void;
+  onRecordPdfEmission?: (emission: QuotePdfEmissionRecord) => void;
   batchSiblingOrders?: Order[];
   onSelectBatchSibling?: (siblingOrder: Order) => void;
   onApplyBatchCommercialTerms?: (
@@ -239,9 +257,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   onClose,
   onSaveCanonicalProposal,
   onSaveQuoteAndReply,
+  currentOperatorLabel,
+  onFetchConfirmedProposal,
+  onRemoteVersionMismatch,
+  onRecordPdfEmission,
   batchSiblingOrders = [],
   onSelectBatchSibling,
   onApplyBatchCommercialTerms,
+  canViewInternalCosts = true,
 }) => {
   const [editableItems, setEditableItems] = useState<OrderItem[]>([]);
   // Todos os mapas de edição são indexados EXCLUSIVAMENTE por `lineId` (zero colisão por SKU)
@@ -271,6 +294,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   const [showNfeSection, setShowNfeSection] = useState<boolean>(false);
   const [showInternalCostMargin, setShowInternalCostMargin] =
     useState<boolean>(false);
+  const effectiveShowInternalCostMargin =
+    canViewInternalCosts && showInternalCostMargin;
   const [showWhatsappPreview, setShowWhatsappPreview] = useState<boolean>(false);
   const [vehicleModel, setVehicleModel] = useState<string>('');
   const [vehicleEngine, setVehicleEngine] = useState<string>('');
@@ -331,9 +356,16 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     null
   );
   const [localError, setLocalError] = useState<string | null>(null);
+  const [mirrorSyncWarning, setMirrorSyncWarning] = useState<string | null>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
+  const [lastPdfEmission, setLastPdfEmission] =
+    useState<QuotePdfEmissionRecord | null>(null);
 
+  const isMountedRef = useRef<boolean>(true);
   const prevReloadNonceRef = useRef<number>(reloadNonce);
   const skipFlushRef = useRef<boolean>(false);
+  const saveInFlightRef = useRef<boolean>(false);
+  const pdfEmissionGuardRef = useRef(createPdfEmissionConcurrencyGuard());
   const draftImportInputRef = useRef<HTMLInputElement | null>(null);
   const latestDraftRef = useRef<{
     canonicalId: string;
@@ -343,6 +375,13 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       'schemaVersion' | 'canonicalId' | 'savedAtIso'
     >;
   } | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const activeCatalogServices = useMemo(
     () => catalogServices.filter((s) => s.active),
@@ -359,10 +398,32 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     [operationNatures]
   );
 
+  const isModalCloseLocked = !canCloseQuoteModal({
+    isSaving,
+    isGeneratingPdf,
+  });
+
+  const handleSafeClose = () => {
+    if (
+      !canCloseQuoteModal({
+        isSaving,
+        isGeneratingPdf,
+        saveInFlight: saveInFlightRef.current,
+        pdfGuardLocked: pdfEmissionGuardRef.current.isLocked(),
+      })
+    ) {
+      setLocalError(
+        'Aguarde a conclusão do salvamento ou da emissão do PDF oficial antes de fechar esta janela.'
+      );
+      return;
+    }
+    onClose();
+  };
+
   const modalDialogRef = useAccessibleDialog<HTMLDivElement>({
     isOpen: Boolean(order),
-    onClose,
-    disableEscape: isSaving,
+    onClose: handleSafeClose,
+    disableEscape: isModalCloseLocked,
   });
 
   const canonicalId = order
@@ -559,6 +620,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     setActionFeedback(null);
     setWhatsappOpenedLocally(false);
     setPostSaveSummary(null);
+    setLastPdfEmission(null);
+    setMirrorSyncWarning(null);
     setLocalError(null);
 
     const nextBaseVersion = Math.max(1, Number(targetOrder.version ?? 1) || 1);
@@ -647,6 +710,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
       setActionFeedback(null);
       setWhatsappOpenedLocally(false);
       setPostSaveSummary(null);
+      setLastPdfEmission(null);
+      setMirrorSyncWarning(null);
       setLocalError(null);
       setBaseVersion(
         Math.max(
@@ -1474,23 +1539,202 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     companyProfile,
   });
 
-  const handleGeneratePdf = () => {
-    setLocalError(null);
-    if (!financials.valid) {
-      setLocalError(financials.errors.join(' '));
+  const buildCanonicalProposalSavePayload = (
+    targetStatus: QuotePdfAutoSaveTargetStatus
+  ) => ({
+    canonicalId,
+    expectedVersion: baseVersion,
+    targetStatus,
+    items: itemsWithUpdatedValues,
+    discountPercent: financials.discountPercent,
+    freightCost: financials.freightCost,
+    paymentTerms,
+    deliveryLeadTime,
+    notes: sellerNote,
+    customerDetails: {
+      name: effectiveCustomerName,
+      phone: effectiveCustomerPhone,
+      document: customerDocument,
+      contactName: customerContact,
+      address: customerAddress,
+      neighborhood: customerNeighborhood,
+      zipCode: customerZipCode,
+      cityState: customerCityState,
+    },
+    vehicleDetails: {
+      model: vehicleModel,
+      engine: vehicleEngine,
+      year: vehicleYear,
+      licensePlate,
+      chassis,
+    },
+    invoiceDetails: {
+      sellerName,
+      validityDate: formatValidityDatePtBr(
+        validityDate,
+        DEFAULT_QUOTE_VALIDITY_DAYS
+      ),
+      invoicePaymentType,
+      paymentInstallments: effectiveInstallmentsToPersist,
+      paymentCardBrand: effectiveCardBrandToPersist,
+      invoiceDescription,
+      nfeNumber,
+      nfeStatus,
+      operationNatureId,
+      operationNatureDescription,
+      operationCfop,
+      ...(operationNatureType ? { operationNatureType } : {}),
+    },
+  });
+
+  const handleGeneratePdf = async () => {
+    if (
+      saveInFlightRef.current ||
+      pdfEmissionGuardRef.current.isLocked() ||
+      isSaving ||
+      isGeneratingPdf
+    ) {
       return;
     }
+
+    // Captura contexto imutável no início da operação (independente do ciclo de vida do modal)
+    const opCanonicalId = canonicalId;
+    const opDeliveryLeadTime = deliveryLeadTime;
+    const opWhatsappOpened = whatsappOpenedLocally;
+    const opProposalVersionsLen = proposalVersions.length;
+    const opOperatorLabel =
+      currentOperatorLabel || sellerName.trim() || 'Operador ERP';
+
+    setLocalError(null);
+    setActionFeedback(null);
+    setMirrorSyncWarning(null);
+    setIsGeneratingPdf(true);
+
     try {
-      const result = generateQuoteClientPdf(buildCurrentPdfInput());
-      setActionFeedback(
-        `PDF "${result.filename}" gerado e baixado com sucesso (Peças: ${formatCurrencyBRL(result.partsSubtotal)} | Serviços: ${formatCurrencyBRL(result.servicesSubtotal)} | Total: ${formatCurrencyBRL(result.finalTotal)}).`
-      );
-    } catch (err) {
-      setLocalError(
-        err instanceof Error
-          ? `Falha ao gerar PDF: ${err.message}`
-          : 'Não foi possível gerar o PDF do orçamento.'
-      );
+      const emissionResult = await executeVerifiedQuotePdfEmission({
+        order,
+        canonicalId: opCanonicalId,
+        baseVersion,
+        hasUnsavedChanges,
+        hasRestoredDraft: Boolean(restoredDraftSavedAt),
+        hasRemoteConflict: Boolean(remoteConflict),
+        financialsValid: financials.valid,
+        financialsErrors: financials.errors,
+        companyProfile,
+        operatorLabel: opOperatorLabel,
+        guard: pdfEmissionGuardRef.current,
+        flushLocalDraft: () => {
+          if (latestDraftRef.current) {
+            skipFlushRef.current = false;
+            saveQuotePricingDraft(opCanonicalId, latestDraftRef.current.payload);
+          }
+        },
+        fetchConfirmedProposalFromServer: onFetchConfirmedProposal,
+        onRemoteVersionMismatch,
+        saveCanonicalProposal: onSaveCanonicalProposal
+          ? (targetStatus) =>
+              onSaveCanonicalProposal(
+                buildCanonicalProposalSavePayload(targetStatus)
+              )
+          : undefined,
+        onCanonicalSaveConfirmed: (confirmedRecord, meta) => {
+          const confirmedProposalVersion =
+            confirmedRecord.proposal.proposalVersionNumber ??
+            (opProposalVersionsLen + 1);
+          const confirmedFinancials = calculateProposalFinancials(
+            confirmedRecord.items.map((it, idx) => ({
+              lineId: ensureQuoteLineId(it.lineId, idx),
+              sku: it.sku,
+              name: it.name,
+              quantity: it.quantity,
+              unitPrice: it.unitPrice,
+              unitCost: it.unitCost,
+              madeToOrder: it.madeToOrder,
+              itemType: it.itemType,
+              brand: it.brand,
+              serviceId: it.serviceId,
+              catalogProductId: it.catalogProductId,
+              catalogSku: it.catalogSku,
+            })),
+            confirmedRecord.proposal.discountPercent,
+            confirmedRecord.proposal.freightCost
+          );
+          const confirmedPaymentSummary = formatPaymentDetailsSummary({
+            paymentTerms: confirmedRecord.proposal.paymentTerms,
+            invoicePaymentType: confirmedRecord.proposal.invoicePaymentType,
+            paymentInstallments: confirmedRecord.proposal.paymentInstallments,
+            paymentCardBrand: confirmedRecord.proposal.paymentCardBrand,
+            finalTotal: confirmedFinancials.finalTotal,
+          });
+
+          skipFlushRef.current = true;
+          clearQuotePricingDraft(opCanonicalId);
+
+          if (!isMountedRef.current) return;
+
+          setBaseVersion(confirmedRecord.version);
+          setHasUnsavedChanges(false);
+          setRestoredDraftSavedAt(null);
+          if (meta.partialMirrorFailure && meta.mirrorWarning) {
+            setMirrorSyncWarning(meta.mirrorWarning);
+          }
+
+          setPostSaveSummary(
+            buildCommercialProposalSummary({
+              proposalVersionNumber: confirmedProposalVersion,
+              savedAt: confirmedRecord.updatedAt,
+              canonicalStatus: confirmedRecord.canonicalStatus,
+              statusLabel:
+                CANONICAL_STATUS_METADATA[confirmedRecord.canonicalStatus]
+                  ?.label ?? confirmedRecord.canonicalStatus,
+              financials: confirmedFinancials,
+              paymentTerms: confirmedPaymentSummary,
+              deliveryLeadTime:
+                confirmedRecord.proposal.deliveryLeadTime ||
+                opDeliveryLeadTime ||
+                DEFAULT_DELIVERY_LEAD_TIME,
+              customerPhone: confirmedRecord.customer.phone,
+              whatsappOpenedLocally: opWhatsappOpened,
+            })
+          );
+        },
+        generatePdf: generateQuoteClientPdf,
+        onEmissionRecorded: (emission) => {
+          if (isMountedRef.current) {
+            setLastPdfEmission(emission);
+            if (emission.partialMirrorFailure && emission.mirrorWarning) {
+              setMirrorSyncWarning(emission.mirrorWarning);
+            }
+          }
+          onRecordPdfEmission?.(emission);
+        },
+      });
+
+      if (!isMountedRef.current) return;
+
+      if (!emissionResult.ok) {
+        if (!emissionResult.ignoredDuplicate) {
+          if (!emissionResult.savedBeforePdfFailure) {
+            skipFlushRef.current = false;
+          }
+          if (emissionResult.partialMirrorFailure && emissionResult.mirrorWarning) {
+            setMirrorSyncWarning(emissionResult.mirrorWarning);
+          }
+          setLocalError(emissionResult.errorMessage);
+        }
+        return;
+      }
+
+      if (emissionResult.partialMirrorFailure && emissionResult.mirrorWarning) {
+        setMirrorSyncWarning(emissionResult.mirrorWarning);
+      } else {
+        setMirrorSyncWarning(null);
+      }
+      setActionFeedback(emissionResult.message);
+    } finally {
+      if (isMountedRef.current) {
+        setIsGeneratingPdf(false);
+      }
     }
   };
 
@@ -1566,121 +1810,115 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   const persistProposal = async (
     targetStatus: 'proposta_preparada' | 'proposta_enviada_confirmada'
   ) => {
+    if (
+      saveInFlightRef.current ||
+      pdfEmissionGuardRef.current.isLocked() ||
+      isSaving ||
+      isGeneratingPdf
+    ) {
+      return;
+    }
+
     setLocalError(null);
+    setMirrorSyncWarning(null);
     if (!financials.valid) {
       setLocalError(financials.errors.join(' '));
       return;
     }
 
-    // Garante flush síncrono imediato antes da gravação remota (nunca perde a última digitação se falhar)
-    if (hasUnsavedChanges && latestDraftRef.current && !skipFlushRef.current) {
-      saveQuotePricingDraft(canonicalId, latestDraftRef.current.payload);
-    }
+    const opCanonicalId = canonicalId;
+    saveInFlightRef.current = true;
+    try {
+      // Garante flush síncrono imediato antes da gravação remota (nunca perde a última digitação se falhar)
+      if (hasUnsavedChanges && latestDraftRef.current && !skipFlushRef.current) {
+        saveQuotePricingDraft(opCanonicalId, latestDraftRef.current.payload);
+      }
 
-    if (onSaveCanonicalProposal) {
-      const res = await onSaveCanonicalProposal({
-        canonicalId,
-        expectedVersion: baseVersion,
-        targetStatus,
-        items: itemsWithUpdatedValues,
-        discountPercent: financials.discountPercent,
-        freightCost: financials.freightCost,
-        paymentTerms,
-        deliveryLeadTime,
-        notes: sellerNote,
-        customerDetails: {
-          name: effectiveCustomerName,
-          phone: effectiveCustomerPhone,
-          document: customerDocument,
-          contactName: customerContact,
-          address: customerAddress,
-          neighborhood: customerNeighborhood,
-          zipCode: customerZipCode,
-          cityState: customerCityState,
-        },
-        vehicleDetails: {
-          model: vehicleModel,
-          engine: vehicleEngine,
-          year: vehicleYear,
-          licensePlate,
-          chassis,
-        },
-        invoiceDetails: {
-          sellerName,
-          validityDate: formatValidityDatePtBr(
-            validityDate,
-            DEFAULT_QUOTE_VALIDITY_DAYS
-          ),
-          invoicePaymentType,
-          paymentInstallments: effectiveInstallmentsToPersist,
-          paymentCardBrand: effectiveCardBrandToPersist,
-          invoiceDescription,
-          nfeNumber,
-          nfeStatus,
-          operationNatureId,
-          operationNatureDescription,
-          operationCfop,
-          ...(operationNatureType ? { operationNatureType } : {}),
-        },
-      });
+      if (onSaveCanonicalProposal) {
+        const res = await onSaveCanonicalProposal(
+          buildCanonicalProposalSavePayload(targetStatus)
+        );
 
-      if (!res.ok) {
-        setLocalError(
-          res.errorMessage || 'Não foi possível salvar a proposta comercial.'
+        if (!res.ok) {
+          if (isMountedRef.current) {
+            setLocalError(
+              res.errorMessage || 'Não foi possível salvar a proposta comercial.'
+            );
+          }
+          return;
+        }
+
+        const nextProposalVersion =
+          res.savedRecord?.proposal.proposalVersionNumber ??
+          (proposalVersions.length + 1);
+        const savedAt = res.savedRecord?.updatedAt ?? new Date().toISOString();
+
+        skipFlushRef.current = true;
+        clearQuotePricingDraft(opCanonicalId);
+
+        if (!isMountedRef.current) return;
+
+        setBaseVersion(res.savedRecord?.version ?? baseVersion + 1);
+        setHasUnsavedChanges(false);
+        setRestoredDraftSavedAt(null);
+
+        const hasPartialMirror = Boolean(
+          res.partialMirrorFailure ||
+            res.savedRecord?.syncMeta?.mirrorStatus === 'pending_recovery'
+        );
+        if (hasPartialMirror && res.savedRecord) {
+          setMirrorSyncWarning(buildPartialMirrorWarningMessage(res.savedRecord));
+        } else {
+          setMirrorSyncWarning(null);
+        }
+
+        const summary = buildCommercialProposalSummary({
+          proposalVersionNumber: nextProposalVersion,
+          savedAt,
+          canonicalStatus: targetStatus,
+          statusLabel: CANONICAL_STATUS_METADATA[targetStatus].label,
+          financials,
+          paymentTerms: formattedPaymentSummary,
+          deliveryLeadTime,
+          customerPhone: effectiveCustomerPhone,
+          whatsappOpenedLocally,
+        });
+        setPostSaveSummary(summary);
+
+        const baseFeedback =
+          targetStatus === 'proposta_enviada_confirmada'
+            ? `Envio confirmado pelo operador! Proposta v${nextProposalVersion} registrada como "${CANONICAL_STATUS_METADATA[targetStatus].label}".`
+            : `Proposta v${nextProposalVersion} salva como "${CANONICAL_STATUS_METADATA[targetStatus].label}". Envio ainda não confirmado.`;
+        setActionFeedback(
+          hasPartialMirror
+            ? `${baseFeedback} Atenção: sincronização parcial — espelho "orders" pendente de recuperação.`
+            : baseFeedback
         );
         return;
       }
 
-      const nextProposalVersion =
-        res.savedRecord?.proposal.proposalVersionNumber ??
-        (proposalVersions.length + 1);
-      const savedAt = res.savedRecord?.updatedAt ?? new Date().toISOString();
-
+      onSaveQuoteAndReply(
+        order.id,
+        unitPriceMapByLineId,
+        financials.discountPercent,
+        financials.freightCost,
+        paymentTerms,
+        deliveryLeadTime,
+        itemsWithUpdatedValues
+      );
       skipFlushRef.current = true;
-      clearQuotePricingDraft(canonicalId);
-      setBaseVersion(res.savedRecord?.version ?? baseVersion + 1);
+      clearQuotePricingDraft(opCanonicalId);
+      if (!isMountedRef.current) return;
       setHasUnsavedChanges(false);
       setRestoredDraftSavedAt(null);
-
-      const summary = buildCommercialProposalSummary({
-        proposalVersionNumber: nextProposalVersion,
-        savedAt,
-        canonicalStatus: targetStatus,
-        statusLabel: CANONICAL_STATUS_METADATA[targetStatus].label,
-        financials,
-        paymentTerms: formattedPaymentSummary,
-        deliveryLeadTime,
-        customerPhone: effectiveCustomerPhone,
-        whatsappOpenedLocally,
-      });
-      setPostSaveSummary(summary);
-
       setActionFeedback(
         targetStatus === 'proposta_enviada_confirmada'
-          ? `Envio confirmado pelo operador! Proposta v${nextProposalVersion} registrada como "${CANONICAL_STATUS_METADATA[targetStatus].label}".`
-          : `Proposta v${nextProposalVersion} salva como "${CANONICAL_STATUS_METADATA[targetStatus].label}". Envio ainda não confirmado.`
+          ? 'Envio confirmado pelo operador e salvo.'
+          : 'Proposta salva para revisão.'
       );
-      return;
+    } finally {
+      saveInFlightRef.current = false;
     }
-
-    onSaveQuoteAndReply(
-      order.id,
-      unitPriceMapByLineId,
-      financials.discountPercent,
-      financials.freightCost,
-      paymentTerms,
-      deliveryLeadTime,
-      itemsWithUpdatedValues
-    );
-    skipFlushRef.current = true;
-    clearQuotePricingDraft(canonicalId);
-    setHasUnsavedChanges(false);
-    setRestoredDraftSavedAt(null);
-    setActionFeedback(
-      targetStatus === 'proposta_enviada_confirmada'
-        ? 'Envio confirmado pelo operador e salvo.'
-        : 'Proposta salva para revisão.'
-    );
   };
 
   const handleApplyCommercialTermsToBatch = async () => {
@@ -1838,9 +2076,15 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              disabled={isModalCloseLocked}
+              onClick={handleSafeClose}
+              title={
+                isModalCloseLocked
+                  ? 'Aguarde a conclusão do salvamento/emissão do PDF antes de fechar.'
+                  : 'Fechar janela de cotação'
+              }
               aria-label="Fechar janela de cotação"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1916,9 +2160,17 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                     key={siblingKey}
                     type="button"
                     data-testid={`batch-sibling-tab-${vIdx}`}
-                    disabled={isActiveSibling || !onSelectBatchSibling}
+                    disabled={
+                      isActiveSibling ||
+                      !onSelectBatchSibling ||
+                      isModalCloseLocked
+                    }
                     onClick={() => {
-                      if (!isActiveSibling && onSelectBatchSibling) {
+                      if (
+                        !isActiveSibling &&
+                        onSelectBatchSibling &&
+                        !isModalCloseLocked
+                      ) {
                         setBatchTermsFeedback(null);
                         onSelectBatchSibling(sibling);
                       }
@@ -2196,20 +2448,22 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               1. Linhas do Orçamento ({editableItems.length}{' '}
               {editableItems.length === 1 ? 'linha' : 'linhas'}):
             </h4>
+            {canViewInternalCosts && (
             <button
               type="button"
               data-testid="toggle-internal-cost-margin-btn"
               onClick={() => setShowInternalCostMargin((prev) => !prev)}
               className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                showInternalCostMargin
+                effectiveShowInternalCostMargin
                   ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
                   : 'bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-slate-200'
               }`}
             >
-              {showInternalCostMargin
+              {effectiveShowInternalCostMargin
                 ? 'Ocultar custo e margem'
                 : 'Mostrar custo e margem'}
             </button>
+            )}
           </div>
 
           <div className="space-y-3">
@@ -2368,7 +2622,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
                     <div
                       className={`grid gap-3 items-end ${
-                        showInternalCostMargin
+                        effectiveShowInternalCostMargin
                           ? 'grid-cols-2 md:grid-cols-4'
                           : 'grid-cols-2 sm:grid-cols-3'
                       }`}
@@ -2396,7 +2650,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         />
                       </div>
 
-                      {showInternalCostMargin && (
+                      {effectiveShowInternalCostMargin && (
                         <div className="min-w-0">
                           <label
                             htmlFor={`unit-cost-${lineId}`}
@@ -2449,7 +2703,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                         <span className="block text-sm font-mono font-bold text-emerald-400 tabular-nums whitespace-nowrap">
                           {formatCurrencyBRL(computedLine?.lineSubtotal ?? 0)}
                         </span>
-                        {showInternalCostMargin &&
+                        {effectiveShowInternalCostMargin &&
                           computedLine &&
                           computedLine.lineCost > 0 && (
                             <span
@@ -3717,7 +3971,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         >
           <div
             className={`grid grid-cols-2 gap-3 ${
-              showInternalCostMargin || financials.isBelowCost
+              canViewInternalCosts && (effectiveShowInternalCostMargin || financials.isBelowCost)
                 ? 'sm:grid-cols-3 lg:grid-cols-6'
                 : 'sm:grid-cols-4'
             }`}
@@ -3738,7 +3992,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 {formatCurrencyBRL(financials.servicesSubtotal)}
               </span>
             </div>
-            {(showInternalCostMargin || financials.isBelowCost) && (
+            {canViewInternalCosts && (effectiveShowInternalCostMargin || financials.isBelowCost) && (
               <div className="min-w-0">
                 <span className="block text-[11px] text-slate-400">
                   Custo Interno
@@ -3762,7 +4016,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                 {formatCurrencyBRL(financials.freightCost)}
               </span>
             </div>
-            {(showInternalCostMargin || financials.isBelowCost) && (
+            {canViewInternalCosts && (effectiveShowInternalCostMargin || financials.isBelowCost) && (
               <div className="min-w-0">
                 <span className="block text-[11px] text-slate-400">
                   Lucro / Margem
@@ -3962,14 +4216,66 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           </div>
         )}
 
+        {/* Aviso de Falha Parcial de Espelhamento (`orders`) */}
+        {mirrorSyncWarning && (
+          <div
+            role="alert"
+            data-testid="quote-mirror-warning-banner"
+            className="bg-amber-950/75 border border-amber-500/45 rounded-xl px-4 py-3 text-xs text-amber-100 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span className="break-words">{mirrorSyncWarning}</span>
+          </div>
+        )}
+
+        {/* Registro da Última Emissão Oficial de PDF */}
+        {lastPdfEmission && (
+          <div
+            data-testid="quote-last-pdf-emission"
+            className="bg-sky-950/60 border border-sky-500/35 rounded-xl px-4 py-2.5 text-[11px] text-sky-100 flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2">
+              <FileDown className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>
+                PDF oficial emitido:{' '}
+                <strong className="font-mono text-white">
+                  v{lastPdfEmission.documentVersion}
+                  {lastPdfEmission.proposalVersionNumber > 0
+                    ? ` (Proposta #${lastPdfEmission.proposalVersionNumber})`
+                    : ''}
+                </strong>{' '}
+                &middot; Responsável:{' '}
+                <strong className="text-sky-200">{lastPdfEmission.emittedBy}</strong>
+                {lastPdfEmission.partialMirrorFailure && (
+                  <span className="ml-1.5 text-amber-300 font-semibold">
+                    (Espelho pendente)
+                  </span>
+                )}
+              </span>
+            </div>
+            <div className="font-mono text-sky-200/90 tabular-nums">
+              {formatPdfEmissionTimestampPtBr(lastPdfEmission.emittedAtIso)} &middot;{' '}
+              <strong>{formatCurrencyBRL(lastPdfEmission.finalTotal)}</strong>
+            </div>
+          </div>
+        )}
+
         {/* Feedback de Ação Executada */}
         {actionFeedback && (
           <div
             role="status"
             data-testid="quote-action-feedback"
-            className="bg-emerald-950/75 border border-emerald-500/40 rounded-xl px-4 py-3 text-xs text-emerald-100 flex items-center gap-2"
+            className={
+              mirrorSyncWarning
+                ? 'bg-amber-950/65 border border-amber-500/40 rounded-xl px-4 py-3 text-xs text-amber-100 flex items-center gap-2'
+                : 'bg-emerald-950/75 border border-emerald-500/40 rounded-xl px-4 py-3 text-xs text-emerald-100 flex items-center gap-2'
+            }
           >
-            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+            {mirrorSyncWarning ? (
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            ) : (
+              <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+            )}
             <span>{actionFeedback}</span>
           </div>
         )}
@@ -4013,8 +4319,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             </div>
             <button
               type="button"
-              onClick={onClose}
-              className="lg:hidden px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+              disabled={isModalCloseLocked}
+              onClick={handleSafeClose}
+              title={
+                isModalCloseLocked
+                  ? 'Aguarde a conclusão do salvamento/emissão do PDF antes de fechar.'
+                  : undefined
+              }
+              className="lg:hidden px-3 py-1.5 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               Fechar
             </button>
@@ -4023,8 +4335,14 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="hidden lg:inline-flex px-3 py-2 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={isModalCloseLocked}
+              onClick={handleSafeClose}
+              title={
+                isModalCloseLocked
+                  ? 'Aguarde a conclusão do salvamento/emissão do PDF antes de fechar.'
+                  : undefined
+              }
+              className="hidden lg:inline-flex px-3 py-2 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Fechar
             </button>
@@ -4032,7 +4350,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             {/* 1. Salvar Proposta */}
             <button
               type="button"
-              disabled={isSaving || !financials.valid}
+              disabled={isSaving || isGeneratingPdf || !financials.valid}
               data-testid="save-prepared-quote-btn"
               onClick={() => persistProposal('proposta_preparada')}
               className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 border border-slate-600 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -4045,16 +4363,40 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
               <span>Salvar</span>
             </button>
 
-            {/* Gerar PDF Oficial do Orçamento (Download Direto A4) */}
+            {/* Gerar PDF Oficial do Orçamento (Persistência Canônica Obrigatória + Download A4) */}
             <button
               type="button"
-              disabled={!financials.valid}
+              disabled={
+                isSaving ||
+                isGeneratingPdf ||
+                !financials.valid ||
+                Boolean(remoteConflict)
+              }
+              title={
+                remoteConflict
+                  ? 'Resolva ou recarregue o conflito de versão antes de gerar o PDF oficial.'
+                  : hasUnsavedChanges || Boolean(restoredDraftSavedAt)
+                    ? 'Salva e confirma as alterações no Firestore antes de emitir o PDF oficial.'
+                    : 'Emite o PDF oficial a partir da versão confirmada no Firestore.'
+              }
               data-testid="generate-quote-pdf-btn"
-              onClick={handleGeneratePdf}
+              onClick={() => {
+                void handleGeneratePdf();
+              }}
               className="px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <FileDown className="w-3.5 h-3.5 shrink-0" />
-              <span>PDF</span>
+              {isGeneratingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <FileDown className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>
+                {isGeneratingPdf
+                  ? hasUnsavedChanges || Boolean(restoredDraftSavedAt)
+                    ? 'Salvando e gerando...'
+                    : 'Gerando PDF...'
+                  : 'PDF'}
+              </span>
             </button>
 
             {/* 2. Copiar Proposta (ação puramente local — não marca enviada) */}
@@ -4098,7 +4440,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
             {/* 4. Confirmar envio realizado (única ação que marca proposta_enviada_confirmada) */}
             <button
               type="button"
-              disabled={isSaving || !financials.valid}
+              disabled={isSaving || isGeneratingPdf || !financials.valid}
               data-testid="confirm-whatsapp-sent-btn"
               onClick={() => persistProposal('proposta_enviada_confirmada')}
               className="px-3.5 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-45 text-slate-950 text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"

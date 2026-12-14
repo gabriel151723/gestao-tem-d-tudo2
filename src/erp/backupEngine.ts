@@ -1181,7 +1181,9 @@ export function parseAndVerifyBackupJson(
       : [];
 
     const normalizedProducts = rawProducts.map((p, idx) =>
-      normalizeFirestoreProduct(String(p.id || p.sku || `prod-${idx + 1}`), p)
+      normalizeFirestoreProduct(String(p.id || p.sku || `prod-${idx + 1}`), p, {
+        includeLegacyCostPrice: true,
+      })
     );
     const normalizedOrders = rawOrders.map((o, idx) =>
       normalizeFirestoreOrder(String(o.id || `ord-${idx + 1}`), o)
@@ -1231,9 +1233,17 @@ function areProductsEquivalent(a: Product, b: Product): boolean {
     a.system === b.system &&
     a.application === b.application &&
     Number(a.stock || 0) === Number(b.stock || 0) &&
+    Boolean(a.demo) === Boolean(b.demo) &&
     Boolean(a.madeToOrder) === Boolean(b.madeToOrder) &&
     Number(a.costPrice ?? 0) === Number(b.costPrice ?? 0) &&
-    Number(a.referencePrice ?? 0) === Number(b.referencePrice ?? 0)
+    Number(a.referencePrice ?? 0) === Number(b.referencePrice ?? 0) &&
+    String(a.brand || '') === String(b.brand || '') &&
+    String(a.ncm || '') === String(b.ncm || '') &&
+    String(a.cest || '') === String(b.cest || '') &&
+    String(a.fiscalOrigin || '') === String(b.fiscalOrigin || '') &&
+    String(a.defaultCsosn || '') === String(b.defaultCsosn || '') &&
+    String(a.defaultCfop || '') === String(b.defaultCfop || '') &&
+    String(a.fiscalUnit || '') === String(b.fiscalUnit || '')
   );
 }
 

@@ -1376,6 +1376,9 @@ export function buildCsvImportPreview(
           : existing?.cest
             ? { cest: existing.cest }
             : {}),
+        ...(existing?.fiscalOrigin != null
+          ? { fiscalOrigin: existing.fiscalOrigin }
+          : {}),
         ...(rawUnit.trim()
           ? { fiscalUnit: rawUnit }
           : existing?.fiscalUnit

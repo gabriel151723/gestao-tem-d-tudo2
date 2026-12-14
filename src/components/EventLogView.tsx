@@ -22,9 +22,24 @@ import {
 } from '../erp/erpLogic';
 
 import type { EventLogFilterState } from '../hooks/useErpNavigation';
+import { ERP_ROLES_METADATA, type ErpRole } from '../erp/rbac';
+
+export type EnrichedAuditEvent = SystemEvent & {
+  actorUid?: string;
+  actorEmail?: string;
+  actorRole?: ErpRole;
+  entity?: string;
+  recordId?: string;
+  operation?: string;
+  previousValue?: string;
+  newValue?: string;
+  reason?: string;
+  immutableCloud?: boolean;
+};
 
 interface EventLogViewProps {
-  events: SystemEvent[];
+  events: EnrichedAuditEvent[];
+  cloudAuditConnected?: boolean;
   filters?: EventLogFilterState;
   onFiltersChange?: (next: Partial<EventLogFilterState>) => void;
   onResetEvents: () => void;
@@ -41,6 +56,7 @@ const EVENT_CATEGORIES: Array<'ALL' | EventCategory> = [
 
 export const EventLogView: React.FC<EventLogViewProps> = ({
   events,
+  cloudAuditConnected = false,
   filters,
   onFiltersChange,
   onResetEvents,
@@ -87,7 +103,10 @@ export const EventLogView: React.FC<EventLogViewProps> = ({
         evt.action.toLowerCase().includes(query) ||
         evt.description.toLowerCase().includes(query) ||
         (evt.reference && evt.reference.toLowerCase().includes(query)) ||
-        (evt.delta && evt.delta.toLowerCase().includes(query));
+        (evt.delta && evt.delta.toLowerCase().includes(query)) ||
+        (evt.actorEmail && evt.actorEmail.toLowerCase().includes(query)) ||
+        (evt.entity && evt.entity.toLowerCase().includes(query)) ||
+        (evt.reason && evt.reason.toLowerCase().includes(query));
       return matchesCategory && matchesSearch;
     });
   }, [events, selectedCategory, searchQuery]);
@@ -251,20 +270,20 @@ export const EventLogView: React.FC<EventLogViewProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-white">
-                Rotina de Limpeza Automática Ativa
+                {cloudAuditConnected
+                  ? 'Trilha de Auditoria Imutável no Firestore (/audit_logs)'
+                  : 'Rotina de Limpeza Automática Ativa'}
               </span>
               <span className="text-[11px] font-mono text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 rounded px-2 py-0.5 tabular-nums">
-                Limite de {MAX_EVENT_LOG_ENTRIES} registros
+                {cloudAuditConnected
+                  ? 'Somente criação · Sem edição/exclusão'
+                  : `Limite de ${MAX_EVENT_LOG_ENTRIES} registros`}
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Mantém automaticamente apenas os últimos{' '}
-              <strong className="text-slate-200 font-mono">
-                {MAX_EVENT_LOG_ENTRIES}
-              </strong>{' '}
-              registros no armazenamento local (~{storageStats.sizeKb} KB em uso)
-              e exibe os eventos em lotes de {EVENT_LOG_PAGE_SIZE} itens para
-              máxima fluidez.
+              {cloudAuditConnected
+                ? 'Cada operação crítica registra UID, e-mail, cargo, timestamp de servidor, entidade, valor anterior, novo valor e motivo no Firestore de forma permanente e auditável.'
+                : `Mantém automaticamente os últimos ${MAX_EVENT_LOG_ENTRIES} registros no cache local (~${storageStats.sizeKb} KB em uso) em lotes de ${EVENT_LOG_PAGE_SIZE} itens.`}
             </p>
           </div>
         </div>
@@ -342,6 +361,7 @@ export const EventLogView: React.FC<EventLogViewProps> = ({
               })}
             </div>
 
+            {!cloudAuditConnected && (
             <button
               type="button"
               onClick={onResetEvents}
@@ -350,6 +370,7 @@ export const EventLogView: React.FC<EventLogViewProps> = ({
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Restaurar Histórico Padrão</span>
             </button>
+            )}
           </div>
         </div>
 
@@ -394,8 +415,8 @@ export const EventLogView: React.FC<EventLogViewProps> = ({
                   className="p-4 sm:px-5 hover:bg-slate-800/30 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   data-testid="event-log-item"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="inline-flex items-center gap-1 font-mono text-slate-400 tabular-nums">
                         <Clock className="w-3 h-3 text-slate-500 shrink-0" />
                         <span>{evt.timestamp}</span>
@@ -404,6 +425,26 @@ export const EventLogView: React.FC<EventLogViewProps> = ({
                         &middot;
                       </span>
                       {renderCategoryIndicator(evt.category)}
+                      {evt.actorEmail && (
+                        <>
+                          <span className="text-slate-600" aria-hidden="true">
+                            &middot;
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-300">
+                            {evt.actorEmail}
+                          </span>
+                        </>
+                      )}
+                      {evt.actorRole && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                            ERP_ROLES_METADATA[evt.actorRole]?.badgeClass ||
+                            'bg-slate-800 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          {ERP_ROLES_METADATA[evt.actorRole]?.shortLabel || evt.actorRole}
+                        </span>
+                      )}
                       {evt.reference && (
                         <>
                           <span className="text-slate-600" aria-hidden="true">
@@ -414,12 +455,36 @@ export const EventLogView: React.FC<EventLogViewProps> = ({
                           </span>
                         </>
                       )}
+                      {evt.immutableCloud && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                          Imutável
+                        </span>
+                      )}
                     </div>
 
                     <p className="text-sm font-bold text-white">{evt.action}</p>
                     <p className="text-xs text-slate-300 leading-relaxed">
                       {evt.description}
                     </p>
+                    {(evt.previousValue || evt.newValue || evt.reason) && (
+                      <div className="flex flex-wrap gap-2 pt-1 text-[11px] font-mono">
+                        {evt.previousValue && (
+                          <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
+                            Anterior: {evt.previousValue}
+                          </span>
+                        )}
+                        {evt.newValue && (
+                          <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-emerald-300">
+                            Novo: {evt.newValue}
+                          </span>
+                        )}
+                        {evt.reason && (
+                          <span className="px-2 py-0.5 rounded bg-amber-950/40 border border-amber-500/30 text-amber-200 font-sans">
+                            Motivo: {evt.reason}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {evt.delta && (

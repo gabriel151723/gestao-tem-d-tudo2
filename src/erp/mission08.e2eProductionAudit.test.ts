@@ -581,8 +581,8 @@ describe('Missão 08/08 — Teste Integrado Essencial de 12 Etapas + Regressões
   });
 
   it('regressões de segurança e precificação: referencePrice nunca herda costPrice, public/admin.html removido e payload legado do site aceito sem perda', () => {
-    // 1. Custo interno (costPrice) não pode vazar como referencePrice comercial
-    const normalized = normalizeFirestoreProduct('MNG-COST-TEST', {
+    // 1. Custo interno (costPrice) é descartado na leitura pública e nunca vaza como referencePrice comercial
+    const rawWithLegacyCost = {
       id: 'MNG-COST-TEST',
       sku: 'MNG-COST-TEST',
       name: 'Peça Teste Custo Interno',
@@ -593,13 +593,29 @@ describe('Missão 08/08 — Teste Integrado Essencial de 12 Etapas + Regressões
       stock: 5,
       demo: false,
       costPrice: 123.45,
-    });
-    assert.equal(normalized.costPrice, 123.45);
+    };
+    const normalizedPublic = normalizeFirestoreProduct(
+      'MNG-COST-TEST',
+      rawWithLegacyCost
+    );
+    assert.equal(
+      normalizedPublic.costPrice,
+      undefined,
+      'Leitura pública de /products deve descartar costPrice legado'
+    );
     assert.notEqual(
-      normalized.referencePrice,
+      normalizedPublic.referencePrice,
       123.45,
       'referencePrice não deve usar costPrice como fallback (evita venda com margem 0%)'
     );
+
+    const normalizedBackup = normalizeFirestoreProduct(
+      'MNG-COST-TEST',
+      rawWithLegacyCost,
+      { includeLegacyCostPrice: true }
+    );
+    assert.equal(normalizedBackup.costPrice, 123.45);
+    assert.notEqual(normalizedBackup.referencePrice, 123.45);
 
     // 2. Superfície legada insegura public/admin.html foi removida
     const legacyAdminPath = path.resolve(process.cwd(), 'public', 'admin.html');

@@ -24,9 +24,16 @@ import {
   translateFirebaseAuthError,
   type AdminUserRecord,
 } from '../erp/adminAccessService';
+import {
+  CANONICAL_ERP_ROLES,
+  ERP_ROLES_METADATA,
+  normalizeErpRole,
+  type ErpRole,
+} from '../erp/rbac';
 
 export interface AdminAccessSettingsSectionProps {
   currentUser: User;
+  currentUserRole?: ErpRole;
   isPrimaryAdmin: boolean;
   adminsList: AdminUserRecord[];
   isLoadingAdmins: boolean;
@@ -40,11 +47,20 @@ export interface AdminAccessSettingsSectionProps {
     displayName: string;
     email: string;
     password: string;
+    role: ErpRole;
   }) => Promise<{ ok: boolean; message: string }>;
   onAuthorizeExistingByUid: (params: {
     displayName: string;
     email: string;
     uid: string;
+    role: ErpRole;
+  }) => Promise<{ ok: boolean; message: string }>;
+  onUpdateUserRole?: (params: {
+    uid: string;
+    email: string;
+    newRole: ErpRole;
+    reason?: string;
+    displayName?: string;
   }) => Promise<{ ok: boolean; message: string }>;
   onRevokeAdmin: (
     uid: string,
@@ -64,6 +80,7 @@ export const AdminAccessSettingsSection: React.FC<
   AdminAccessSettingsSectionProps
 > = ({
   currentUser,
+  currentUserRole = 'proprietario',
   isPrimaryAdmin,
   adminsList,
   isLoadingAdmins,
@@ -72,11 +89,15 @@ export const AdminAccessSettingsSection: React.FC<
   onSaveOwnPassword,
   onRegisterNewAdmin,
   onAuthorizeExistingByUid,
+  onUpdateUserRole,
   onRevokeAdmin,
   isUsingDefaultDeletePassword,
   deletePasswordUpdatedAt,
   onSaveDeletePassword,
 }) => {
+  const canManageTeam = isPrimaryAdmin || currentUserRole === 'proprietario';
+  const roleMeta = ERP_ROLES_METADATA[currentUserRole];
+
   // Cofre de Segurança (oculta senhas e equipe admin até reautenticação real)
   const [isSecurityUnlocked, setIsSecurityUnlocked] = useState(false);
   const [reauthPassword, setReauthPassword] = useState('');
@@ -84,7 +105,7 @@ export const AdminAccessSettingsSection: React.FC<
   const [isReauthenticating, setIsReauthenticating] = useState(false);
   const [reauthError, setReauthError] = useState<string | null>(null);
 
-  // Senha de Exclusão de Orçamentos (apenas Admin Principal)
+  // Senha de Exclusão de Orçamentos (apenas Proprietário)
   const [newDeletePassword, setNewDeletePassword] = useState('');
   const [confirmDeletePassword, setConfirmDeletePassword] = useState('');
   const [showNewDeletePassword, setShowNewDeletePassword] = useState(false);
@@ -103,17 +124,21 @@ export const AdminAccessSettingsSection: React.FC<
     message: string;
   } | null>(null);
 
-  // Cadastro / Autorização de Novos Administradores
+  // Cadastro / Autorização de Novos Operadores (RBAC)
   const [regTab, setRegTab] = useState<'new_credentials' | 'existing_uid'>(
     'new_credentials'
   );
   const [displayName, setDisplayName] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [newAdminRole, setNewAdminRole] = useState<ErpRole>('vendedor');
   const [existingUid, setExistingUid] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [isSubmittingAdmin, setIsSubmittingAdmin] = useState(false);
   const [revokingUid, setRevokingUid] = useState<string | null>(null);
+  const [updatingRoleUid, setUpdatingRoleUid] = useState<string | null>(null);
+  const [roleDraftByUid, setRoleDraftByUid] = useState<Record<string, ErpRole>>({});
+  const [roleReasonByUid, setRoleReasonByUid] = useState<Record<string, string>>({});
   const [teamFeedback, setTeamFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -274,11 +299,13 @@ export const AdminAccessSettingsSection: React.FC<
               displayName,
               email: newAdminEmail,
               password: newAdminPassword,
+              role: newAdminRole,
             })
           : await onAuthorizeExistingByUid({
               displayName,
               email: newAdminEmail,
               uid: existingUid,
+              role: newAdminRole,
             });
 
       setTeamFeedback({
@@ -290,9 +317,36 @@ export const AdminAccessSettingsSection: React.FC<
         setNewAdminEmail('');
         setNewAdminPassword('');
         setExistingUid('');
+        setNewAdminRole('vendedor');
       }
     } finally {
       setIsSubmittingAdmin(false);
+    }
+  };
+
+  const handleChangeMemberRole = async (adm: AdminUserRecord) => {
+    if (!onUpdateUserRole) return;
+    const normalized = normalizeErpRole(adm.role);
+    const selectedRole = roleDraftByUid[adm.uid] || normalized?.role || 'vendedor';
+    setTeamFeedback(null);
+    setUpdatingRoleUid(adm.uid);
+    try {
+      const res = await onUpdateUserRole({
+        uid: adm.uid,
+        email: adm.email,
+        newRole: selectedRole,
+        reason: roleReasonByUid[adm.uid]?.trim() || undefined,
+        displayName: adm.displayName,
+      });
+      setTeamFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: res.message,
+      });
+      if (res.ok) {
+        setRoleReasonByUid((prev) => ({ ...prev, [adm.uid]: '' }));
+      }
+    } finally {
+      setUpdatingRoleUid(null);
     }
   };
 
@@ -341,10 +395,9 @@ export const AdminAccessSettingsSection: React.FC<
         <div className="text-xs text-slate-400 sm:text-right shrink-0 space-y-1">
           <p className="font-semibold text-white">{currentUser.email}</p>
           <p className="text-[11px] text-slate-400">
-            {isPrimaryAdmin
-              ? 'Administrador Principal'
-              : 'Administrador Autorizado'}{' '}
-            &middot;{' '}
+            Cargo:{' '}
+            <strong className="text-orange-300">{roleMeta.label}</strong>
+            {' '}&middot;{' '}
             {hasPasswordLinked ? 'Senha de e-mail ativa' : 'Somente Google'}
           </p>
         </div>
@@ -764,9 +817,9 @@ export const AdminAccessSettingsSection: React.FC<
         </form>
       )}
 
-      {/* Bloco 3: Cadastro e Gestão da Equipe (Exclusivo Admin Principal) */}
-      {isPrimaryAdmin && (
-        <div className="space-y-5">
+      {/* Bloco 3: Cadastro e Gestão da Equipe & Cargos RBAC (Exclusivo Proprietário) */}
+      {canManageTeam && (
+        <div className="space-y-5" data-testid="rbac-team-management-section">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
               <h4 className="text-xs font-bold text-slate-200 inline-flex items-center gap-2">
@@ -774,11 +827,10 @@ export const AdminAccessSettingsSection: React.FC<
                   className="w-4 h-4 text-orange-400"
                   aria-hidden="true"
                 />
-                <span>Cadastrar e Autorizar Novo Administrador (ex.: Pai / Sócio)</span>
+                <span>Equipe &amp; Controle de Acesso por Cargo (RBAC)</span>
               </h4>
               <p className="text-xs text-slate-400">
-                O cadastro abaixo cria o acesso sem desconectar você e envia um
-                link de confirmação para o e-mail informado.
+                Cadastre operadores com cargo explícito ou altere o cargo de qualquer membro abaixo. Todas as mudanças são registradas na trilha imutável de auditoria.
               </p>
             </div>
 
@@ -832,12 +884,12 @@ export const AdminAccessSettingsSection: React.FC<
                 required
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Ex.: Pai / Sócio"
+                placeholder="Ex.: Carlos (Vendas)"
                 className="w-full min-h-[40px] bg-[#0B0F17] border border-slate-700 focus:border-orange-500 focus:outline-none rounded-lg px-3 text-xs text-white"
               />
             </div>
 
-            <div className="md:col-span-4 space-y-1.5">
+            <div className="md:col-span-3 space-y-1.5">
               <label
                 htmlFor="new-admin-email"
                 className="block text-xs font-medium text-slate-300"
@@ -851,18 +903,40 @@ export const AdminAccessSettingsSection: React.FC<
                 required
                 value={newAdminEmail}
                 onChange={(e) => setNewAdminEmail(e.target.value)}
-                placeholder="pai@empresa.com"
+                placeholder="operador@empresa.com"
                 className="w-full min-h-[40px] bg-[#0B0F17] border border-slate-700 focus:border-orange-500 focus:outline-none rounded-lg px-3 text-xs text-white"
               />
             </div>
 
+            <div className="md:col-span-2 space-y-1.5">
+              <label
+                htmlFor="new-admin-role"
+                className="block text-xs font-medium text-slate-300"
+              >
+                Cargo (RBAC)
+              </label>
+              <select
+                id="new-admin-role"
+                data-testid="new-admin-role-select"
+                value={newAdminRole}
+                onChange={(e) => setNewAdminRole(e.target.value as ErpRole)}
+                className="w-full min-h-[40px] bg-[#0B0F17] border border-slate-700 focus:border-orange-500 focus:outline-none rounded-lg px-2.5 text-xs text-white"
+              >
+                {CANONICAL_ERP_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {ERP_ROLES_METADATA[r].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {regTab === 'new_credentials' ? (
-              <div className="md:col-span-3 space-y-1.5">
+              <div className="md:col-span-2 space-y-1.5">
                 <label
                   htmlFor="new-admin-password"
                   className="block text-xs font-medium text-slate-300"
                 >
-                  Senha inicial (mín. 6)
+                  Senha inicial
                 </label>
                 <div className="relative">
                   <input
@@ -873,7 +947,7 @@ export const AdminAccessSettingsSection: React.FC<
                     minLength={6}
                     value={newAdminPassword}
                     onChange={(e) => setNewAdminPassword(e.target.value)}
-                    placeholder="Senha inicial"
+                    placeholder="Mín. 6 dígitos"
                     className="w-full min-h-[40px] bg-[#0B0F17] border border-slate-700 focus:border-orange-500 focus:outline-none rounded-lg pl-3 pr-10 text-xs text-white"
                   />
                   <button
@@ -895,12 +969,12 @@ export const AdminAccessSettingsSection: React.FC<
                 </div>
               </div>
             ) : (
-              <div className="md:col-span-3 space-y-1.5">
+              <div className="md:col-span-2 space-y-1.5">
                 <label
                   htmlFor="existing-admin-uid"
                   className="block text-xs font-medium text-slate-300"
                 >
-                  UID exibido no login dele
+                  UID do usuário
                 </label>
                 <input
                   id="existing-admin-uid"
@@ -909,7 +983,7 @@ export const AdminAccessSettingsSection: React.FC<
                   required
                   value={existingUid}
                   onChange={(e) => setExistingUid(e.target.value)}
-                  placeholder="Cole o UID aqui"
+                  placeholder="Cole o UID"
                   className="w-full min-h-[40px] bg-[#0B0F17] border border-slate-700 focus:border-orange-500 focus:outline-none rounded-lg px-3 text-xs font-mono text-white"
                 />
               </div>
@@ -934,9 +1008,17 @@ export const AdminAccessSettingsSection: React.FC<
             </div>
           </form>
 
+          <p className="text-[11px] text-slate-400 bg-[#0B0F17] border border-slate-800 rounded-lg px-3 py-2">
+            <strong className="text-slate-200">
+              {ERP_ROLES_METADATA[newAdminRole].label}:
+            </strong>{' '}
+            {ERP_ROLES_METADATA[newAdminRole].summary}
+          </p>
+
           {teamFeedback && (
             <div
               role={teamFeedback.type === 'error' ? 'alert' : 'status'}
+              data-testid="rbac-team-feedback"
               className={`rounded-lg px-3.5 py-2.5 text-xs flex items-start gap-2 border ${
                 teamFeedback.type === 'success'
                   ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
@@ -958,7 +1040,7 @@ export const AdminAccessSettingsSection: React.FC<
             </div>
           )}
 
-          {/* Lista de Administradores Autorizados */}
+          {/* Lista de Operadores Autorizados com Alteração de Cargo Inline */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-bold text-slate-300 inline-flex items-center gap-2">
@@ -967,7 +1049,7 @@ export const AdminAccessSettingsSection: React.FC<
                   aria-hidden="true"
                 />
                 <span>
-                  Administradores Autorizados ({adminsList.length + 1})
+                  Usuários Autorizados &amp; Cargos ({adminsList.length + 1})
                 </span>
               </h4>
               <button
@@ -996,10 +1078,10 @@ export const AdminAccessSettingsSection: React.FC<
             <div className="border border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-800 bg-[#0B0F17]">
               <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-white">
-                    Gabriel (Administrador Principal) &middot;{' '}
-                    <span className="font-normal text-emerald-400">
-                      Acesso Permanente
+                  <p className="text-xs font-bold text-white flex flex-wrap items-center gap-2">
+                    <span>Gabriel (Proprietário Principal)</span>
+                    <span className="px-2 py-0.5 rounded border text-[10px] font-semibold bg-orange-500/20 text-orange-300 border-orange-500/40">
+                      Proprietário · Permanente
                     </span>
                   </p>
                   <p className="text-xs text-slate-400 font-mono truncate">
@@ -1007,50 +1089,169 @@ export const AdminAccessSettingsSection: React.FC<
                   </p>
                 </div>
                 <span className="text-[11px] font-medium text-slate-400 shrink-0">
-                  Não removível
+                  Protegido contra alteração/remoção
                 </span>
               </div>
 
-              {adminsList.map((adm) => (
-                <div
-                  key={adm.uid}
-                  data-testid={`admin-member-row-${adm.uid}`}
-                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="text-xs font-bold text-white">
-                      {adm.displayName || 'Administrador Autorizado'} &middot;{' '}
-                      <span className="font-normal text-sky-400">
-                        Administrador
-                      </span>
-                    </p>
-                    <p className="text-xs text-slate-400 font-mono tabular-nums truncate">
-                      {adm.email} &middot; UID: {adm.uid.slice(0, 12)}...
-                      {adm.addedAt
-                        ? ` · Liberado em ${new Date(adm.addedAt).toLocaleDateString('pt-BR')}`
-                        : ''}
+              {adminsList.map((adm) => {
+                const resolved = normalizeErpRole(adm.role);
+                const effectiveRole: ErpRole = resolved?.role || 'vendedor';
+                const isLegacy = resolved?.isLegacyAdminRole === true;
+                const draftRole = roleDraftByUid[adm.uid] || effectiveRole;
+                const isSelf = adm.uid === currentUser.uid;
+                const isPrimaryDoc =
+                  adm.email.trim().toLowerCase() ===
+                  PRIMARY_ADMIN_EMAIL.toLowerCase();
+                const hasRoleChanged = isLegacy || draftRole !== effectiveRole;
+                const meta = ERP_ROLES_METADATA[effectiveRole];
+
+                return (
+                  <div
+                    key={adm.uid}
+                    data-testid={`admin-member-row-${adm.uid}`}
+                    className="px-4 py-3 flex flex-col gap-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-bold text-white flex flex-wrap items-center gap-2">
+                          <span>{adm.displayName || 'Operador ERP'}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${meta.badgeClass}`}
+                          >
+                            {meta.label}
+                          </span>
+                          {isLegacy && (
+                            <span className="px-2 py-0.5 rounded border text-[10px] font-semibold bg-amber-500/20 text-amber-300 border-amber-500/40">
+                              Legado ("admin") — atribuir cargo explícito
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-xs text-slate-400 font-mono tabular-nums truncate">
+                          {adm.email} &middot; UID: {adm.uid.slice(0, 12)}...
+                          {adm.addedAt
+                            ? ` · Liberado em ${new Date(adm.addedAt).toLocaleDateString('pt-BR')}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      {!isSelf && !isPrimaryDoc && (
+                        <button
+                          type="button"
+                          data-testid={`revoke-admin-btn-${adm.uid}`}
+                          disabled={revokingUid === adm.uid}
+                          onClick={() => handleRevoke(adm.uid, adm.email)}
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 border border-rose-500/30 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {revokingUid === adm.uid ? (
+                            <Loader2
+                              className="w-3.5 h-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>Remover Acesso</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {onUpdateUserRole && !isSelf && !isPrimaryDoc && (
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center pt-2 border-t border-slate-800/70">
+                        <div className="md:col-span-4">
+                          <label
+                            htmlFor={`member-role-select-${adm.uid}`}
+                            className="sr-only"
+                          >
+                            Alterar cargo de {adm.email}
+                          </label>
+                          <select
+                            id={`member-role-select-${adm.uid}`}
+                            data-testid={`member-role-select-${adm.uid}`}
+                            value={draftRole}
+                            onChange={(e) =>
+                              setRoleDraftByUid((prev) => ({
+                                ...prev,
+                                [adm.uid]: e.target.value as ErpRole,
+                              }))
+                            }
+                            className="w-full min-h-[36px] bg-[#111827] border border-slate-700 focus:border-orange-500 focus:outline-none rounded-lg px-2.5 text-xs text-white"
+                          >
+                            {CANONICAL_ERP_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {ERP_ROLES_METADATA[r].label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="md:col-span-5">
+                          <input
+                            type="text"
+                            value={roleReasonByUid[adm.uid] || ''}
+                            onChange={(e) =>
+                              setRoleReasonByUid((prev) => ({
+                                ...prev,
+                                [adm.uid]: e.target.value,
+                              }))
+                            }
+                            placeholder="Motivo opcional para auditoria (ex.: mudança de setor)"
+                            className="w-full min-h-[36px] bg-[#111827] border border-slate-700 focus:border-orange-500 focus:outline-none rounded-lg px-3 text-xs text-white placeholder-slate-500"
+                          />
+                        </div>
+                        <div className="md:col-span-3">
+                          <button
+                            type="button"
+                            data-testid={`save-member-role-btn-${adm.uid}`}
+                            disabled={
+                              updatingRoleUid === adm.uid || !hasRoleChanged
+                            }
+                            onClick={() => handleChangeMemberRole(adm)}
+                            className="w-full min-h-[36px] px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 disabled:opacity-40 text-sky-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            {updatingRoleUid === adm.uid ? (
+                              <Loader2
+                                className="w-3.5 h-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {isLegacy ? 'Migrar Cargo' : 'Salvar Cargo'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Guia Rápido dos 7 Cargos */}
+          <div className="bg-[#0B0F17] border border-slate-800 rounded-xl p-4 space-y-2.5">
+            <h4 className="text-xs font-bold text-slate-200">
+              Resumo dos 7 Cargos Oficiais (Proteção em Regras Firestore + Interface)
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {CANONICAL_ERP_ROLES.map((r) => {
+                const info = ERP_ROLES_METADATA[r];
+                return (
+                  <div
+                    key={r}
+                    className="rounded-lg border border-slate-800 bg-[#111827] p-3 space-y-1"
+                  >
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded border text-[10px] font-semibold ${info.badgeClass}`}
+                    >
+                      {info.label}
+                    </span>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      {info.summary}
                     </p>
                   </div>
-
-                  <button
-                    type="button"
-                    data-testid={`revoke-admin-btn-${adm.uid}`}
-                    disabled={revokingUid === adm.uid}
-                    onClick={() => handleRevoke(adm.uid, adm.email)}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 border border-rose-500/30 text-rose-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    {revokingUid === adm.uid ? (
-                      <Loader2
-                        className="w-3.5 h-3.5 animate-spin"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    <span>Remover Acesso</span>
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

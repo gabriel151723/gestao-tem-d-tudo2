@@ -1,5 +1,5 @@
 /**
- * Serviço e regras puras de autorização administrativa multiusuário (`/admins/{uid}`)
+ * Serviço e regras puras de autorização administrativa multiusuário com RBAC (`/admins/{uid}`)
  * e tradução amigável de erros do Firebase Authentication.
  */
 
@@ -16,21 +16,34 @@ import {
 } from 'firebase/firestore';
 import { PRIMARY_ADMIN_EMAIL, type User } from '../firebase';
 import { stripUndefinedDeep } from './backupEngine';
+import {
+  isValidCanonicalErpRole,
+  isValidStoredErpRole,
+  normalizeErpRole,
+  validateRoleChangeOperation,
+  type ErpRole,
+  type StoredErpRole,
+} from './rbac';
 
 export const ADMINS_COLLECTION = 'admins';
 
 export interface AdminUserRecord {
   uid: string;
   email: string;
-  role: 'admin';
+  role: StoredErpRole;
   displayName?: string;
   addedAt?: string;
   addedByEmail?: string;
+  updatedAt?: string;
+  updatedByEmail?: string;
 }
 
 export interface AdminAuthorizationCheck {
   status: 'authorized' | 'unverified_email' | 'unauthorized';
   isPrimaryAdmin: boolean;
+  role?: ErpRole;
+  storedRole?: StoredErpRole;
+  isLegacyAdminRole?: boolean;
   adminRecord?: AdminUserRecord;
 }
 
@@ -42,6 +55,7 @@ export function validateAdminRegistrationInput(params: {
   displayName: string;
   email: string;
   password: string;
+  role?: unknown;
   requirePassword?: boolean;
   uid?: string;
 }): { valid: boolean; error?: string } {
@@ -62,7 +76,13 @@ export function validateAdminRegistrationInput(params: {
     return {
       valid: false,
       error:
-        'O e-mail principal já possui acesso administrativo permanente. Para definir uma senha para ele, use o card "Minha Senha de Acesso".',
+        'O e-mail principal já possui acesso permanente como Proprietário. Para definir uma senha para ele, use o card "Minha Senha de Acesso".',
+    };
+  }
+  if (params.role !== undefined && !isValidCanonicalErpRole(params.role)) {
+    return {
+      valid: false,
+      error: 'Selecione um cargo válido para o usuário.',
     };
   }
   if (params.requirePassword !== false && password.length < 6) {
@@ -160,6 +180,9 @@ export async function verifyUserAdminAuthorization(
     return {
       status: 'authorized',
       isPrimaryAdmin: true,
+      role: 'proprietario',
+      storedRole: 'proprietario',
+      isLegacyAdminRole: false,
     };
   }
 
@@ -172,7 +195,8 @@ export async function verifyUserAdminAuthorization(
   }
 
   const data = snap.data() as Partial<AdminUserRecord>;
-  if (data.role !== 'admin') {
+  const resolved = normalizeErpRole(data.role, { isPrimaryOwner: false });
+  if (!resolved) {
     return {
       status: 'unauthorized',
       isPrimaryAdmin: false,
@@ -181,16 +205,25 @@ export async function verifyUserAdminAuthorization(
 
   return {
     status: 'authorized',
-    isPrimaryAdmin: false,
+    isPrimaryAdmin: resolved.role === 'proprietario',
+    role: resolved.role,
+    storedRole: resolved.storedRole,
+    isLegacyAdminRole: resolved.isLegacyAdminRole,
     adminRecord: {
       uid: String(data.uid || user.uid),
       email: String(data.email || user.email || ''),
-      role: 'admin',
+      role: resolved.storedRole,
       displayName:
         typeof data.displayName === 'string' ? data.displayName : undefined,
       addedAt: typeof data.addedAt === 'string' ? data.addedAt : undefined,
       addedByEmail:
         typeof data.addedByEmail === 'string' ? data.addedByEmail : undefined,
+      updatedAt:
+        typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+      updatedByEmail:
+        typeof data.updatedByEmail === 'string'
+          ? data.updatedByEmail
+          : undefined,
     },
   };
 }
@@ -202,19 +235,25 @@ export async function listAuthorizedAdmins(
   return snap.docs
     .filter((d) => {
       const data = d.data() as Partial<AdminUserRecord>;
-      return data.role === 'admin';
+      return isValidStoredErpRole(data.role);
     })
     .map((d) => {
       const data = d.data() as Partial<AdminUserRecord>;
       return {
         uid: String(data.uid || d.id),
         email: String(data.email || ''),
-        role: 'admin' as const,
+        role: data.role as StoredErpRole,
         displayName:
           typeof data.displayName === 'string' ? data.displayName : undefined,
         addedAt: typeof data.addedAt === 'string' ? data.addedAt : undefined,
         addedByEmail:
           typeof data.addedByEmail === 'string' ? data.addedByEmail : undefined,
+        updatedAt:
+          typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+        updatedByEmail:
+          typeof data.updatedByEmail === 'string'
+            ? data.updatedByEmail
+            : undefined,
       };
     })
     .sort((a, b) => (a.email || '').localeCompare(b.email || ''));
@@ -222,9 +261,12 @@ export async function listAuthorizedAdmins(
 
 export async function authorizeAdminInFirestore(
   db: Firestore,
-  record: AdminUserRecord
+  record: Omit<AdminUserRecord, 'role'> & { role?: ErpRole }
 ): Promise<void> {
   const cleanUid = record.uid.trim();
+  const targetRole: ErpRole = isValidCanonicalErpRole(record.role)
+    ? record.role
+    : 'vendedor';
   const adminRef = doc(db, ADMINS_COLLECTION, cleanUid);
   const existingSnap = await getDoc(adminRef);
 
@@ -233,11 +275,13 @@ export async function authorizeAdminInFirestore(
     const updatePayload = stripUndefinedDeep({
       uid: cleanUid,
       email: record.email.trim().toLowerCase(),
-      role: 'admin' as const,
+      role: targetRole,
       displayName:
         record.displayName?.trim() || existingData.displayName || undefined,
       addedAt: existingData.addedAt,
       addedByEmail: existingData.addedByEmail,
+      updatedAt: new Date().toISOString(),
+      updatedByEmail: record.addedByEmail?.trim().toLowerCase() || undefined,
     });
     await setDoc(adminRef, updatePayload);
     return;
@@ -246,7 +290,7 @@ export async function authorizeAdminInFirestore(
   const createPayload = stripUndefinedDeep({
     uid: cleanUid,
     email: record.email.trim().toLowerCase(),
-    role: 'admin' as const,
+    role: targetRole,
     displayName: record.displayName?.trim() || undefined,
     addedAt: record.addedAt || new Date().toISOString(),
     addedByEmail: record.addedByEmail?.trim().toLowerCase() || undefined,
@@ -254,14 +298,70 @@ export async function authorizeAdminInFirestore(
   await setDoc(adminRef, createPayload);
 }
 
+export async function updateAdminRoleInFirestore(
+  db: Firestore,
+  params: {
+    actorUid: string;
+    actorEmail: string;
+    actorRole: ErpRole;
+    targetUid: string;
+    targetEmail: string;
+    newRole: ErpRole;
+    displayName?: string;
+  }
+): Promise<{ previousRole: StoredErpRole | null; newRole: ErpRole }> {
+  const guard = validateRoleChangeOperation({
+    actorUid: params.actorUid,
+    actorRole: params.actorRole,
+    targetUid: params.targetUid,
+    targetEmail: params.targetEmail,
+    primaryOwnerEmail: PRIMARY_ADMIN_EMAIL,
+    newRole: params.newRole,
+  });
+  if (!guard.allowed) {
+    throw new Error(guard.error || 'Alteração de cargo não autorizada.');
+  }
+
+  const cleanTargetUid = params.targetUid.trim();
+  const adminRef = doc(db, ADMINS_COLLECTION, cleanTargetUid);
+  const existingSnap = await getDoc(adminRef);
+  if (!existingSnap.exists()) {
+    throw new Error('Usuário não encontrado na tabela de permissões (/admins).');
+  }
+
+  const existingData = existingSnap.data() as Partial<AdminUserRecord>;
+  const previousRole = isValidStoredErpRole(existingData.role)
+    ? existingData.role
+    : null;
+
+  const updatePayload = stripUndefinedDeep({
+    uid: cleanTargetUid,
+    email: (existingData.email || params.targetEmail).trim().toLowerCase(),
+    role: params.newRole,
+    displayName:
+      params.displayName?.trim() || existingData.displayName || undefined,
+    addedAt: existingData.addedAt || new Date().toISOString(),
+    addedByEmail: existingData.addedByEmail,
+    updatedAt: new Date().toISOString(),
+    updatedByEmail: params.actorEmail.trim().toLowerCase(),
+  });
+
+  await setDoc(adminRef, updatePayload);
+  return { previousRole, newRole: params.newRole };
+}
+
 export async function revokeAdminInFirestore(
   db: Firestore,
   targetUid: string,
-  targetEmail: string
+  targetEmail: string,
+  actorUid?: string
 ): Promise<void> {
+  if (actorUid && actorUid.trim() === targetUid.trim()) {
+    throw new Error('Você não pode revogar o próprio acesso.');
+  }
   if (isPrimaryAdminEmail(targetEmail)) {
     throw new Error(
-      'O administrador principal não pode ter o acesso removido.'
+      'O Proprietário principal não pode ter o acesso removido.'
     );
   }
   await deleteDoc(doc(db, ADMINS_COLLECTION, targetUid));

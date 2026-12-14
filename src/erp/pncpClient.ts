@@ -16,6 +16,7 @@ import {
 } from './biddingModule';
 import { normalizeSearchText, smartSearchCatalogUnified } from './smartSearch';
 import { parseFlexibleQuantity } from './numericInputUtils';
+import { auth } from '../firebase';
 
 export interface PncpIdentifier {
   cnpj: string;
@@ -521,6 +522,24 @@ function buildMatchedLineItem(
   };
 }
 
+async function buildPncpRequestHeaders(url: string): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (url.startsWith('/api/pncp/')) {
+    try {
+      const user = auth?.currentUser;
+      if (user) {
+        const token = await user.getIdToken();
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+      }
+    } catch {
+      // Fallback para endpoint direto se não houver sessão ativa
+    }
+  }
+  return headers;
+}
+
 async function fetchJsonWithTimeout(
   url: string,
   timeoutMs = 20000
@@ -528,9 +547,10 @@ async function fetchJsonWithTimeout(
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const headers = await buildPncpRequestHeaders(url);
     const response = await fetch(url, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
       signal: controller.signal,
     });
     if (!response.ok) {
