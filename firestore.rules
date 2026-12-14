@@ -10,7 +10,7 @@ service cloud.firestore {
     }
 
     function isValidQuoteRefId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^#?[a-zA-Z0-9_-]+$');
+      return id is string && id.size() <= 128 && id.matches('^#?[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -138,7 +138,7 @@ service cloud.firestore {
     }
 
     function isValidCanonicalStatus(val) {
-      return val is string && val in [
+      return val in [
         'novo_pedido',
         'em_analise',
         'proposta_preparada',
@@ -979,33 +979,20 @@ service cloud.firestore {
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 200 && data.items[0] is map;
     }
 
-    function isValidCanonicalBatchFields(data) {
-      return (!('batchId' in data) || data.batchId == null || (data.batchId is string && data.batchId.size() <= 128))
-        && (!('batchCode' in data) || data.batchCode == null || (data.batchCode is string && data.batchCode.size() <= 64))
-        && (!('batchIndex' in data) || data.batchIndex == null || (data.batchIndex is number && data.batchIndex >= 0 && data.batchIndex <= 500))
-        && (!('batchTotal' in data) || data.batchTotal == null || (data.batchTotal is number && data.batchTotal >= 1 && data.batchTotal <= 500))
-        && (!('batchLabel' in data) || data.batchLabel == null || (data.batchLabel is string && data.batchLabel.size() <= 160))
-        && (!('vehicle' in data) || data.vehicle == null || (data.vehicle is string && data.vehicle.size() <= 500) || (data.vehicle is map && data.vehicle.keys().size() <= 25));
-    }
-
-    function isValidBatchFields(data) {
-      return isValidCanonicalBatchFields(data)
-        && (!('isBatch' in data) || data.isBatch == null || data.isBatch is bool)
-        && (!('vehiclesCount' in data) || data.vehiclesCount == null || (data.vehiclesCount is number && data.vehiclesCount >= 1 && data.vehiclesCount <= 100))
-        && (!('vehicleCount' in data) || data.vehicleCount == null || (data.vehicleCount is number && data.vehicleCount >= 1 && data.vehicleCount <= 100))
-        && (!('vehicles' in data) || data.vehicles == null || (data.vehicles is list && data.vehicles.size() <= 30))
+    function isValidPublicBatchAndMeta(data) {
+      return (!('vehicles' in data) || data.vehicles == null || (data.vehicles is list && data.vehicles.size() <= 30))
         && (!('services' in data) || data.services == null || (data.services is list && data.services.size() <= 100))
-        && (!('servicos' in data) || data.servicos == null || (data.servicos is list && data.servicos.size() <= 100));
+        && (!('servicos' in data) || data.servicos == null || (data.servicos is list && data.servicos.size() <= 100))
+        && (!('vehicle' in data) || data.vehicle == null || (data.vehicle is string && data.vehicle.size() <= 500) || (data.vehicle is map && data.vehicle.size() <= 25))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 5000))
+        && (!('observacoes' in data) || data.observacoes == null || (data.observacoes is string && data.observacoes.size() <= 5000))
+        && (!('batchIndex' in data) || data.batchIndex == null || (data.batchIndex is number && data.batchIndex >= 0 && data.batchIndex <= 500))
+        && (!('batchTotal' in data) || data.batchTotal == null || (data.batchTotal is number && data.batchTotal >= 1 && data.batchTotal <= 500));
     }
 
-    function isValidStorefrontMetadataFields(data) {
-      return (!('motor' in data) || data.motor == null || (data.motor is string && data.motor.size() <= 160))
-        && (!('modelo' in data) || data.modelo == null || (data.modelo is string && data.modelo.size() <= 160))
-        && (!('ano' in data) || data.ano == null || (data.ano is string && data.ano.size() <= 40) || (data.ano is number && data.ano >= 1900 && data.ano <= 2100))
-        && (!('segmento' in data) || data.segmento == null || (data.segmento is string && data.segmento.size() <= 160))
-        && (!('segment' in data) || data.segment == null || (data.segment is string && data.segment.size() <= 160))
-        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 5000))
-        && (!('observacoes' in data) || data.observacoes == null || (data.observacoes is string && data.observacoes.size() <= 5000));
+    function isImmutableQuoteIdentity(inc, ext, docId) {
+      return (!('canonicalId' in ext) || inc.canonicalId == ext.canonicalId || (ext.canonicalId != docId && inc.canonicalId == docId))
+        && (!('id' in ext) || inc.id == ext.id || (ext.id != docId && inc.id == docId));
     }
 
     function isValidOrderCoreFields(data) {
@@ -1013,7 +1000,6 @@ service cloud.firestore {
         && (!('id' in data) || isValidQuoteRefId(data.id))
         && (!('canonicalId' in data) || isValidQuoteRefId(data.canonicalId))
         && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 64))
-        && isValidCanonicalBatchFields(data)
         && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
         && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000000))
         && (!('canonicalStatus' in data) || isValidCanonicalStatus(data.canonicalStatus))
@@ -1021,10 +1007,10 @@ service cloud.firestore {
         && (!('freightCost' in data) || (data.freightCost is number && data.freightCost >= 0 && data.freightCost <= 10000000))
         && (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100))
         && (!('stockDeducted' in data) || data.stockDeducted is bool)
-        && (!('items' in data) || (data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
-        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
-        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
-        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20 && (data.recognizedDuplicateIds.size() == 0 || data.recognizedDuplicateIds[0] is string)));
+        && (!('items' in data) || (data.items is list && data.items.size() <= 300))
+        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300))
+        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25))
+        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20));
     }
 
     function isValidOrderCreate(data) {
@@ -1132,50 +1118,51 @@ service cloud.firestore {
     }
 
     function isPublicSafeOrderCreate(data, orderId) {
-      return isValidId(orderId)
-        && data.keys().hasAll(['itemsCount'])
-        && data.keys().size() >= 2
-        && data.keys().size() <= 80
+      return data.keys().hasAll(['itemsCount'])
+        && data.size() >= 2
+        && data.size() <= 80
         && !data.keys().hasAny([
           'activeStockOperationId',
           'lastStockReversalOperationId',
-          'proposalVersions'
+          'proposalVersions',
+          'proposal',
+          'freightCost',
+          'discountPercent',
+          'finalTotal',
+          'preco_final',
+          'precos_itens',
+          'frete',
+          'desconto',
+          'desconto_percentual',
+          'custo_fornecedor',
+          'margem_lucro',
+          'paymentTerms',
+          'condicoes_pagamento',
+          'deliveryLeadTime',
+          'prazo_entrega',
+          'stockDeducted',
+          'estoque_baixado',
+          'changeHistory',
+          'migrationMeta'
         ])
         && data.itemsCount is number && data.itemsCount >= 1 && data.itemsCount <= 10000
-        && (!('id' in data) || data.id == null || isValidQuoteRefId(data.id))
-        && (!('canonicalId' in data) || data.canonicalId == null || isValidQuoteRefId(data.canonicalId))
+        && (!('id' in data) || data.id == null || data.id == orderId || data.id == ('#' + orderId))
+        && (!('canonicalId' in data) || data.canonicalId == null || data.canonicalId == orderId)
         && (!('solicitacaoId' in data) || data.solicitacaoId == null || isValidQuoteRefId(data.solicitacaoId))
         && (!('version' in data) || data.version == null || (data.version is number && data.version >= 1 && data.version <= 10))
-        && (!('stockDeducted' in data) || data.stockDeducted == null || data.stockDeducted == false)
-        && (!('estoque_baixado' in data) || data.estoque_baixado == null || data.estoque_baixado == false)
-        && (!('freightCost' in data) || data.freightCost == null || data.freightCost == 0)
-        && (!('discountPercent' in data) || data.discountPercent == null || data.discountPercent == 0)
-        && (!('finalTotal' in data) || data.finalTotal == null || data.finalTotal == 0)
-        && (!('preco_final' in data) || data.preco_final == null || data.preco_final == 0)
-        && (!('frete' in data) || data.frete == null || data.frete == 0)
-        && (!('desconto' in data) || data.desconto == null || data.desconto == 0)
-        && (!('desconto_percentual' in data) || data.desconto_percentual == null || data.desconto_percentual == 0)
-        && (!('custo_fornecedor' in data) || data.custo_fornecedor == null || data.custo_fornecedor == 0)
-        && (!('margem_lucro' in data) || data.margem_lucro == null || data.margem_lucro == 0)
-        && (!('paymentTerms' in data) || data.paymentTerms == null || data.paymentTerms == '')
-        && (!('deliveryLeadTime' in data) || data.deliveryLeadTime == null || data.deliveryLeadTime == '')
         && (!('status' in data) || data.status == null || data.status in ['Pendente de Análise', 'Pendente', 'pendente', 'Novo', 'novo', 'Aguardando Análise', 'novo_pedido'])
         && (!('canonicalStatus' in data) || data.canonicalStatus == null || data.canonicalStatus == 'novo_pedido')
         && (!('origin' in data) || isValidPublicOrigin(data.origin))
         && (!('origem' in data) || isValidPublicOrigin(data.origem))
-        && isValidBatchFields(data)
-        && isValidStorefrontMetadataFields(data)
-        && ('customer' in data || 'customerName' in data || 'name' in data || 'clientName' in data || 'nome_cliente' in data || 'cliente_nome' in data || 'nome' in data || 'cliente' in data || 'customerPhone' in data || 'customerWhatsapp' in data || 'phone' in data || 'whatsapp' in data || 'telefone' in data || 'clientPhone' in data);
+        && data.keys().hasAny(['customer', 'customerName', 'name', 'clientName', 'nome_cliente', 'cliente_nome', 'nome', 'cliente', 'customerPhone', 'customerWhatsapp', 'phone', 'whatsapp', 'telefone', 'clientPhone'])
+        && isValidPublicBatchAndMeta(data);
     }
 
     function isValidSolicitacaoCoreFields(data) {
-      return ('status' in data)
-        && data.status is string
-        && data.status in ['pendente', 'respondido', 'fechado', 'cancelado']
+      return data.status in ['pendente', 'respondido', 'fechado', 'cancelado']
         && (!('id' in data) || isValidQuoteRefId(data.id))
         && (!('canonicalId' in data) || isValidQuoteRefId(data.canonicalId))
         && (!('protocol' in data) || (data.protocol is string && data.protocol.size() <= 64))
-        && isValidCanonicalBatchFields(data)
         && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
         && (!('version' in data) || (data.version is number && data.version >= 1 && data.version <= 1000000))
         && (!('canonicalStatus' in data) || isValidCanonicalStatus(data.canonicalStatus))
@@ -1184,15 +1171,15 @@ service cloud.firestore {
         && (!('frete' in data) || (data.frete is number && data.frete >= 0 && data.frete <= 10000000))
         && (!('desconto_percentual' in data) || (data.desconto_percentual is number && data.desconto_percentual >= 0 && data.desconto_percentual <= 100))
         && (!('stockDeducted' in data) || data.stockDeducted is bool)
-        && (!('customer' in data) || (data.customer is map && data.customer.keys().size() <= 20))
-        && (!('proposal' in data) || (data.proposal is map && data.proposal.keys().size() <= 45))
-        && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.keys().size() <= 300))
-        && (!('items' in data) || (data.items is list && data.items.size() <= 300 && (data.items.size() == 0 || data.items[0] is map || data.items[0] is string)))
-        && (!('itens_proposta' in data) || (data.itens_proposta is list && data.itens_proposta.size() <= 300 && (data.itens_proposta.size() == 0 || data.itens_proposta[0] is map)))
-        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300 && (data.catalogLinks.size() == 0 || data.catalogLinks[0] is map)))
-        && (!('changeHistory' in data) || (data.changeHistory is list && data.changeHistory.size() <= 50 && (data.changeHistory.size() == 0 || data.changeHistory[0] is map)))
-        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25 && (data.proposalVersions.size() == 0 || data.proposalVersions[0] is map)))
-        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20 && (data.recognizedDuplicateIds.size() == 0 || data.recognizedDuplicateIds[0] is string)));
+        && (!('customer' in data) || (data.customer is map && data.customer.size() <= 20))
+        && (!('proposal' in data) || (data.proposal is map && data.proposal.size() <= 45))
+        && (!('precos_itens' in data) || (data.precos_itens is map && data.precos_itens.size() <= 300))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 300))
+        && (!('itens_proposta' in data) || (data.itens_proposta is list && data.itens_proposta.size() <= 300))
+        && (!('catalogLinks' in data) || (data.catalogLinks is list && data.catalogLinks.size() <= 300))
+        && (!('changeHistory' in data) || (data.changeHistory is list && data.changeHistory.size() <= 50))
+        && (!('proposalVersions' in data) || (data.proposalVersions is list && data.proposalVersions.size() <= 25))
+        && (!('recognizedDuplicateIds' in data) || (data.recognizedDuplicateIds is list && data.recognizedDuplicateIds.size() <= 20));
     }
 
     function isValidSolicitacaoOrcamentoCreate(data) {
@@ -1327,48 +1314,48 @@ service cloud.firestore {
     }
 
     function isPublicSafeSolicitacaoCreate(data, solicitacaoId) {
-      return isValidId(solicitacaoId)
-        && data.keys().hasAll(['status'])
-        && data.keys().size() >= 2
-        && data.keys().size() <= 80
+      return data.keys().hasAll(['status'])
+        && data.size() >= 2
+        && data.size() <= 80
         && !data.keys().hasAny([
           'activeStockOperationId',
           'lastStockReversalOperationId',
-          'proposalVersions'
+          'proposalVersions',
+          'proposal',
+          'preco_final',
+          'finalTotal',
+          'precos_itens',
+          'frete',
+          'freightCost',
+          'desconto',
+          'desconto_percentual',
+          'discountPercent',
+          'custo_fornecedor',
+          'margem_lucro',
+          'condicoes_pagamento',
+          'paymentTerms',
+          'prazo_entrega',
+          'deliveryLeadTime',
+          'estoque_baixado',
+          'stockDeducted',
+          'changeHistory',
+          'migrationMeta'
         ])
         && data.status == 'pendente'
-        && (!('id' in data) || data.id == null || isValidQuoteRefId(data.id))
-        && (!('canonicalId' in data) || data.canonicalId == null || isValidQuoteRefId(data.canonicalId))
-        && (!('solicitacaoId' in data) || data.solicitacaoId == null || isValidQuoteRefId(data.solicitacaoId))
+        && (!('id' in data) || data.id == null || data.id == solicitacaoId || data.id == ('#' + solicitacaoId))
+        && (!('canonicalId' in data) || data.canonicalId == null || data.canonicalId == solicitacaoId)
+        && (!('solicitacaoId' in data) || data.solicitacaoId == null || data.solicitacaoId == solicitacaoId)
         && (!('legacyStatus' in data) || data.legacyStatus == null || data.legacyStatus == 'pendente')
         && (!('version' in data) || data.version == null || (data.version is number && data.version >= 1 && data.version <= 10))
         && (!('canonicalStatus' in data) || data.canonicalStatus == null || data.canonicalStatus == 'novo_pedido')
-        && (!('estoque_baixado' in data) || data.estoque_baixado == null || data.estoque_baixado == false)
-        && (!('stockDeducted' in data) || data.stockDeducted == null || data.stockDeducted == false)
-        && (!('preco_final' in data) || data.preco_final == null || data.preco_final == 0)
-        && (!('finalTotal' in data) || data.finalTotal == null || data.finalTotal == 0)
-        && (!('frete' in data) || data.frete == null || data.frete == 0)
-        && (!('freightCost' in data) || data.freightCost == null || data.freightCost == 0)
-        && (!('desconto' in data) || data.desconto == null || data.desconto == 0)
-        && (!('desconto_percentual' in data) || data.desconto_percentual == null || data.desconto_percentual == 0)
-        && (!('discountPercent' in data) || data.discountPercent == null || data.discountPercent == 0)
-        && (!('custo_fornecedor' in data) || data.custo_fornecedor == null || data.custo_fornecedor == 0)
-        && (!('margem_lucro' in data) || data.margem_lucro == null || data.margem_lucro == 0)
-        && (!('condicoes_pagamento' in data) || data.condicoes_pagamento == null || data.condicoes_pagamento == '')
-        && (!('paymentTerms' in data) || data.paymentTerms == null || data.paymentTerms == '')
-        && (!('prazo_entrega' in data) || data.prazo_entrega == null || data.prazo_entrega == '')
-        && (!('deliveryLeadTime' in data) || data.deliveryLeadTime == null || data.deliveryLeadTime == '')
-        && (!('precos_itens' in data) || data.precos_itens == null || (data.precos_itens is map && data.precos_itens.keys().size() <= 100 && (!('line_1' in data.precos_itens) || data.precos_itens.line_1 == 0)))
-        && (!('proposal' in data) || data.proposal == null || (data.proposal is map && data.proposal.keys().size() <= 45 && (!('finalTotal' in data.proposal) || data.proposal.finalTotal == 0) && (!('supplierCost' in data.proposal) || data.proposal.supplierCost == 0) && (!('freightCost' in data.proposal) || data.proposal.freightCost == 0)))
-        && (!('customer' in data) || data.customer == null || (data.customer is map && data.customer.keys().size() <= 25))
-        && (!('cliente' in data) || data.cliente == null || (data.cliente is string && data.cliente.size() <= 160) || (data.cliente is map && data.cliente.keys().size() <= 20))
+        && (!('customer' in data) || data.customer == null || (data.customer is map && data.customer.size() <= 25))
+        && (!('cliente' in data) || data.cliente == null || (data.cliente is string && data.cliente.size() <= 160) || (data.cliente is map && data.cliente.size() <= 20))
         && (!('items' in data) || data.items == null || (data.items is list && data.items.size() <= 100))
         && (!('itens_proposta' in data) || data.itens_proposta == null || (data.itens_proposta is list && data.itens_proposta.size() <= 100))
         && (!('origin' in data) || isValidPublicOrigin(data.origin))
         && (!('origem' in data) || isValidPublicOrigin(data.origem))
-        && ('peca_solicitada' in data || 'items' in data || 'itens' in data || 'peca' in data || 'descricao' in data || 'itemsText' in data || 'itemsSummary' in data || 'vehicles' in data || 'services' in data || 'servicos' in data)
-        && isValidBatchFields(data)
-        && isValidStorefrontMetadataFields(data);
+        && data.keys().hasAny(['peca_solicitada', 'items', 'itens', 'peca', 'descricao', 'itemsText', 'itemsSummary', 'vehicles', 'services', 'servicos'])
+        && isValidPublicBatchAndMeta(data);
     }
 
     match /test/{docId} {
@@ -1671,26 +1658,24 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && (canReadOrders() || resource == null);
       allow list: if canReadOrders() && existing().itemsCount >= 1;
-      allow create: if isValidId(orderId)
-        && ((canWriteOrders() && isValidOrderCreate(incoming())) || isPublicSafeOrderCreate(incoming(), orderId));
+      allow create: if isValidId(orderId) && canWriteOrders() && isValidOrderCreate(incoming());
+      allow create: if isValidId(orderId) && !isSignedIn() && isPublicSafeOrderCreate(incoming(), orderId);
       allow update: if canWriteOrders()
         && isValidId(orderId)
         && isValidOrderCreate(incoming())
-        && (!('canonicalId' in existing()) || incoming().canonicalId == existing().canonicalId || (existing().canonicalId != orderId && incoming().canonicalId == orderId))
-        && (!('id' in existing()) || incoming().id == existing().id || (existing().id != orderId && incoming().id == orderId));
+        && isImmutableQuoteIdentity(incoming(), existing(), orderId);
       allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(orderId);
     }
 
     match /solicitacoes_orcamento/{solicitacaoId} {
       allow get: if isValidId(solicitacaoId) && (canReadOrders() || resource == null);
       allow list: if canReadOrders() && existing().status in ['pendente', 'respondido', 'fechado', 'cancelado'];
-      allow create: if isValidId(solicitacaoId)
-        && ((canWriteOrders() && isValidSolicitacaoOrcamentoCreate(incoming())) || isPublicSafeSolicitacaoCreate(incoming(), solicitacaoId));
+      allow create: if isValidId(solicitacaoId) && canWriteOrders() && isValidSolicitacaoOrcamentoCreate(incoming());
+      allow create: if isValidId(solicitacaoId) && !isSignedIn() && isPublicSafeSolicitacaoCreate(incoming(), solicitacaoId);
       allow update: if canWriteOrders()
         && isValidId(solicitacaoId)
         && isValidSolicitacaoOrcamentoCreate(incoming())
-        && (!('canonicalId' in existing()) || incoming().canonicalId == existing().canonicalId || (existing().canonicalId != solicitacaoId && incoming().canonicalId == solicitacaoId))
-        && (!('id' in existing()) || incoming().id == existing().id || (existing().id != solicitacaoId && incoming().id == solicitacaoId));
+        && isImmutableQuoteIdentity(incoming(), existing(), solicitacaoId);
       allow delete: if hasAnyRole(['proprietario', 'gerente']) && isValidId(solicitacaoId);
     }
   }
