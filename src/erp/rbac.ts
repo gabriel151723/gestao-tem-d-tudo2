@@ -561,6 +561,122 @@ export function canViewAuditLogs(role: ErpRole): boolean {
   return ROLE_PERMISSIONS[role].canViewAuditLogs;
 }
 
+export type CadastroSubTabKey =
+  | 'products'
+  | 'services'
+  | 'customers'
+  | 'suppliers'
+  | 'sellers'
+  | 'operation_natures';
+
+export interface CadastroSubTabPermissions {
+  visibleSubTabs: CadastroSubTabKey[];
+  canViewProductsTab: boolean;
+  canCreateEditProducts: boolean;
+  canDeleteProducts: boolean;
+  canManageStockQuickAdjust: boolean;
+  canViewServicesTab: boolean;
+  canCreateEditServices: boolean;
+  canDeleteServices: boolean;
+  canViewCustomersTab: boolean;
+  canCreateEditCustomers: boolean;
+  canDeleteCustomers: boolean;
+  canViewSuppliersTab: boolean;
+  canCreateEditSuppliers: boolean;
+  canDeleteSuppliers: boolean;
+  canViewSellersTab: boolean;
+  canCreateEditSellers: boolean;
+  canDeleteSellers: boolean;
+  canViewOperationNaturesTab: boolean;
+  canCreateEditOperationNatures: boolean;
+  canDeleteOperationNatures: boolean;
+}
+
+/**
+ * Matriz granular da Central de Cadastros alinhada 1-para-1 com `firestore.rules`.
+ * - Aba Vendedores: exclusivamente `proprietario` e `gerente` (exclusão só `proprietario`).
+ * - Aba Natureza de Operação (NF-e): `proprietario`, `gerente` e `financeiro` (exclusão só `proprietario`).
+ * - Aba Fornecedores: visível apenas para quem lê compras (`proprietario`, `gerente`, `estoquista`, `financeiro`).
+ * - Aba Clientes / Serviços: oculta para `estoquista` (não assina essas coleções).
+ * - Botões de criar/editar/excluir refletem exatamente as permissões de escrita no Firestore.
+ */
+export function getCadastrosPermissions(
+  role: ErpRole
+): CadastroSubTabPermissions {
+  const isOwner = role === 'proprietario';
+  const isOwnerOrManager = role === 'proprietario' || role === 'gerente';
+
+  const canViewProductsTab = true;
+  const canCreateEditProducts =
+    isOwnerOrManager || role === 'estoquista';
+  const canDeleteProducts = isOwnerOrManager;
+  const canManageStockQuickAdjust =
+    isOwnerOrManager || role === 'estoquista';
+
+  const canViewServicesTab = role !== 'estoquista';
+  const canCreateEditServices = isOwnerOrManager;
+  const canDeleteServices = isOwner;
+
+  const canViewCustomersTab = role !== 'estoquista';
+  const canCreateEditCustomers =
+    isOwnerOrManager || role === 'vendedor' || role === 'licitacoes';
+  const canDeleteCustomers = isOwnerOrManager;
+
+  const canViewSuppliersTab =
+    isOwnerOrManager || role === 'estoquista' || role === 'financeiro';
+  const canCreateEditSuppliers = isOwnerOrManager || role === 'estoquista';
+  const canDeleteSuppliers = isOwnerOrManager;
+
+  const canViewSellersTab = isOwnerOrManager;
+  const canCreateEditSellers = isOwnerOrManager;
+  const canDeleteSellers = isOwner;
+
+  const canViewOperationNaturesTab =
+    isOwnerOrManager || role === 'financeiro';
+  const canCreateEditOperationNatures =
+    isOwnerOrManager || role === 'financeiro';
+  const canDeleteOperationNatures = isOwner;
+
+  const visibleSubTabs: CadastroSubTabKey[] = [];
+  if (canViewProductsTab) visibleSubTabs.push('products');
+  if (canViewServicesTab) visibleSubTabs.push('services');
+  if (canViewCustomersTab) visibleSubTabs.push('customers');
+  if (canViewSuppliersTab) visibleSubTabs.push('suppliers');
+  if (canViewSellersTab) visibleSubTabs.push('sellers');
+  if (canViewOperationNaturesTab) visibleSubTabs.push('operation_natures');
+
+  return {
+    visibleSubTabs,
+    canViewProductsTab,
+    canCreateEditProducts,
+    canDeleteProducts,
+    canManageStockQuickAdjust,
+    canViewServicesTab,
+    canCreateEditServices,
+    canDeleteServices,
+    canViewCustomersTab,
+    canCreateEditCustomers,
+    canDeleteCustomers,
+    canViewSuppliersTab,
+    canCreateEditSuppliers,
+    canDeleteSuppliers,
+    canViewSellersTab,
+    canCreateEditSellers,
+    canDeleteSellers,
+    canViewOperationNaturesTab,
+    canCreateEditOperationNatures,
+    canDeleteOperationNatures,
+  };
+}
+
+/**
+ * Indica se um login criado/promovido em Configurações deve ser espelhado
+ * automaticamente na lista comercial `/sellers` para seleção nos orçamentos.
+ */
+export function shouldSyncAdminUserToSellers(role: ErpRole): boolean {
+  return role === 'vendedor';
+}
+
 /**
  * Define exatamente quais coleções do Firestore o cliente deve assinar via `onSnapshot`
  * para cada cargo — garantindo que cargos restritos NUNCA consultem coleções privadas

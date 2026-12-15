@@ -51,6 +51,8 @@ export interface CustomersSubTabProps {
   ) => Promise<{ ok: boolean; message: string }>;
   onFeedback: (fb: { type: 'success' | 'error'; message: string } | null) => void;
   externalCreateTriggerNonce?: number;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }
 
 export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
@@ -60,6 +62,8 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
   onDeleteCustomer,
   onFeedback,
   externalCreateTriggerNonce = 0,
+  canEdit = true,
+  canDelete = true,
 }) => {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | CustomerType>('ALL');
@@ -513,45 +517,68 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={togglingId === customer.id}
-                        onClick={() => void handleToggle(customer)}
-                        className={`inline-flex items-center gap-1.5 font-semibold cursor-pointer disabled:opacity-50 ${
-                          customer.active
-                            ? 'text-emerald-400 hover:text-emerald-300'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {customer.active ? (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        ) : (
-                          <XCircle className="w-3.5 h-3.5" />
-                        )}
-                        <span>{customer.active ? 'Ativo' : 'Inativo'}</span>
-                      </button>
+                      {canEdit ? (
+                        <button
+                          type="button"
+                          disabled={togglingId === customer.id}
+                          onClick={() => void handleToggle(customer)}
+                          className={`inline-flex items-center gap-1.5 font-semibold cursor-pointer disabled:opacity-50 ${
+                            customer.active
+                              ? 'text-emerald-400 hover:text-emerald-300'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {customer.active ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5" />
+                          )}
+                          <span>{customer.active ? 'Ativo' : 'Inativo'}</span>
+                        </button>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center gap-1.5 font-semibold ${
+                            customer.active ? 'text-emerald-400' : 'text-slate-400'
+                          }`}
+                        >
+                          {customer.active ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5" />
+                          )}
+                          <span>{customer.active ? 'Ativo' : 'Inativo'}</span>
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(customer)}
-                          className="p-1.5 rounded-lg border border-slate-700 hover:border-orange-500 text-slate-300 hover:text-orange-400 transition-colors cursor-pointer"
-                          title="Editar cliente e frota"
-                          aria-label={`Editar cliente ${customer.name}`}
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingDelete(customer)}
-                          className="p-1.5 rounded-lg border border-slate-700 hover:border-rose-500 text-slate-300 hover:text-rose-400 transition-colors cursor-pointer"
-                          title="Excluir cliente"
-                          aria-label={`Excluir cliente ${customer.name}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      {canEdit || canDelete ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(customer)}
+                              className="p-1.5 rounded-lg border border-slate-700 hover:border-orange-500 text-slate-300 hover:text-orange-400 transition-colors cursor-pointer"
+                              title="Editar cliente e frota"
+                              aria-label={`Editar cliente ${customer.name}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDelete(customer)}
+                              className="p-1.5 rounded-lg border border-slate-700 hover:border-rose-500 text-slate-300 hover:text-rose-400 transition-colors cursor-pointer"
+                              title="Excluir cliente"
+                              aria-label={`Excluir cliente ${customer.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">Somente leitura</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1117,6 +1144,8 @@ export interface SuppliersSubTabProps {
   ) => Promise<{ ok: boolean; message: string }>;
   onFeedback: (fb: { type: 'success' | 'error'; message: string } | null) => void;
   externalCreateTriggerNonce?: number;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }
 
 export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
@@ -1126,6 +1155,8 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
   onDeleteSupplier,
   onFeedback,
   externalCreateTriggerNonce = 0,
+  canEdit = true,
+  canDelete = true,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>(
@@ -1425,45 +1456,68 @@ export const SuppliersSubTab: React.FC<SuppliersSubTabProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={togglingId === supplier.id}
-                        onClick={() => void handleToggle(supplier)}
-                        className={`inline-flex items-center gap-1.5 font-semibold cursor-pointer disabled:opacity-50 ${
-                          supplier.active
-                            ? 'text-emerald-400 hover:text-emerald-300'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {supplier.active ? (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        ) : (
-                          <XCircle className="w-3.5 h-3.5" />
-                        )}
-                        <span>{supplier.active ? 'Ativo' : 'Inativo'}</span>
-                      </button>
+                      {canEdit ? (
+                        <button
+                          type="button"
+                          disabled={togglingId === supplier.id}
+                          onClick={() => void handleToggle(supplier)}
+                          className={`inline-flex items-center gap-1.5 font-semibold cursor-pointer disabled:opacity-50 ${
+                            supplier.active
+                              ? 'text-emerald-400 hover:text-emerald-300'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {supplier.active ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5" />
+                          )}
+                          <span>{supplier.active ? 'Ativo' : 'Inativo'}</span>
+                        </button>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center gap-1.5 font-semibold ${
+                            supplier.active ? 'text-emerald-400' : 'text-slate-400'
+                          }`}
+                        >
+                          {supplier.active ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5" />
+                          )}
+                          <span>{supplier.active ? 'Ativo' : 'Inativo'}</span>
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(supplier)}
-                          className="p-1.5 rounded-lg border border-slate-700 hover:border-orange-500 text-slate-300 hover:text-orange-400 transition-colors cursor-pointer"
-                          title="Editar fornecedor"
-                          aria-label={`Editar fornecedor ${supplier.name}`}
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingDelete(supplier)}
-                          className="p-1.5 rounded-lg border border-slate-700 hover:border-rose-500 text-slate-300 hover:text-rose-400 transition-colors cursor-pointer"
-                          title="Excluir fornecedor"
-                          aria-label={`Excluir fornecedor ${supplier.name}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      {canEdit || canDelete ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(supplier)}
+                              className="p-1.5 rounded-lg border border-slate-700 hover:border-orange-500 text-slate-300 hover:text-orange-400 transition-colors cursor-pointer"
+                              title="Editar fornecedor"
+                              aria-label={`Editar fornecedor ${supplier.name}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDelete(supplier)}
+                              className="p-1.5 rounded-lg border border-slate-700 hover:border-rose-500 text-slate-300 hover:text-rose-400 transition-colors cursor-pointer"
+                              title="Excluir fornecedor"
+                              aria-label={`Excluir fornecedor ${supplier.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">Somente leitura</span>
+                      )}
                     </td>
                   </tr>
                 ))}

@@ -59,6 +59,8 @@ import {
 import type { User } from '../firebase';
 import type { AdminUserRecord } from '../erp/adminAccessService';
 import { AdminAccessSettingsSection } from './AdminAccessSettingsSection';
+import { ProductInternalCostMigrationCard } from './ProductInternalCostMigrationCard';
+import { canViewProductCostMigrationCard } from '../erp/productInternalCostMigrationUi';
 import type { ErpRole } from '../erp/rbac';
 import { CnpjLookupField } from './BrazilLookupInputs';
 import type { CnpjLookupResult } from '../erp/brazilLookup';
@@ -152,6 +154,12 @@ export interface SettingsBackupsViewProps {
   migrationPendingCount?: number;
   eventsContent?: React.ReactNode;
   contractContent?: React.ReactNode;
+  onInternalCostMigrationEvent?: (event: {
+    action: string;
+    description: string;
+    delta?: string;
+    reference?: string;
+  }) => void;
 }
 
 export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
@@ -194,6 +202,7 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
   migrationPendingCount = 0,
   eventsContent,
   contractContent,
+  onInternalCostMigrationEvent,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<
     'general' | 'events' | 'contract'
@@ -1293,6 +1302,14 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
         deletePasswordUpdatedAt={deletePasswordUpdatedAt}
         onSaveDeletePassword={onSaveDeletePassword}
       />
+
+      {/* Seção 2.5: Isolamento de Custos Internos (Missão 02) — Exclusivo Proprietário */}
+      {canViewProductCostMigrationCard(currentUserRole) && (
+        <ProductInternalCostMigrationCard
+          currentUser={currentUser}
+          onAuditEvent={onInternalCostMigrationEvent}
+        />
+      )}
 
       {/* Seção 3: Backups Corporativos Independentes do Dispositivo (Firestore + JSON v2) */}
       <section

@@ -44,6 +44,10 @@ import {
   CustomersSubTab,
   SuppliersSubTab,
 } from './CustomersAndSuppliersTabs';
+import {
+  getCadastrosPermissions,
+  type ErpRole,
+} from '../erp/rbac';
 
 export interface CadastrosViewProps {
   customers: CustomerItem[];
@@ -98,6 +102,7 @@ export interface CadastrosViewProps {
   servicesContent?: React.ReactNode;
   onOpenNewProduct?: () => void;
   onOpenCsvImport?: (entityType: 'products' | 'customers' | 'suppliers') => void;
+  currentUserRole?: ErpRole;
 }
 
 export type CadastroSubTab =
@@ -133,16 +138,42 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
   servicesContent,
   onOpenNewProduct,
   onOpenCsvImport,
+  currentUserRole = 'proprietario',
 }) => {
-  const defaultSubTab: CadastroSubTab =
-    initialSubTab || (productsContent ? 'products' : 'customers');
-  const [subTab, setSubTab] = useState<CadastroSubTab>(defaultSubTab);
+  const perms = useMemo(
+    () => getCadastrosPermissions(currentUserRole),
+    [currentUserRole]
+  );
+
+  const availableSubTabs = useMemo<CadastroSubTab[]>(() => {
+    const list: CadastroSubTab[] = [];
+    if (productsContent && perms.canViewProductsTab) list.push('products');
+    if (servicesContent && perms.canViewServicesTab) list.push('services');
+    if (perms.canViewCustomersTab) list.push('customers');
+    if (perms.canViewSuppliersTab) list.push('suppliers');
+    if (perms.canViewSellersTab) list.push('sellers');
+    if (perms.canViewOperationNaturesTab) list.push('operation_natures');
+    return list;
+  }, [productsContent, servicesContent, perms]);
+
+  const resolveAllowedSubTab = (preferred?: CadastroSubTab): CadastroSubTab => {
+    if (preferred && availableSubTabs.includes(preferred)) return preferred;
+    return availableSubTabs[0] || 'products';
+  };
+
+  const [subTab, setSubTab] = useState<CadastroSubTab>(() =>
+    resolveAllowedSubTab(
+      initialSubTab || (productsContent ? 'products' : 'customers')
+    )
+  );
 
   React.useEffect(() => {
-    if (initialSubTab) {
+    if (initialSubTab && availableSubTabs.includes(initialSubTab)) {
       setSubTab(initialSubTab);
+    } else if (!availableSubTabs.includes(subTab)) {
+      setSubTab(availableSubTabs[0] || 'products');
     }
-  }, [initialSubTab]);
+  }, [initialSubTab, availableSubTabs, subTab]);
   const [customerCreateNonce, setCustomerCreateNonce] = useState(0);
   const [supplierCreateNonce, setSupplierCreateNonce] = useState(0);
   const [feedback, setFeedback] = useState<{
@@ -471,87 +502,95 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {subTab === 'products' ? (
-              <>
-                {onOpenCsvImport && (
+              perms.canCreateEditProducts ? (
+                <>
+                  {onOpenCsvImport && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCsvImport('products')}
+                      data-testid="cadastros-import-csv-products-btn"
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                      <span>Importar CSV</span>
+                    </button>
+                  )}
+                  {onOpenNewProduct ? (
+                    <button
+                      type="button"
+                      onClick={onOpenNewProduct}
+                      data-testid="new-product-from-cadastros-btn"
+                      className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Novo Produto</span>
+                    </button>
+                  ) : null}
+                </>
+              ) : null
+            ) : subTab === 'services' ? null : subTab === 'customers' ? (
+              perms.canCreateEditCustomers ? (
+                <>
+                  {onOpenCsvImport && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCsvImport('customers')}
+                      data-testid="cadastros-import-csv-customers-btn"
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                      <span>Importar CSV</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onOpenCsvImport('products')}
-                    data-testid="cadastros-import-csv-products-btn"
-                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
-                    <span>Importar CSV</span>
-                  </button>
-                )}
-                {onOpenNewProduct ? (
-                  <button
-                    type="button"
-                    onClick={onOpenNewProduct}
-                    data-testid="new-product-from-cadastros-btn"
+                    onClick={() => setCustomerCreateNonce((n) => n + 1)}
+                    data-testid="new-customer-btn"
                     className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Novo Produto</span>
+                    <span>Novo Cliente</span>
                   </button>
-                ) : null}
-              </>
-            ) : subTab === 'services' ? null : subTab === 'customers' ? (
-              <>
-                {onOpenCsvImport && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenCsvImport('customers')}
-                    data-testid="cadastros-import-csv-customers-btn"
-                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
-                    <span>Importar CSV</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setCustomerCreateNonce((n) => n + 1)}
-                  data-testid="new-customer-btn"
-                  className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Novo Cliente</span>
-                </button>
-              </>
+                </>
+              ) : null
             ) : subTab === 'suppliers' ? (
-              <>
-                {onOpenCsvImport && (
+              perms.canCreateEditSuppliers ? (
+                <>
+                  {onOpenCsvImport && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCsvImport('suppliers')}
+                      data-testid="cadastros-import-csv-suppliers-btn"
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                      <span>Importar CSV</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onOpenCsvImport('suppliers')}
-                    data-testid="cadastros-import-csv-suppliers-btn"
-                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={() => setSupplierCreateNonce((n) => n + 1)}
+                    data-testid="new-supplier-btn"
+                    className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
-                    <span>Importar CSV</span>
+                    <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Novo Fornecedor</span>
                   </button>
-                )}
+                </>
+              ) : null
+            ) : subTab === 'sellers' ? (
+              perms.canCreateEditSellers ? (
                 <button
                   type="button"
-                  onClick={() => setSupplierCreateNonce((n) => n + 1)}
-                  data-testid="new-supplier-btn"
+                  onClick={openCreateSellerModal}
+                  data-testid="new-seller-btn"
                   className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Novo Fornecedor</span>
+                  <span>Novo Vendedor</span>
                 </button>
-              </>
-            ) : subTab === 'sellers' ? (
-              <button
-                type="button"
-                onClick={openCreateSellerModal}
-                data-testid="new-seller-btn"
-                className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Novo Vendedor</span>
-              </button>
-            ) : (
+              ) : null
+            ) : perms.canCreateEditOperationNatures ? (
               <>
                 {operationNatures.length === 0 && (
                   <button
@@ -581,7 +620,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                   <span>Nova Natureza de Operação</span>
                 </button>
               </>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -591,7 +630,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
           role="tablist"
           aria-label="Seções de cadastros"
         >
-          {productsContent && (
+          {productsContent && perms.canViewProductsTab && (
             <button
               type="button"
               role="tab"
@@ -619,7 +658,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
             </button>
           )}
 
-          {servicesContent && (
+          {servicesContent && perms.canViewServicesTab && (
             <button
               type="button"
               role="tab"
@@ -647,109 +686,117 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'customers'}
-            data-testid="tab-cadastros-customers"
-            onClick={() => {
-              setSubTab('customers');
-              setFeedback(null);
-            }}
-            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              subTab === 'customers'
-                ? 'bg-orange-500 text-slate-950 font-bold'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-            }`}
-          >
-            <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Clientes</span>
-            <span
-              className={`font-mono text-[11px] tabular-nums ${
-                subTab === 'customers' ? 'text-slate-950' : 'text-slate-400'
+          {perms.canViewCustomersTab && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'customers'}
+              data-testid="tab-cadastros-customers"
+              onClick={() => {
+                setSubTab('customers');
+                setFeedback(null);
+              }}
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'customers'
+                  ? 'bg-orange-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
               }`}
             >
-              ({activeCustomersCount}/{customers.length})
-            </span>
-          </button>
+              <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Clientes</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  subTab === 'customers' ? 'text-slate-950' : 'text-slate-400'
+                }`}
+              >
+                ({activeCustomersCount}/{customers.length})
+              </span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'suppliers'}
-            data-testid="tab-cadastros-suppliers"
-            onClick={() => {
-              setSubTab('suppliers');
-              setFeedback(null);
-            }}
-            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-              subTab === 'suppliers'
-                ? 'bg-orange-500 text-slate-950 font-bold'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-            }`}
-          >
-            <Factory className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Fornecedores</span>
-            <span
-              className={`font-mono text-[11px] tabular-nums ${
-                subTab === 'suppliers' ? 'text-slate-950' : 'text-slate-400'
+          {perms.canViewSuppliersTab && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'suppliers'}
+              data-testid="tab-cadastros-suppliers"
+              onClick={() => {
+                setSubTab('suppliers');
+                setFeedback(null);
+              }}
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                subTab === 'suppliers'
+                  ? 'bg-orange-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
               }`}
             >
-              ({activeSuppliersCount}/{suppliers.length})
-            </span>
-          </button>
+              <Factory className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Fornecedores</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  subTab === 'suppliers' ? 'text-slate-950' : 'text-slate-400'
+                }`}
+              >
+                ({activeSuppliersCount}/{suppliers.length})
+              </span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'sellers'}
-            data-testid="tab-cadastros-sellers"
-            onClick={() => {
-              setSubTab('sellers');
-              setFeedback(null);
-            }}
-            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-              subTab === 'sellers'
-                ? 'bg-orange-500 text-slate-950 font-bold'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-            }`}
-          >
-            <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Vendedores</span>
-            <span
-              className={`font-mono text-[11px] tabular-nums ${
-                subTab === 'sellers' ? 'text-slate-950' : 'text-slate-400'
+          {perms.canViewSellersTab && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'sellers'}
+              data-testid="tab-cadastros-sellers"
+              onClick={() => {
+                setSubTab('sellers');
+                setFeedback(null);
+              }}
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                subTab === 'sellers'
+                  ? 'bg-orange-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
               }`}
             >
-              ({activeSellersCount}/{sellers.length})
-            </span>
-          </button>
+              <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Vendedores</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  subTab === 'sellers' ? 'text-slate-950' : 'text-slate-400'
+                }`}
+              >
+                ({activeSellersCount}/{sellers.length})
+              </span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'operation_natures'}
-            data-testid="tab-cadastros-operation-natures"
-            onClick={() => {
-              setSubTab('operation_natures');
-              setFeedback(null);
-            }}
-            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-              subTab === 'operation_natures'
-                ? 'bg-orange-500 text-slate-950 font-bold'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-            }`}
-          >
-            <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Natureza de Operação (NF-e)</span>
-            <span
-              className={`font-mono text-[11px] tabular-nums ${
-                subTab === 'operation_natures' ? 'text-slate-950' : 'text-slate-400'
+          {perms.canViewOperationNaturesTab && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'operation_natures'}
+              data-testid="tab-cadastros-operation-natures"
+              onClick={() => {
+                setSubTab('operation_natures');
+                setFeedback(null);
+              }}
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                subTab === 'operation_natures'
+                  ? 'bg-orange-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
               }`}
             >
-              ({activeNaturesCount}/{operationNatures.length})
-            </span>
-          </button>
+              <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Natureza de Operação (NF-e)</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  subTab === 'operation_natures' ? 'text-slate-950' : 'text-slate-400'
+                }`}
+              >
+                ({activeNaturesCount}/{operationNatures.length})
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -795,7 +842,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
       {/* =================================================================== */}
       {/* SUB-ABA: CLIENTES (+ FROTA)                                         */}
       {/* =================================================================== */}
-      {subTab === 'customers' && (
+      {subTab === 'customers' && perms.canViewCustomersTab && (
         <CustomersSubTab
           customers={customers}
           onSaveCustomer={onSaveCustomer}
@@ -803,13 +850,15 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
           onDeleteCustomer={onDeleteCustomer}
           onFeedback={setFeedback}
           externalCreateTriggerNonce={customerCreateNonce}
+          canEdit={perms.canCreateEditCustomers}
+          canDelete={perms.canDeleteCustomers}
         />
       )}
 
       {/* =================================================================== */}
       {/* SUB-ABA: FORNECEDORES                                               */}
       {/* =================================================================== */}
-      {subTab === 'suppliers' && (
+      {subTab === 'suppliers' && perms.canViewSuppliersTab && (
         <SuppliersSubTab
           suppliers={suppliers}
           onSaveSupplier={onSaveSupplier}
@@ -817,14 +866,22 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
           onDeleteSupplier={onDeleteSupplier}
           onFeedback={setFeedback}
           externalCreateTriggerNonce={supplierCreateNonce}
+          canEdit={perms.canCreateEditSuppliers}
+          canDelete={perms.canDeleteSuppliers}
         />
       )}
 
       {/* =================================================================== */}
-      {/* SUB-ABA: VENDEDORES                                                 */}
+      {/* SUB-ABA: VENDEDORES (EXCLUSIVO PROPRIETÁRIO E GERENTE)              */}
       {/* =================================================================== */}
-      {subTab === 'sellers' && (
+      {subTab === 'sellers' && perms.canViewSellersTab && (
         <div className="space-y-4">
+          <div className="bg-amber-950/30 border border-amber-500/30 rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs text-amber-100">
+            <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              <strong>Acesso restrito a Proprietário e Gerente:</strong> usuários cadastrados com o cargo <strong>Vendedor</strong> em Configurações são sincronizados automaticamente nesta lista para seleção em Orçamentos e PDFs. Use esta aba para complementar telefone/WhatsApp, inativar ou incluir vendedores de balcão sem login próprio.
+            </span>
+          </div>
           {/* Barra de Filtros */}
           <div className="bg-[#111827] border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
@@ -945,15 +1002,17 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setPendingDeleteSeller(seller)}
-                              className="p-1.5 rounded-lg border border-slate-700 hover:border-rose-500 text-slate-300 hover:text-rose-400 transition-colors cursor-pointer"
-                              title="Excluir vendedor"
-                              aria-label={`Excluir vendedor ${seller.name}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {perms.canDeleteSellers && (
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteSeller(seller)}
+                                className="p-1.5 rounded-lg border border-slate-700 hover:border-rose-500 text-slate-300 hover:text-rose-400 transition-colors cursor-pointer"
+                                title="Excluir vendedor"
+                                aria-label={`Excluir vendedor ${seller.name}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -969,7 +1028,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
       {/* =================================================================== */}
       {/* SUB-ABA 2: NATUREZA DE OPERAÇÃO (EXCLUSIVO NF-e)                    */}
       {/* =================================================================== */}
-      {subTab === 'operation_natures' && (
+      {subTab === 'operation_natures' && perms.canViewOperationNaturesTab && (
         <div className="space-y-4">
           <div className="bg-sky-950/35 border border-sky-500/30 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-sky-100">
             <div className="flex items-start gap-2.5">
@@ -1191,15 +1250,17 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setPendingDeleteNature(nature)}
-                              className="p-1.5 rounded-lg border border-slate-700 hover:border-rose-500 text-slate-300 hover:text-rose-400 transition-colors cursor-pointer"
-                              title="Excluir natureza de operação"
-                              aria-label={`Excluir natureza ${nature.cfop}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {perms.canDeleteOperationNatures && (
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteNature(nature)}
+                                className="p-1.5 rounded-lg border border-slate-700 hover:border-rose-500 text-slate-300 hover:text-rose-400 transition-colors cursor-pointer"
+                                title="Excluir natureza de operação"
+                                aria-label={`Excluir natureza ${nature.cfop}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>

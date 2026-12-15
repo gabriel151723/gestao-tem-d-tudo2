@@ -31,7 +31,6 @@ jobs:
           else
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
-          npm install --no-save --legacy-peer-deps --no-audit --no-fund react-is
 
       - name: TypeScript typecheck
         run: npm run lint

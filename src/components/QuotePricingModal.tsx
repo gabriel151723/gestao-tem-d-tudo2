@@ -61,6 +61,11 @@ import {
   parseFlexibleQuantity,
   sanitizeDecimalInputDraft,
 } from '../erp/numericInputUtils';
+import {
+  matchQuoteItemToCatalogStock,
+  type StockMatchCandidate,
+} from '../erp/quoteStockMatcher';
+import { StockLinkCombobox } from './StockLinkCombobox';
 import type {
   ActiveDraftState,
   BatchCommercialTermsPayload,
@@ -271,6 +276,12 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
   const [priceInputsByLine, setPriceInputsByLine] = useState<Record<string, string>>({});
   const [costInputsByLine, setCostInputsByLine] = useState<Record<string, string>>({});
   const [qtyInputsByLine, setQtyInputsByLine] = useState<Record<string, string>>({});
+  const [autoMatchedByLine, setAutoMatchedByLine] = useState<
+    Record<string, { productId: string; reason: string; score: number }>
+  >({});
+  const [stockSuggestionsByLine, setStockSuggestionsByLine] = useState<
+    Record<string, StockMatchCandidate[]>
+  >({});
 
   const [discountInput, setDiscountInput] = useState<string>('');
   const [freightInput, setFreightInput] = useState<string>('');
@@ -438,8 +449,28 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
         ? parseSolicitacaoItems(targetOrder.items[0].name, undefined, 0)
         : targetOrder.items;
 
+    const resolvedVehicleForMatch = resolveStructuredVehicleFields({
+      vehicleInfo: targetOrder.vehicleInfo,
+      vehicleModel: targetOrder.vehicleModel,
+      vehicleEngine: targetOrder.vehicleEngine,
+      vehicleYear: targetOrder.vehicleYear,
+      licensePlate: targetOrder.licensePlate,
+      chassis: targetOrder.chassis,
+    });
+    const allowAutoPreSelect =
+      !targetOrder.proposalVersionNumber &&
+      (targetOrder.status === 'Pendente de Análise' ||
+        targetOrder.canonicalStatus === 'novo_pedido' ||
+        targetOrder.canonicalStatus === 'em_analise');
+
     // Preserva o SKU real de cada linha (mesmo se repetido) e garante `lineId` único e estável
     const seenLineIds = new Set<string>();
+    const initAutoMatched: Record<
+      string,
+      { productId: string; reason: string; score: number }
+    > = {};
+    const initSuggestions: Record<string, StockMatchCandidate[]> = {};
+
     const baseItems: OrderItem[] = rawItems.map((item, idx) => {
       let lineId = ensureQuoteLineId(item.lineId, idx);
       if (seenLineIds.has(lineId)) {
@@ -451,6 +482,47 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
           p.id === item.catalogProductId ||
           (item.catalogSku && p.sku === item.catalogSku)
       );
+
+      // Se a peça veio sem vínculo (ex.: Landing Page), cruza peça + veículo com o estoque
+      if (!linkedProd && item.itemType !== 'service' && catalogProducts.length > 0) {
+        const matchEval = matchQuoteItemToCatalogStock(
+          item,
+          {
+            vehicleModel: resolvedVehicleForMatch.model,
+            vehicleYear: resolvedVehicleForMatch.year,
+            vehicleEngine: resolvedVehicleForMatch.engine,
+            vehicleInfo: targetOrder.vehicleInfo,
+          },
+          catalogProducts
+        );
+        if (matchEval.suggestions.length > 0) {
+          initSuggestions[lineId] = matchEval.suggestions;
+        }
+        if (
+          allowAutoPreSelect &&
+          matchEval.confidence === 'high' &&
+          matchEval.bestMatch &&
+          !(Number(item.unitPrice ?? 0) > 0)
+        ) {
+          const matchedProd = matchEval.bestMatch.product;
+          initAutoMatched[lineId] = {
+            productId: matchedProd.id,
+            reason: matchEval.bestMatch.reason,
+            score: matchEval.bestMatch.score,
+          };
+          return {
+            ...item,
+            lineId,
+            catalogProductId: matchedProd.id,
+            catalogSku: matchedProd.sku,
+            madeToOrder: matchedProd.madeToOrder ? true : item.madeToOrder,
+            ...(!item.brand && matchedProd.brand
+              ? { brand: matchedProd.brand }
+              : {}),
+          };
+        }
+      }
+
       return {
         ...item,
         lineId,
@@ -461,6 +533,8 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     });
 
     setEditableItems(baseItems);
+    setAutoMatchedByLine(initAutoMatched);
+    setStockSuggestionsByLine(initSuggestions);
 
     const initPriceInputs: Record<string, string> = {};
     const initCostInputs: Record<string, string> = {};
@@ -468,15 +542,24 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
     for (const item of baseItems) {
       const lid = item.lineId!;
-      const priceVal = Number(item.unitPrice ?? 0);
-      initPriceInputs[lid] =
-        Number.isFinite(priceVal) && priceVal > 0 ? String(priceVal) : '';
-
       const linkedProd = catalogProducts.find(
         (p) =>
           p.id === item.catalogProductId ||
           (item.catalogSku && p.sku === item.catalogSku)
       );
+      const existingPriceVal = Number(item.unitPrice ?? 0);
+      const autoRefPrice =
+        initAutoMatched[lid] &&
+        existingPriceVal <= 0 &&
+        typeof linkedProd?.referencePrice === 'number' &&
+        linkedProd.referencePrice > 0
+          ? linkedProd.referencePrice
+          : existingPriceVal;
+      initPriceInputs[lid] =
+        Number.isFinite(autoRefPrice) && autoRefPrice > 0
+          ? String(autoRefPrice)
+          : '';
+
       const costVal = Number(item.unitCost ?? linkedProd?.costPrice ?? 0);
       initCostInputs[lid] =
         Number.isFinite(costVal) && costVal > 0 ? String(costVal) : '';
@@ -626,7 +709,7 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
 
     const nextBaseVersion = Math.max(1, Number(targetOrder.version ?? 1) || 1);
     setBaseVersion(nextBaseVersion);
-    setHasUnsavedChanges(false);
+    setHasUnsavedChanges(Object.keys(initAutoMatched).length > 0);
     setRestoredDraftSavedAt(null);
   };
 
@@ -651,6 +734,28 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     const savedDraft = loadQuotePricingDraft(canonicalId);
     if (savedDraft) {
       setEditableItems(savedDraft.editableItems);
+      setAutoMatchedByLine({});
+      const draftSuggestions: Record<string, StockMatchCandidate[]> = {};
+      if (catalogProducts.length > 0) {
+        for (const item of savedDraft.editableItems) {
+          if (item.lineId && item.itemType !== 'service' && !item.catalogProductId) {
+            const evalRes = matchQuoteItemToCatalogStock(
+              item,
+              {
+                vehicleModel: savedDraft.vehicleModel,
+                vehicleYear: savedDraft.vehicleYear,
+                vehicleEngine: savedDraft.vehicleEngine,
+                vehicleInfo: order.vehicleInfo,
+              },
+              catalogProducts
+            );
+            if (evalRes.suggestions.length > 0) {
+              draftSuggestions[item.lineId] = evalRes.suggestions;
+            }
+          }
+        }
+      }
+      setStockSuggestionsByLine(draftSuggestions);
       setPriceInputsByLine(savedDraft.priceInputsByLine || {});
       setCostInputsByLine(savedDraft.costInputsByLine || {});
       setQtyInputsByLine(savedDraft.qtyInputsByLine || {});
@@ -1136,8 +1241,23 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
     );
   };
 
+  const handleConfirmAutoMatch = (lineId: string) => {
+    setAutoMatchedByLine((prev) => {
+      if (!prev[lineId]) return prev;
+      const next = { ...prev };
+      delete next[lineId];
+      return next;
+    });
+  };
+
   const handleLinkCatalogProductToRow = (lineId: string, productId: string) => {
     setHasUnsavedChanges(true);
+    setAutoMatchedByLine((prev) => {
+      if (!prev[lineId]) return prev;
+      const next = { ...prev };
+      delete next[lineId];
+      return next;
+    });
     if (!productId) {
       setEditableItems((prev) =>
         prev.map((item) =>
@@ -2777,32 +2897,22 @@ export const QuotePricingModal: React.FC<QuotePricingModalProps> = ({
                             <span>Sob Encomenda</span>
                           </label>
 
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <Link2 className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-                            <select
-                              id={`link-catalog-${lineId}`}
-                              data-testid={`link-catalog-select-${idx + 1}`}
-                              value={item.catalogProductId || ''}
-                              onChange={(e) =>
-                                handleLinkCatalogProductToRow(lineId, e.target.value)
-                              }
-                              className="bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-md px-2.5 py-1.5 text-xs text-slate-200 outline-none max-w-xs w-full sm:w-auto"
-                            >
-                              <option value="">
-                                {catalogProducts.length === 0
-                                  ? 'Nenhuma peça no catálogo'
-                                  : '— Não vinculado ao estoque (avulso) —'}
-                              </option>
-                              {catalogProducts.map((prod) => (
-                                <option key={prod.id} value={prod.id}>
-                                  [{prod.sku}] {prod.name} —{' '}
-                                  {prod.madeToOrder
-                                    ? 'Sob Encomenda'
-                                    : `Saldo: ${prod.stock} un.`}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                          <StockLinkCombobox
+                            id={`link-catalog-${lineId}`}
+                            testId={`link-catalog-select-${idx + 1}`}
+                            products={catalogProducts}
+                            selectedProductId={item.catalogProductId || ''}
+                            autoMatchInfo={autoMatchedByLine[lineId] || null}
+                            suggestedCandidates={
+                              stockSuggestionsByLine[lineId] || []
+                            }
+                            onSelectProduct={(productId) =>
+                              handleLinkCatalogProductToRow(lineId, productId)
+                            }
+                            onConfirmAutoMatch={() =>
+                              handleConfirmAutoMatch(lineId)
+                            }
+                          />
                         </div>
                       </div>
                     </div>

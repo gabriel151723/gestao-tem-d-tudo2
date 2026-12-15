@@ -407,7 +407,9 @@ import {
   canViewAuditLogs,
   canViewInternalCosts,
   getAllowedFirestoreSubscriptions,
+  getCadastrosPermissions,
   getDefaultTabForRole,
+  shouldSyncAdminUserToSellers,
   type ErpRole,
 } from './erp/rbac';
 import {
@@ -1614,28 +1616,78 @@ export default function App() {
         addedByEmail: currentUser.email || undefined,
       });
       await refreshAuthorizedAdmins();
+      let sellerSynced = false;
+      if (shouldSyncAdminUserToSellers(params.role)) {
+        sellerSynced = await syncSellerRecordFromAdminUser({
+          displayName: params.displayName.trim(),
+          email: created.email,
+        });
+      }
       appendEvent({
         category: 'Sistema',
         operation: 'user_authorized',
         entity: 'admins',
         recordId: created.uid,
         action: `Novo Usuário Autorizado (${roleLabel})`,
-        description: `Acesso ao ERP liberado para ${params.displayName.trim()} (${created.email}) no cargo ${roleLabel}.`,
+        description: `Acesso ao ERP liberado para ${params.displayName.trim()} (${created.email}) no cargo ${roleLabel}.${sellerSynced ? ' Vendedor sincronizado automaticamente na lista comercial.' : ''}`,
         newValue: { email: created.email, role: params.role },
         reference: created.email,
         delta: `Cargo: ${roleLabel}`,
       });
       return {
         ok: true,
-        message: created.verificationEmailSent
-          ? `Acesso criado para ${created.email} como ${roleLabel}! Enviamos um link de confirmação para o e-mail cadastrado.`
-          : `Acesso criado para ${created.email} como ${roleLabel}! Peça para o usuário confirmar o e-mail na tela inicial.`,
+        message: `${
+          created.verificationEmailSent
+            ? `Acesso criado para ${created.email} como ${roleLabel}! Enviamos um link de confirmação para o e-mail cadastrado.`
+            : `Acesso criado para ${created.email} como ${roleLabel}! Peça para o usuário confirmar o e-mail na tela inicial.`
+        }${sellerSynced ? ' Também sincronizado automaticamente em Cadastros > Vendedores.' : ''}`,
       };
     } catch (error) {
       return {
         ok: false,
         message: translateFirebaseAuthError(error),
       };
+    }
+  };
+
+  const syncSellerRecordFromAdminUser = async (params: {
+    displayName?: string;
+    email: string;
+  }): Promise<boolean> => {
+    try {
+      const normalizedEmail = params.email.trim().toLowerCase();
+      const resolvedName =
+        (params.displayName || '').trim() ||
+        normalizedEmail.split('@')[0] ||
+        'Vendedor';
+      const existingByEmail = sellers.find(
+        (s) => (s.email || '').trim().toLowerCase() === normalizedEmail
+      );
+      const existingByName =
+        existingByEmail ||
+        sellers.find(
+          (s) => s.name.trim().toLowerCase() === resolvedName.toLowerCase()
+        );
+      if (existingByName && existingByName.active) {
+        return false;
+      }
+      const nowIso = new Date().toISOString();
+      const targetId =
+        existingByName?.id ||
+        normalizeRegistrationDocId(`VEND-${resolvedName}`, 'VEND');
+      const sellerRecord: SellerItem = {
+        id: targetId,
+        name: existingByName?.name || resolvedName,
+        ...(existingByName?.phone ? { phone: existingByName.phone } : {}),
+        email: normalizedEmail,
+        active: true,
+        createdAt: existingByName?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      await setDoc(doc(db, 'sellers', targetId), toFirestoreSellerPayload(sellerRecord));
+      return true;
+    } catch {
+      return false;
     }
   };
 
@@ -1674,20 +1726,27 @@ export default function App() {
         addedByEmail: currentUser.email || undefined,
       });
       await refreshAuthorizedAdmins();
+      let sellerSynced = false;
+      if (shouldSyncAdminUserToSellers(params.role)) {
+        sellerSynced = await syncSellerRecordFromAdminUser({
+          displayName: params.displayName.trim(),
+          email: cleanEmail,
+        });
+      }
       appendEvent({
         category: 'Sistema',
         operation: 'user_authorized',
         entity: 'admins',
         recordId: params.uid.trim(),
         action: `Conta Existente Autorizada (${roleLabel})`,
-        description: `UID ${params.uid.trim()} (${cleanEmail}) adicionado à equipe no cargo ${roleLabel}.`,
+        description: `UID ${params.uid.trim()} (${cleanEmail}) adicionado à equipe no cargo ${roleLabel}.${sellerSynced ? ' Vendedor sincronizado automaticamente na lista comercial.' : ''}`,
         newValue: { email: cleanEmail, role: params.role },
         reference: cleanEmail,
         delta: `Cargo: ${roleLabel}`,
       });
       return {
         ok: true,
-        message: `Conta ${cleanEmail} autorizada como ${roleLabel}! O usuário já pode atualizar a tela ou entrar novamente.`,
+        message: `Conta ${cleanEmail} autorizada como ${roleLabel}! O usuário já pode atualizar a tela ou entrar novamente.${sellerSynced ? ' Também sincronizado em Cadastros > Vendedores.' : ''}`,
       };
     } catch (error) {
       const msg = reportFirestoreError(error, OperationType.WRITE, 'admins');
@@ -1719,6 +1778,13 @@ export default function App() {
         displayName: params.displayName,
       });
       await refreshAuthorizedAdmins();
+      let sellerSynced = false;
+      if (shouldSyncAdminUserToSellers(result.newRole)) {
+        sellerSynced = await syncSellerRecordFromAdminUser({
+          displayName: params.displayName,
+          email: params.email,
+        });
+      }
       const prevLabel =
         !result.previousRole
           ? 'Sem cargo anterior'
@@ -1732,7 +1798,7 @@ export default function App() {
         entity: 'admins',
         recordId: params.uid,
         action: `Cargo Alterado: ${prevLabel} → ${nextLabel}`,
-        description: `Cargo de ${params.email} alterado de ${prevLabel} para ${nextLabel}.`,
+        description: `Cargo de ${params.email} alterado de ${prevLabel} para ${nextLabel}.${sellerSynced ? ' Vendedor sincronizado automaticamente em Cadastros > Vendedores.' : ''}`,
         previousValue: { email: params.email, role: result.previousRole },
         newValue: { email: params.email, role: result.newRole },
         reason: params.reason || 'Atualização administrativa de cargo RBAC',
@@ -1741,7 +1807,7 @@ export default function App() {
       });
       return {
         ok: true,
-        message: `Cargo de ${params.email} atualizado para ${nextLabel} com registro na trilha de auditoria.`,
+        message: `Cargo de ${params.email} atualizado para ${nextLabel} com registro na trilha de auditoria.${sellerSynced ? ' Também sincronizado em Cadastros > Vendedores.' : ''}`,
       };
     } catch (error) {
       const msg =
@@ -7823,8 +7889,11 @@ export default function App() {
 
         {(activeTab === 'cadastros' ||
           activeTab === 'catalog' ||
-          activeTab === 'services') && (
+          activeTab === 'services') && (() => {
+          const cadPerms = getCadastrosPermissions(currentUserRole);
+          return (
           <CadastrosView
+            currentUserRole={currentUserRole}
             initialSubTab={
               activeTab === 'services'
                 ? 'services'
@@ -7834,7 +7903,9 @@ export default function App() {
             }
             productsCount={products.length}
             servicesCount={services.length}
-            onOpenNewProduct={handleOpenNewProduct}
+            onOpenNewProduct={
+              cadPerms.canCreateEditProducts ? handleOpenNewProduct : undefined
+            }
             productsContent={
               <CatalogView
                 products={products}
@@ -7852,11 +7923,21 @@ export default function App() {
                 onBatchUpdateCategory={handleBatchUpdateCategory}
                 onQuickStockChange={handleQuickStockChange}
                 onOpenNewProduct={handleOpenNewProduct}
-                onOpenPurchaseXmlImport={() => navigateToTab('purchases')}
-                onOpenCsvImport={() =>
-                  setCsvImportModal({ open: true, entityType: 'products' })
+                onOpenPurchaseXmlImport={
+                  cadPerms.canCreateEditProducts
+                    ? () => navigateToTab('purchases')
+                    : undefined
+                }
+                onOpenCsvImport={
+                  cadPerms.canCreateEditProducts
+                    ? () => setCsvImportModal({ open: true, entityType: 'products' })
+                    : undefined
                 }
                 onExportCatalogCsv={handleExportCatalogCsv}
+                canEditProducts={cadPerms.canCreateEditProducts}
+                canDeleteProducts={cadPerms.canDeleteProducts}
+                canManageStock={cadPerms.canManageStockQuickAdjust}
+                canViewInternalCosts={canViewInternalCosts(currentUserRole)}
               />
             }
             servicesContent={
@@ -7866,6 +7947,8 @@ export default function App() {
                 onToggleServiceActive={handleToggleServiceActive}
                 onDeleteService={handleDeleteService}
                 onSeedSuggestedServices={handleSeedSuggestedServices}
+                canEdit={cadPerms.canCreateEditServices}
+                canDelete={cadPerms.canDeleteServices}
               />
             }
             onOpenCsvImport={(entityType) =>
@@ -7889,7 +7972,8 @@ export default function App() {
             onDeleteOperationNature={handleDeleteOperationNature}
             onSeedSuggestedOperationNatures={handleSeedSuggestedOperationNatures}
           />
-        )}
+          );
+        })()}
 
         {activeTab === 'form' && canAccessTab(currentUserRole, 'form') && (
           <ProductFormView
@@ -7997,6 +8081,15 @@ export default function App() {
             onSaveDeletePassword={handleSaveDeletePassword}
             companyProfile={companyProfile}
             onSaveCompanyProfile={handleSaveCompanyProfile}
+            onInternalCostMigrationEvent={(evt) =>
+              appendEvent({
+                category: 'Sistema',
+                action: evt.action,
+                description: evt.description,
+                delta: evt.delta,
+                reference: evt.reference,
+              })
+            }
           />
         )}
         </Suspense>

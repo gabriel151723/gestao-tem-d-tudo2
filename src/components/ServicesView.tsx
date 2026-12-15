@@ -45,6 +45,8 @@ export interface ServicesViewProps {
     service: ServiceItem
   ) => Promise<{ ok: boolean; message: string }>;
   onSeedSuggestedServices: () => Promise<{ ok: boolean; message: string }>;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }
 
 export const ServicesView: React.FC<ServicesViewProps> = ({
@@ -53,6 +55,8 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
   onToggleServiceActive,
   onDeleteService,
   onSeedSuggestedServices,
+  canEdit = true,
+  canDelete = true,
 }) => {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -255,34 +259,36 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {services.length === 0 && (
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {services.length === 0 && (
+              <button
+                type="button"
+                onClick={handleLoadTemplates}
+                disabled={isSeeding}
+                data-testid="seed-workshop-services-btn"
+                className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+              >
+                {isSeeding ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+                )}
+                <span>Carregar {SUGGESTED_WORKSHOP_SERVICES.length} Modelos de Oficina</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={handleLoadTemplates}
-              disabled={isSeeding}
-              data-testid="seed-workshop-services-btn"
-              className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+              onClick={openCreateModal}
+              data-testid="new-service-btn"
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {isSeeding ? (
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-              ) : (
-                <Sparkles className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
-              )}
-              <span>Carregar {SUGGESTED_WORKSHOP_SERVICES.length} Modelos de Oficina</span>
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Novo Serviço</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={openCreateModal}
-            data-testid="new-service-btn"
-            className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Novo Serviço</span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Feedback de Ação */}
@@ -557,34 +563,44 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(svc)}
-                          title="Editar serviço"
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Editar</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleActive(svc)}
-                          disabled={togglingId === svc.id}
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-medium cursor-pointer disabled:opacity-50"
-                        >
-                          {svc.active ? 'Desativar' : 'Ativar'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPendingDelete(svc)}
-                          title="Excluir serviço"
-                          aria-label={`Excluir serviço ${svc.name}`}
-                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/80 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
+                      {canEdit || canDelete ? (
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {canEdit && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(svc)}
+                                title="Editar serviço"
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleActive(svc)}
+                                disabled={togglingId === svc.id}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-medium cursor-pointer disabled:opacity-50"
+                              >
+                                {svc.active ? 'Desativar' : 'Ativar'}
+                              </button>
+                            </>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingDelete(svc)}
+                              title="Excluir serviço"
+                              aria-label={`Excluir serviço ${svc.name}`}
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/80 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">Somente leitura</span>
+                      )}
                     </td>
                   </tr>
                 ))}
