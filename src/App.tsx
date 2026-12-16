@@ -554,9 +554,10 @@ export default function App() {
         } else {
           setIsPrimaryAdmin(false);
           setCurrentUserRole('vendedor');
-          const nextStatus = fallbackVerified
-            ? ('unauthorized' as const)
-            : ('unverified_email' as const);
+          const nextStatus =
+            isPrimaryAdminEmail(user.email) && !fallbackVerified
+              ? ('unverified_email' as const)
+              : ('unauthorized' as const);
           setAuthAccessState(nextStatus);
           return {
             status: nextStatus,
@@ -693,7 +694,7 @@ export default function App() {
     try {
       setFirestoreErrorBanner(null);
       const result = await evaluateUserAuthorization(currentUser, true);
-      if (!result.tokenEmailVerified) {
+      if (result.status === 'unverified_email') {
         setAuthError(
           'Seu e-mail ainda consta como não verificado no token de acesso. Clique no link enviado ao seu e-mail (ou use "Confirmar agora com Google") e tente novamente.'
         );
@@ -1331,11 +1332,7 @@ export default function App() {
 
       const actorUser = currentUserRef.current;
       const actorRole = currentUserRoleRef.current;
-      if (
-        actorUser &&
-        actorUser.emailVerified &&
-        authAccessStateRef.current === 'authorized'
-      ) {
+      if (actorUser && authAccessStateRef.current === 'authorized') {
         const inferredEntity =
           params.entity ||
           (params.category === 'Produtos'
@@ -1453,7 +1450,6 @@ export default function App() {
   const refreshAuthorizedAdmins = useCallback(async () => {
     if (
       !currentUser ||
-      !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
       !canManageUsers(currentUserRole) ||
       isUpdatingAuthCredential
@@ -1488,7 +1484,6 @@ export default function App() {
     if (
       !authReady ||
       !currentUser ||
-      !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
       !canManageUsers(currentUserRole) ||
       isUpdatingAuthCredential
@@ -1536,7 +1531,10 @@ export default function App() {
         reference: activeUser.email || activeUser.uid,
       });
 
-      if (!activeUser.emailVerified || !session.tokenEmailVerified) {
+      if (
+        isPrimaryAdminEmail(activeUser.email) &&
+        (!activeUser.emailVerified || !session.tokenEmailVerified)
+      ) {
         try {
           await resendUserEmailVerification(activeUser);
         } catch {
@@ -1557,7 +1555,9 @@ export default function App() {
         };
       }
 
-      lastAuthIdentityKeyRef.current = `${activeUser.uid}|1`;
+      lastAuthIdentityKeyRef.current = `${activeUser.uid}|${
+        session.tokenEmailVerified ? '1' : '0'
+      }`;
       setCurrentUser(activeUser);
       return {
         ok: true,
@@ -1636,11 +1636,7 @@ export default function App() {
       });
       return {
         ok: true,
-        message: `${
-          created.verificationEmailSent
-            ? `Acesso criado para ${created.email} como ${roleLabel}! Enviamos um link de confirmação para o e-mail cadastrado.`
-            : `Acesso criado para ${created.email} como ${roleLabel}! Peça para o usuário confirmar o e-mail na tela inicial.`
-        }${sellerSynced ? ' Também sincronizado automaticamente em Cadastros > Vendedores.' : ''}`,
+        message: `Acesso liberado imediatamente para ${created.email} como ${roleLabel}! O usuário já pode entrar usando E-mail e Senha (inclusive Hotmail/Outlook), sem precisar esperar e-mail de confirmação.${sellerSynced ? ' Também sincronizado automaticamente em Cadastros > Vendedores.' : ''}`,
       };
     } catch (error) {
       return {
@@ -1911,7 +1907,6 @@ export default function App() {
   const refreshCloudSnapshots = useCallback(async () => {
     if (
       !currentUser ||
-      !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
       !canManageBackups(currentUserRole) ||
       isUpdatingAuthCredential
@@ -1962,7 +1957,6 @@ export default function App() {
     if (
       !authReady ||
       !currentUser ||
-      !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
       !canManageBackups(currentUserRole) ||
       isUpdatingAuthCredential
@@ -2258,7 +2252,6 @@ export default function App() {
     if (
       !authReady ||
       !currentUser ||
-      !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
       isUpdatingAuthCredential
     ) {
@@ -3179,7 +3172,6 @@ export default function App() {
     if (
       !authReady ||
       !currentUser ||
-      !currentUser.emailVerified ||
       authAccessState !== 'authorized' ||
       isUpdatingAuthCredential ||
       !initialOrdersLoadedRef.current ||

@@ -489,13 +489,13 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
   return (
     <div className="space-y-5" data-testid="cadastros-view">
       {/* Cabeçalho + Seletor Segmentado */}
-      <div className="bg-[#111827] border border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
+      <div className="bg-[#101624] border border-slate-800/85 rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-base sm:text-lg font-bold text-white">
+            <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
               Central de Cadastros
             </h3>
-            <p className="text-xs sm:text-sm text-slate-400 mt-1">
+            <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
               Produtos, Serviços, Clientes, Fornecedores, Vendedores e Fiscal (CFOP) reunidos em um só lugar.
             </p>
           </div>
@@ -509,7 +509,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                       type="button"
                       onClick={() => onOpenCsvImport('products')}
                       data-testid="cadastros-import-csv-products-btn"
-                      className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg bg-[#090D16] hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                     >
                       <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
                       <span>Importar CSV</span>
@@ -520,7 +520,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                       type="button"
                       onClick={onOpenNewProduct}
                       data-testid="new-product-from-cadastros-btn"
-                      className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="h-9 px-4 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                     >
                       <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>Novo Produto</span>
@@ -536,7 +536,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                       type="button"
                       onClick={() => onOpenCsvImport('customers')}
                       data-testid="cadastros-import-csv-customers-btn"
-                      className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg bg-[#090D16] hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                     >
                       <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
                       <span>Importar CSV</span>
@@ -546,7 +546,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                     type="button"
                     onClick={() => setCustomerCreateNonce((n) => n + 1)}
                     data-testid="new-customer-btn"
-                    className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-9 px-4 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                   >
                     <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>Novo Cliente</span>
@@ -561,7 +561,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                       type="button"
                       onClick={() => onOpenCsvImport('suppliers')}
                       data-testid="cadastros-import-csv-suppliers-btn"
-                      className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg bg-[#090D16] hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                     >
                       <FileSpreadsheet className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
                       <span>Importar CSV</span>
@@ -571,7 +571,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                     type="button"
                     onClick={() => setSupplierCreateNonce((n) => n + 1)}
                     data-testid="new-supplier-btn"
-                    className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-9 px-4 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                   >
                     <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>Novo Fornecedor</span>
@@ -584,7 +584,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                   type="button"
                   onClick={openCreateSellerModal}
                   data-testid="new-seller-btn"
-                  className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-9 px-4 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Novo Vendedor</span>
@@ -598,7 +598,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                     onClick={handleSeedSuggestedNatures}
                     disabled={isSeedingNatures}
                     data-testid="seed-operation-natures-btn"
-                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+                    className="h-9 px-3.5 rounded-lg bg-[#090D16] hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     {isSeedingNatures ? (
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
@@ -614,7 +614,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                   type="button"
                   onClick={openCreateNatureModal}
                   data-testid="new-operation-nature-btn"
-                  className="min-h-[40px] px-4 py-2 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-9 px-4 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Nova Natureza de Operação</span>
@@ -626,7 +626,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
 
         {/* Sub-abas Segmentadas (rolagem horizontal suave no celular) */}
         <div
-          className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800 overflow-x-auto max-w-full"
+          className="flex items-center gap-1 p-1 rounded-lg bg-[#090D16] border border-slate-800/85 overflow-x-auto max-w-full"
           role="tablist"
           aria-label="Seções de cadastros"
         >
@@ -642,18 +642,21 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
               }}
               className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === 'products'
-                  ? 'bg-orange-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  ? 'bg-slate-800 text-white ring-1 ring-inset ring-slate-700/80'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/45'
               }`}
             >
-              <PackageSearch className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <PackageSearch
+                className={`w-4 h-4 shrink-0 ${subTab === 'products' ? 'text-orange-400' : 'text-slate-500'}`}
+                aria-hidden="true"
+              />
               <span>Produtos</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
-                  subTab === 'products' ? 'text-slate-950' : 'text-slate-400'
+                  subTab === 'products' ? 'text-orange-300' : 'text-slate-500'
                 }`}
               >
-                ({productsCount})
+                {productsCount}
               </span>
             </button>
           )}
@@ -670,18 +673,21 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
               }}
               className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === 'services'
-                  ? 'bg-orange-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  ? 'bg-slate-800 text-white ring-1 ring-inset ring-slate-700/80'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/45'
               }`}
             >
-              <Wrench className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <Wrench
+                className={`w-4 h-4 shrink-0 ${subTab === 'services' ? 'text-orange-400' : 'text-slate-500'}`}
+                aria-hidden="true"
+              />
               <span>Serviços</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
-                  subTab === 'services' ? 'text-slate-950' : 'text-slate-400'
+                  subTab === 'services' ? 'text-orange-300' : 'text-slate-500'
                 }`}
               >
-                ({servicesCount})
+                {servicesCount}
               </span>
             </button>
           )}
@@ -698,18 +704,21 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
               }}
               className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === 'customers'
-                  ? 'bg-orange-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  ? 'bg-slate-800 text-white ring-1 ring-inset ring-slate-700/80'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/45'
               }`}
             >
-              <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <Building2
+                className={`w-4 h-4 shrink-0 ${subTab === 'customers' ? 'text-orange-400' : 'text-slate-500'}`}
+                aria-hidden="true"
+              />
               <span>Clientes</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
-                  subTab === 'customers' ? 'text-slate-950' : 'text-slate-400'
+                  subTab === 'customers' ? 'text-orange-300' : 'text-slate-500'
                 }`}
               >
-                ({activeCustomersCount}/{customers.length})
+                {activeCustomersCount}/{customers.length}
               </span>
             </button>
           )}
@@ -724,20 +733,23 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                 setSubTab('suppliers');
                 setFeedback(null);
               }}
-              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === 'suppliers'
-                  ? 'bg-orange-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  ? 'bg-slate-800 text-white ring-1 ring-inset ring-slate-700/80'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/45'
               }`}
             >
-              <Factory className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <Factory
+                className={`w-4 h-4 shrink-0 ${subTab === 'suppliers' ? 'text-orange-400' : 'text-slate-500'}`}
+                aria-hidden="true"
+              />
               <span>Fornecedores</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
-                  subTab === 'suppliers' ? 'text-slate-950' : 'text-slate-400'
+                  subTab === 'suppliers' ? 'text-orange-300' : 'text-slate-500'
                 }`}
               >
-                ({activeSuppliersCount}/{suppliers.length})
+                {activeSuppliersCount}/{suppliers.length}
               </span>
             </button>
           )}
@@ -752,20 +764,23 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                 setSubTab('sellers');
                 setFeedback(null);
               }}
-              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === 'sellers'
-                  ? 'bg-orange-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  ? 'bg-slate-800 text-white ring-1 ring-inset ring-slate-700/80'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/45'
               }`}
             >
-              <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <Users
+                className={`w-4 h-4 shrink-0 ${subTab === 'sellers' ? 'text-orange-400' : 'text-slate-500'}`}
+                aria-hidden="true"
+              />
               <span>Vendedores</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
-                  subTab === 'sellers' ? 'text-slate-950' : 'text-slate-400'
+                  subTab === 'sellers' ? 'text-orange-300' : 'text-slate-500'
                 }`}
               >
-                ({activeSellersCount}/{sellers.length})
+                {activeSellersCount}/{sellers.length}
               </span>
             </button>
           )}
@@ -780,20 +795,23 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
                 setSubTab('operation_natures');
                 setFeedback(null);
               }}
-              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 subTab === 'operation_natures'
-                  ? 'bg-orange-500 text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                  ? 'bg-slate-800 text-white ring-1 ring-inset ring-slate-700/80'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/45'
               }`}
             >
-              <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <FileSpreadsheet
+                className={`w-4 h-4 shrink-0 ${subTab === 'operation_natures' ? 'text-orange-400' : 'text-slate-500'}`}
+                aria-hidden="true"
+              />
               <span>Natureza de Operação (NF-e)</span>
               <span
                 className={`font-mono text-[11px] tabular-nums ${
-                  subTab === 'operation_natures' ? 'text-slate-950' : 'text-slate-400'
+                  subTab === 'operation_natures' ? 'text-orange-300' : 'text-slate-500'
                 }`}
               >
-                ({activeNaturesCount}/{operationNatures.length})
+                {activeNaturesCount}/{operationNatures.length}
               </span>
             </button>
           )}

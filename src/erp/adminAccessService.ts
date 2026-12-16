@@ -164,12 +164,6 @@ export async function verifyUserAdminAuthorization(
     Boolean(user.emailVerified) &&
     (tokenEmailVerified === undefined ? true : Boolean(tokenEmailVerified));
 
-  if (!isVerified && !primary) {
-    return {
-      status: 'unverified_email',
-      isPrimaryAdmin: false,
-    };
-  }
   if (primary) {
     if (!isVerified) {
       return {
@@ -186,6 +180,9 @@ export async function verifyUserAdminAuthorization(
     };
   }
 
+  // Contas provisionadas pelo Proprietário em /admins/{uid} (ex.: Hotmail/Outlook/corporativo)
+  // são autorizadas pelo UID criptográfico gravado exclusivamente pelo Proprietário em /admins,
+  // evitando bloqueio quando provedores como Hotmail rejeitam o e-mail padrão do Firebase.
   const snap = await getDoc(doc(db, ADMINS_COLLECTION, user.uid));
   if (!snap.exists()) {
     return {

@@ -53,6 +53,33 @@ function resolveFirebaseProjectId(): string {
   return '';
 }
 
+function resolveFirestoreDatabaseId(): string {
+  const fromEnv = (
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+    ''
+  ).trim();
+  if (fromEnv) return fromEnv;
+
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+        firestoreDatabaseId?: unknown;
+      };
+      if (
+        typeof parsed.firestoreDatabaseId === 'string' &&
+        parsed.firestoreDatabaseId.trim()
+      ) {
+        return parsed.firestoreDatabaseId.trim();
+      }
+    }
+  } catch {
+    // Fallback abaixo
+  }
+  return '(default)';
+}
+
 interface CacheEntry {
   expiresAt: number;
   payload: unknown;
@@ -135,8 +162,10 @@ async function startServer() {
   app.set('trust proxy', 1);
 
   const firebaseProjectId = resolveFirebaseProjectId();
+  const firestoreDatabaseId = resolveFirestoreDatabaseId();
   const pncpAuthMiddleware = createPncpAuthMiddleware({
     projectId: firebaseProjectId,
+    firestoreDatabaseId,
   });
   const pncpPreAuthIpLimiter = createInMemoryRateLimiter({
     windowMs: 60_000,

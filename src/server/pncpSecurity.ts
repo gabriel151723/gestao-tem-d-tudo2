@@ -71,6 +71,7 @@ export interface FirebaseCertsCache {
 export interface VerifyFirebaseTokenDeps {
   fetchCerts?: () => Promise<{ certs: Record<string, string>; maxAgeSeconds: number }>;
   nowMs?: () => number;
+  allowUnverifiedEmail?: boolean;
 }
 
 let sharedCertsCache: FirebaseCertsCache | null = null;
@@ -227,7 +228,10 @@ export async function verifyFirebaseIdToken(
   if (!Number.isFinite(iat) || iat > nowSec + 300) {
     throw new Error('Timestamp de emissão (iat) inválido no token.');
   }
-  if (!emailVerified || !email) {
+  if (!email) {
+    throw new Error('E-mail do usuário ausente no token.');
+  }
+  if (!emailVerified && !deps?.allowUnverifiedEmail) {
     throw new Error('E-mail do usuário não verificado.');
   }
 
@@ -385,8 +389,60 @@ export function extractBearerToken(authHeader: unknown): string | null {
   return token.length > 0 ? token : null;
 }
 
+const VALID_ADMIN_ROLES_BACKEND = new Set([
+  'proprietario',
+  'gerente',
+  'vendedor',
+  'estoquista',
+  'mecanico',
+  'financeiro',
+  'licitacoes',
+  'admin',
+]);
+
+async function checkFirestoreAuthorizedStaffUid(params: {
+  projectId: string;
+  firestoreDatabaseId: string;
+  uid: string;
+  token: string;
+}): Promise<boolean> {
+  const { projectId, firestoreDatabaseId, uid, token } = params;
+  if (!projectId || !firestoreDatabaseId || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+    return false;
+  }
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(
+    firestoreDatabaseId
+  )}/documents/admins/${encodeURIComponent(uid)}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return false;
+    const docData = (await resp.json()) as {
+      fields?: { role?: { stringValue?: string } };
+    };
+    const role = docData?.fields?.role?.stringValue || '';
+    return VALID_ADMIN_ROLES_BACKEND.has(role);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function createPncpAuthMiddleware(options: {
   projectId: string;
+  firestoreDatabaseId?: string;
   verifyToken?: (token: string, projectId: string) => Promise<VerifiedFirebaseToken>;
 }) {
   const verifyFn =
@@ -412,6 +468,35 @@ export function createPncpAuthMiddleware(options: {
       next();
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'Token inválido.';
+      // Se o token é criptograficamente válido mas email_verified == false (ex.: conta Hotmail
+      // provisionada pelo Proprietário em /admins/{uid}), confirma diretamente no documento /admins/{uid}.
+      if (
+        !options.verifyToken &&
+        options.firestoreDatabaseId &&
+        detail.includes('não verificado')
+      ) {
+        try {
+          const staffCandidate = await verifyFirebaseIdToken(
+            token,
+            options.projectId,
+            { allowUnverifiedEmail: true }
+          );
+          const isAuthorizedStaff = await checkFirestoreAuthorizedStaffUid({
+            projectId: options.projectId,
+            firestoreDatabaseId: options.firestoreDatabaseId,
+            uid: staffCandidate.uid,
+            token,
+          });
+          if (isAuthorizedStaff) {
+            req.pncpAuthUser = staffCandidate;
+            next();
+            return;
+          }
+        } catch {
+          // Segue para 401 abaixo
+        }
+      }
+
       res.status(401).json({
         error: 'Token de autenticação inválido ou expirado.',
         detail,

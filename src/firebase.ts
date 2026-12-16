@@ -40,6 +40,7 @@ export const SCOPES = [
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+auth.languageCode = 'pt-BR';
 export const googleProvider = new GoogleAuthProvider();
 // Não adicionar escopos sensíveis do Google Workspace (ex.: calendar.events) ao login principal:
 // isso evita que o OAuth em modo de teste do Google Cloud bloqueie contas Google da equipe no login.
@@ -151,10 +152,12 @@ export async function signInWithEmailPassword(
 }
 
 export async function sendResetPasswordEmail(email: string): Promise<void> {
+  auth.languageCode = 'pt-BR';
   await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function resendUserEmailVerification(user: User): Promise<void> {
+  auth.languageCode = 'pt-BR';
   await sendEmailVerification(user);
 }
 
@@ -307,6 +310,7 @@ export async function provisionSecondaryAdminAuthUser(params: {
     .slice(2, 8)}`;
   const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
   const secondaryAuth = getAuth(secondaryApp);
+  secondaryAuth.languageCode = 'pt-BR';
 
   try {
     await setPersistence(secondaryAuth, browserSessionPersistence);

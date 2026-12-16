@@ -49,7 +49,7 @@ service cloud.firestore {
     }
 
     function hasAdminDoc() {
-      return isVerifiedUser()
+      return isSignedIn()
         && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
@@ -66,7 +66,7 @@ service cloud.firestore {
     }
 
     function hasAnyRole(roles) {
-      return isVerifiedUser() && getUserRole() in roles;
+      return (isBootstrappedOwner() || hasAdminDoc()) && getUserRole() in roles;
     }
 
     function isOwner() {
@@ -1365,7 +1365,7 @@ service cloud.firestore {
     }
 
     match /admins/{adminId} {
-      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isOwner());
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isOwner());
       allow list: if isOwner();
       allow create: if isOwner()
         && request.auth.uid != adminId
