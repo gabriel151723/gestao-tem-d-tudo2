@@ -7797,6 +7797,8 @@ export default function App() {
             onSaveBatchVehiclesToFleet={handleSaveBatchVehiclesToFleet}
             onSwitchToActiveTab={() => navigateToTab('orders')}
             companyProfile={companyProfile}
+            customers={customers}
+            catalogProducts={products}
             linkedBids={publicBids}
             linkedServiceOrders={serviceOrders}
             onOpenBiddingTab={() => navigateToTab('bidding')}

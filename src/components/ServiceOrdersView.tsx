@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Edit3,
   ExternalLink,
+  FileCheck2,
   FileText,
   Plus,
   Search,
@@ -42,6 +43,7 @@ import { generateServiceOrderPdf } from '../erp/serviceOrderPdfGenerator';
 import { DecimalNumericInput } from './DecimalNumericInput';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
+import { FiscalEmissionModal } from './FiscalEmissionModal';
 
 export interface ServiceOrdersViewProps {
   serviceOrders: ServiceOrderRecord[];
@@ -128,6 +130,9 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [convertingOsId, setConvertingOsId] = useState<string | null>(null);
+  const [fiscalModalOs, setFiscalModalOs] = useState<ServiceOrderRecord | null>(
+    null
+  );
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -868,6 +873,21 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                     >
                       <FileText className="w-3.5 h-3.5 text-orange-400" />
                       <span>Imprimir OS (PDF)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid={`emit-nfse-os-btn-${os.id}`}
+                      onClick={() =>
+                        setFiscalModalOs(
+                          enrichServiceOrderDetails(os, customers, orders)
+                        )
+                      }
+                      title="Emitir ou consultar NFS-e Salvador/BA (Focus NFe / Sandbox)"
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileCheck2 className="w-3.5 h-3.5" />
+                      <span>Emitir NFS-e</span>
                     </button>
 
                     {os.linkedOrderId ? (
@@ -1663,6 +1683,16 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Fiscal Focus NFe (NFS-e Salvador/BA) */}
+      <FiscalEmissionModal
+        isOpen={Boolean(fiscalModalOs)}
+        onClose={() => setFiscalModalOs(null)}
+        kind="nfse"
+        serviceOrder={fiscalModalOs}
+        catalogProducts={products}
+        customers={customers}
+      />
     </div>
   );
 };

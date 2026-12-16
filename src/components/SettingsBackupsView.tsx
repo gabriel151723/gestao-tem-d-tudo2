@@ -61,6 +61,8 @@ import type { AdminUserRecord } from '../erp/adminAccessService';
 import { AdminAccessSettingsSection } from './AdminAccessSettingsSection';
 import { ProductInternalCostMigrationCard } from './ProductInternalCostMigrationCard';
 import { canViewProductCostMigrationCard } from '../erp/productInternalCostMigrationUi';
+import { FiscalConfigSettingsCard } from './FiscalConfigSettingsCard';
+import { canManageFiscalConfig } from '../erp/fiscalConfigService';
 import type { ErpRole } from '../erp/rbac';
 import { CnpjLookupField } from './BrazilLookupInputs';
 import type { CnpjLookupResult } from '../erp/brazilLookup';
@@ -1309,6 +1311,11 @@ export const SettingsBackupsView: React.FC<SettingsBackupsViewProps> = ({
           currentUser={currentUser}
           onAuditEvent={onInternalCostMigrationEvent}
         />
+      )}
+
+      {/* Seção 2.6: Parâmetros Fiscais & Focus NFe — Proprietário e Gerente */}
+      {canManageFiscalConfig(currentUserRole) && (
+        <FiscalConfigSettingsCard />
       )}
 
       {/* Seção 3: Backups Corporativos Independentes do Dispositivo (Firestore + JSON v2) */}

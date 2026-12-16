@@ -10,6 +10,19 @@ import {
   validatePncpPathParams,
   validatePncpSearchQuery,
 } from './src/server/pncpSecurity';
+import {
+  buildFocusNfeServerRequestConfig,
+  createSandboxEmissionStore,
+  getFocusNfeServerTokenStatus,
+  isValidFiscalRef,
+  validateAndBuildNfePayload,
+  validateAndBuildNfsePayload,
+  type FiscalEmissionResult,
+  type FiscalEmissionStatus,
+  type NfeEmissionInput,
+  type NfseEmissionInput,
+} from './src/erp/focusNfeEngine';
+import { onlyDigits, type FiscalOperationMode } from './src/erp/fiscalConfigService';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -300,6 +313,488 @@ async function startServer() {
       return res.status(status).json({
         error: 'Não foi possível consultar o cabeçalho do edital no PNCP.',
         detail: msg,
+      });
+    }
+  });
+
+  // =========================================================================
+  // MÓDULO FISCAL (FOCUS NFE v2 + SIMULADOR LOCAL SANDBOX + DISTDF-E)
+  // Regra de segurança obrigatória: tokens Focus NFe nunca saem do servidor.
+  // =========================================================================
+  const fiscalSandboxStore = createSandboxEmissionStore();
+  const fiscalPreAuthIpLimiter = createInMemoryRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+  const fiscalPerUserLimiter = createInMemoryRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 30,
+  });
+
+  app.use(
+    '/api/fiscal',
+    express.json({ limit: '512kb' }),
+    createPncpRateLimitMiddleware(fiscalPreAuthIpLimiter),
+    pncpAuthMiddleware,
+    createPncpRateLimitMiddleware(fiscalPerUserLimiter)
+  );
+
+  function normalizeFocusRemoteStatus(rawStatus: unknown): FiscalEmissionStatus {
+    const s = String(rawStatus || '').toLowerCase();
+    if (s === 'autorizado') return 'autorizado';
+    if (s === 'cancelado') return 'cancelado';
+    if (s === 'processando_autorizacao') return 'processando_autorizacao';
+    if (s === 'erro_autorizacao') return 'erro_autorizacao';
+    return 'rejeitado';
+  }
+
+  async function callFocusNfeApi(params: {
+    url: string;
+    method: 'GET' | 'POST';
+    authHeader: string;
+    body?: unknown;
+    timeoutMs?: number;
+  }): Promise<{ httpStatus: number; data: Record<string, unknown> }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 25000);
+    try {
+      const response = await fetch(params.url, {
+        method: params.method,
+        headers: {
+          Authorization: params.authHeader,
+          Accept: 'application/json',
+          ...(params.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(params.body ? { body: JSON.stringify(params.body) } : {}),
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let parsed: Record<string, unknown> = {};
+      try {
+        const json = JSON.parse(text);
+        parsed = json && typeof json === 'object' ? (json as Record<string, unknown>) : { raw: text };
+      } catch {
+        parsed = { mensagem: text || `HTTP ${response.status}` };
+      }
+      return { httpStatus: response.status, data: parsed };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Status seguro das credenciais no backend (retorna apenas booleanos, nunca os tokens)
+  app.get('/api/fiscal/status', (_req, res) => {
+    const tokenStatus = getFocusNfeServerTokenStatus(process.env);
+    return res.json({
+      ok: true,
+      sandboxAvailable: true,
+      ...tokenStatus,
+    });
+  });
+
+  // Emissão de NF-e modelo 55 (Peças / Mercadorias)
+  app.post('/api/fiscal/nfe/emitir', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as NfeEmissionInput;
+      const validation = validateAndBuildNfePayload(body);
+
+      if (!validation.ok) {
+        const rejected: FiscalEmissionResult = {
+          ok: false,
+          ref: validation.ref,
+          kind: 'nfe',
+          mode: body.fiscalConfig?.mode || 'simulacao_sandbox',
+          status: 'rejeitado',
+          statusSefaz: '422',
+          mensagemSefaz: validation.errors.map((e) => e.message).join(' '),
+          numero: '',
+          serie: '',
+          dataEmissao: new Date().toISOString(),
+          valorTotal: 0,
+          rejectionReasons: validation.errors,
+        };
+        return res.status(422).json(rejected);
+      }
+
+      const { ref, config, payload } = validation;
+
+      if (config.mode === 'simulacao_sandbox') {
+        const simulated = fiscalSandboxStore.emitNfe({
+          ...body,
+          ref,
+          fiscalConfig: config,
+        });
+        return res.status(simulated.ok ? 200 : 422).json(simulated);
+      }
+
+      const reqCfg = buildFocusNfeServerRequestConfig({
+        mode: config.mode,
+        endpointPath: `/v2/nfe?ref=${encodeURIComponent(ref)}`,
+        env: process.env,
+      });
+
+      if (!reqCfg.ok) {
+        return res.status(503).json({
+          ok: false,
+          ref,
+          kind: 'nfe',
+          mode: config.mode,
+          status: 'erro_autorizacao',
+          statusSefaz: '503',
+          mensagemSefaz: reqCfg.error,
+          numero: payload.numero,
+          serie: payload.serie,
+          dataEmissao: payload.data_emissao,
+          valorTotal: payload.valor_total,
+          payloadEnviado: payload,
+        } satisfies FiscalEmissionResult);
+      }
+
+      const remote = await callFocusNfeApi({
+        url: reqCfg.url,
+        method: 'POST',
+        authHeader: reqCfg.authHeader,
+        body: payload,
+      });
+
+      const status = normalizeFocusRemoteStatus(remote.data.status);
+      const result: FiscalEmissionResult = {
+        ok: remote.httpStatus >= 200 && remote.httpStatus < 300 && status !== 'erro_autorizacao' && status !== 'rejeitado',
+        ref,
+        kind: 'nfe',
+        mode: config.mode,
+        status,
+        statusSefaz: String(remote.data.status_sefaz || remote.httpStatus),
+        mensagemSefaz: String(
+          remote.data.mensagem_sefaz ||
+            remote.data.mensagem ||
+            (remote.httpStatus >= 200 && remote.httpStatus < 300
+              ? 'NF-e enviada à Focus NFe e aguardando retorno SEFAZ.'
+              : 'Rejeição ou erro retornado pela Focus NFe.')
+        ),
+        numero: String(remote.data.numero || payload.numero),
+        serie: String(remote.data.serie || payload.serie),
+        chaveAcesso:
+          typeof remote.data.chave_nfe === 'string' ? remote.data.chave_nfe : undefined,
+        protocolo:
+          typeof remote.data.protocolo === 'string' ? remote.data.protocolo : undefined,
+        dataEmissao: payload.data_emissao,
+        valorTotal: payload.valor_total,
+        xmlUrl:
+          typeof remote.data.caminho_xml_nota_fiscal === 'string'
+            ? remote.data.caminho_xml_nota_fiscal
+            : undefined,
+        danfeUrl:
+          typeof remote.data.caminho_danfe === 'string'
+            ? remote.data.caminho_danfe
+            : undefined,
+        payloadEnviado: payload,
+      };
+      return res.status(remote.httpStatus >= 400 ? 422 : 200).json(result);
+    } catch (error) {
+      return res.status(502).json({
+        error: 'Erro ao processar emissão de NF-e no servidor.',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  // Emissão de NFS-e Salvador/BA (Serviços de Oficina / OS)
+  app.post('/api/fiscal/nfse/emitir', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as NfseEmissionInput;
+      const validation = validateAndBuildNfsePayload(body);
+
+      if (!validation.ok) {
+        const rejected: FiscalEmissionResult = {
+          ok: false,
+          ref: validation.ref,
+          kind: 'nfse',
+          mode: body.fiscalConfig?.mode || 'simulacao_sandbox',
+          status: 'rejeitado',
+          statusSefaz: '422',
+          mensagemSefaz: validation.errors.map((e) => e.message).join(' '),
+          numero: '',
+          serie: '',
+          dataEmissao: new Date().toISOString(),
+          valorTotal: 0,
+          rejectionReasons: validation.errors,
+        };
+        return res.status(422).json(rejected);
+      }
+
+      const { ref, config, payload } = validation;
+
+      if (config.mode === 'simulacao_sandbox') {
+        const simulated = fiscalSandboxStore.emitNfse({
+          ...body,
+          ref,
+          fiscalConfig: config,
+        });
+        return res.status(simulated.ok ? 200 : 422).json(simulated);
+      }
+
+      const reqCfg = buildFocusNfeServerRequestConfig({
+        mode: config.mode,
+        endpointPath: `/v2/nfse?ref=${encodeURIComponent(ref)}`,
+        env: process.env,
+      });
+
+      if (!reqCfg.ok) {
+        return res.status(503).json({
+          ok: false,
+          ref,
+          kind: 'nfse',
+          mode: config.mode,
+          status: 'erro_autorizacao',
+          statusSefaz: '503',
+          mensagemSefaz: reqCfg.error,
+          numero: String(config.nextRpsNumber),
+          serie: config.nfseSeriesRps,
+          dataEmissao: payload.data_emissao,
+          valorTotal: payload.servico.valor_servicos,
+          payloadEnviado: payload,
+        } satisfies FiscalEmissionResult);
+      }
+
+      const remote = await callFocusNfeApi({
+        url: reqCfg.url,
+        method: 'POST',
+        authHeader: reqCfg.authHeader,
+        body: payload,
+      });
+
+      const status = normalizeFocusRemoteStatus(remote.data.status);
+      const result: FiscalEmissionResult = {
+        ok: remote.httpStatus >= 200 && remote.httpStatus < 300 && status !== 'erro_autorizacao' && status !== 'rejeitado',
+        ref,
+        kind: 'nfse',
+        mode: config.mode,
+        status,
+        statusSefaz: String(remote.data.codigo || remote.httpStatus),
+        mensagemSefaz: String(
+          remote.data.mensagem ||
+            (remote.httpStatus >= 200 && remote.httpStatus < 300
+              ? 'RPS enviado à Prefeitura de Salvador via Focus NFe.'
+              : 'Rejeição retornada pela Focus NFe (NFS-e).')
+        ),
+        numero: String(remote.data.numero || config.nextRpsNumber),
+        serie: config.nfseSeriesRps,
+        codigoVerificacao:
+          typeof remote.data.codigo_verificacao === 'string'
+            ? remote.data.codigo_verificacao
+            : undefined,
+        protocolo:
+          typeof remote.data.numero_rps === 'string' ? remote.data.numero_rps : undefined,
+        dataEmissao: payload.data_emissao,
+        valorTotal: payload.servico.valor_servicos,
+        xmlUrl:
+          typeof remote.data.caminho_xml_nota_fiscal === 'string'
+            ? remote.data.caminho_xml_nota_fiscal
+            : undefined,
+        danfeUrl:
+          typeof remote.data.url === 'string'
+            ? remote.data.url
+            : typeof remote.data.url_danfse === 'string'
+              ? remote.data.url_danfse
+              : undefined,
+        payloadEnviado: payload,
+      };
+      return res.status(remote.httpStatus >= 400 ? 422 : 200).json(result);
+    } catch (error) {
+      return res.status(502).json({
+        error: 'Erro ao processar emissão de NFS-e no servidor.',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  // Consulta de status, chave de acesso, protocolo, XML e DANFE por referência
+  app.get('/api/fiscal/nfe/consultar/:ref', async (req, res) => {
+    const rawRef = String(req.params.ref || '').trim();
+    if (!isValidFiscalRef(rawRef)) {
+      return res.status(400).json({ error: 'Referência fiscal (ref) inválida.' });
+    }
+
+    const kind = req.query.tipo === 'nfse' ? 'nfse' : 'nfe';
+    const rawMode = String(req.query.mode || 'simulacao_sandbox').trim();
+    const mode: FiscalOperationMode =
+      rawMode === 'homologacao' || rawMode === 'producao'
+        ? rawMode
+        : 'simulacao_sandbox';
+
+    if (mode === 'simulacao_sandbox') {
+      const stored = fiscalSandboxStore.consult(rawRef);
+      if (!stored) {
+        return res.status(404).json({
+          error: `Documento fiscal "${rawRef}" não encontrado no Simulador Local (Sandbox).`,
+        });
+      }
+      return res.json(stored.result);
+    }
+
+    try {
+      const endpointPath =
+        kind === 'nfse'
+          ? `/v2/nfse/${encodeURIComponent(rawRef)}`
+          : `/v2/nfe/${encodeURIComponent(rawRef)}?completa=1`;
+      const reqCfg = buildFocusNfeServerRequestConfig({
+        mode,
+        endpointPath,
+        env: process.env,
+      });
+
+      if (!reqCfg.ok) {
+        return res.status(503).json({ error: reqCfg.error });
+      }
+
+      const remote = await callFocusNfeApi({
+        url: reqCfg.url,
+        method: 'GET',
+        authHeader: reqCfg.authHeader,
+      });
+
+      if (remote.httpStatus === 404) {
+        return res.status(404).json({
+          error: `Referência "${rawRef}" não localizada na Focus NFe (${mode}).`,
+        });
+      }
+
+      const status = normalizeFocusRemoteStatus(remote.data.status);
+      const result: FiscalEmissionResult = {
+        ok: status === 'autorizado' || status === 'processando_autorizacao',
+        ref: rawRef,
+        kind,
+        mode,
+        status,
+        statusSefaz: String(remote.data.status_sefaz || remote.httpStatus),
+        mensagemSefaz: String(
+          remote.data.mensagem_sefaz ||
+            remote.data.mensagem ||
+            'Consulta concluída na Focus NFe.'
+        ),
+        numero: String(remote.data.numero || ''),
+        serie: String(remote.data.serie || '1'),
+        chaveAcesso:
+          typeof remote.data.chave_nfe === 'string' ? remote.data.chave_nfe : undefined,
+        codigoVerificacao:
+          typeof remote.data.codigo_verificacao === 'string'
+            ? remote.data.codigo_verificacao
+            : undefined,
+        protocolo:
+          typeof remote.data.protocolo === 'string' ? remote.data.protocolo : undefined,
+        dataEmissao: String(remote.data.data_emissao || new Date().toISOString()),
+        valorTotal: Number(remote.data.valor_total || 0),
+        xmlUrl:
+          typeof remote.data.caminho_xml_nota_fiscal === 'string'
+            ? remote.data.caminho_xml_nota_fiscal
+            : undefined,
+        danfeUrl:
+          typeof remote.data.caminho_danfe === 'string'
+            ? remote.data.caminho_danfe
+            : typeof remote.data.url_danfse === 'string'
+              ? remote.data.url_danfse
+              : undefined,
+      };
+      return res.json(result);
+    } catch (error) {
+      return res.status(502).json({
+        error: 'Erro ao consultar documento fiscal na Focus NFe.',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  // Download autenticado de XML ou DANFE/NFS-e gerado no Simulador Local (Sandbox)
+  app.get('/api/fiscal/documento/:ref/:format', (req, res) => {
+    const rawRef = String(req.params.ref || '').trim();
+    const format = String(req.params.format || '').trim().toLowerCase();
+    if (!isValidFiscalRef(rawRef) || (format !== 'xml' && format !== 'danfe')) {
+      return res.status(400).json({ error: 'Parâmetros de documento fiscal inválidos.' });
+    }
+    const stored = fiscalSandboxStore.consult(rawRef);
+    if (!stored) {
+      return res.status(404).json({
+        error: `Arquivo fiscal "${rawRef}" não encontrado no Simulador Local.`,
+      });
+    }
+
+    if (format === 'xml') {
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${rawRef}.xml"`
+      );
+      return res.status(200).send(stored.xmlContent);
+    }
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'"
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="DANFE-${rawRef}.html"`
+    );
+    return res.status(200).send(stored.danfeHtml);
+  });
+
+  // Consulta DistDF-e (NF-e recebidas contra o CNPJ da empresa)
+  app.get('/api/fiscal/distdfe/consultar', async (req, res) => {
+    const rawMode = String(req.query.mode || 'simulacao_sandbox').trim();
+    const mode: FiscalOperationMode =
+      rawMode === 'homologacao' || rawMode === 'producao'
+        ? rawMode
+        : 'simulacao_sandbox';
+    const cnpjDigits = onlyDigits(req.query.cnpj || '56994803000163');
+    if (cnpjDigits.length !== 14) {
+      return res.status(400).json({ error: 'CNPJ inválido para consulta DistDF-e.' });
+    }
+
+    if (mode === 'simulacao_sandbox') {
+      return res.json({
+        ok: true,
+        mode: 'simulacao_sandbox',
+        cnpj: cnpjDigits,
+        ultimoNsu: '000000000000001',
+        documentos: [],
+        message:
+          'Consulta DistDF-e pronta no Simulador Local (Sandbox). Ao ativar Homologação ou Produção com token Focus NFe no servidor, notas emitidas contra o CNPJ serão sincronizadas automaticamente.',
+      });
+    }
+
+    try {
+      const reqCfg = buildFocusNfeServerRequestConfig({
+        mode,
+        endpointPath: `/v2/nfes_recebidas?cnpj=${encodeURIComponent(cnpjDigits)}`,
+        env: process.env,
+      });
+      if (!reqCfg.ok) {
+        return res.status(503).json({ error: reqCfg.error });
+      }
+      const remote = await callFocusNfeApi({
+        url: reqCfg.url,
+        method: 'GET',
+        authHeader: reqCfg.authHeader,
+      });
+      const list = Array.isArray(remote.data)
+        ? remote.data
+        : Array.isArray((remote.data as { documentos?: unknown[] }).documentos)
+          ? ((remote.data as { documentos: unknown[] }).documentos)
+          : [];
+      return res.json({
+        ok: remote.httpStatus >= 200 && remote.httpStatus < 300,
+        mode,
+        cnpj: cnpjDigits,
+        ultimoNsu: String((remote.data as { versao?: unknown }).versao || '0'),
+        documentos: list,
+        message: `Consulta DistDF-e executada na Focus NFe (${mode}).`,
+      });
+    } catch (error) {
+      return res.status(502).json({
+        error: 'Falha ao consultar DistDF-e na Focus NFe.',
+        detail: error instanceof Error ? error.message : String(error),
       });
     }
   });

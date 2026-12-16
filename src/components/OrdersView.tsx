@@ -131,6 +131,7 @@ import {
   ManualBatchQuoteModal,
   type ManualBatchSubmissionPayload,
 } from './ManualBatchQuoteModal';
+import { FiscalEmissionModal } from './FiscalEmissionModal';
 
 interface OrdersViewProps {
   orders: Order[];
@@ -263,6 +264,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [duplicatingOrderId, setDuplicatingOrderId] = useState<string | null>(
     null
   );
+  const [fiscalModalOrder, setFiscalModalOrder] = useState<Order | null>(null);
 
   const handleDuplicateOrderClick = async (targetOrder: Order) => {
     if (!onDuplicateOrder || duplicatingOrderId) return;
@@ -2215,6 +2217,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         <span>PDF</span>
                       </button>
 
+                      <button
+                        type="button"
+                        data-testid={`emit-nfe-order-btn-${order.id}`}
+                        title="Emitir ou consultar NF-e Modelo 55 (Focus NFe / Sandbox)"
+                        onClick={() => setFiscalModalOrder(normalizedOrder)}
+                        className="px-3 py-2.5 rounded-lg bg-emerald-700/90 hover:bg-emerald-600 text-white font-bold text-xs transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <FileCheck2 className="w-4 h-4" />
+                        <span>Emitir NF-e</span>
+                      </button>
+
                       {onDuplicateOrder && (
                         <button
                           type="button"
@@ -3992,6 +4005,16 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           }}
         />
       )}
+
+      {/* Modal Fiscal Focus NFe (NF-e Modelo 55) */}
+      <FiscalEmissionModal
+        isOpen={Boolean(fiscalModalOrder)}
+        onClose={() => setFiscalModalOrder(null)}
+        kind="nfe"
+        order={fiscalModalOrder}
+        catalogProducts={catalogProducts}
+        customers={customers}
+      />
     </div>
   );
 };
