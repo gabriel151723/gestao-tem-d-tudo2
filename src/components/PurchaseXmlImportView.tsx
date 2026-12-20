@@ -15,10 +15,14 @@ import {
   PackagePlus,
   PlusCircle,
   Search,
+  ShoppingCart,
   Trash2,
   Upload,
   X,
+  CloudDownload,
 } from 'lucide-react';
+import { DistDfeReceivedNotesPanel } from './DistDfeReceivedNotesPanel';
+import { PurchaseReplenishmentPanel } from './PurchaseReplenishmentPanel';
 import {
   AUTOMOTIVE_SYSTEMS,
   VEHICLE_CATEGORIES,
@@ -26,10 +30,20 @@ import {
   formatCurrencyBRL,
   formatQuantityBr,
   MIN_LINE_QUANTITY,
+  type Order,
   type Product,
 } from '../erp/erpLogic';
 import { DecimalNumericInput } from './DecimalNumericInput';
 import type { SupplierItem } from '../erp/customerSupplierRegistrations';
+import type { ServiceOrderRecord } from '../erp/serviceOrderModule';
+import {
+  DEFAULT_COMPANY_PROFILE,
+  type CompanyProfile,
+} from '../erp/serviceCatalog';
+import {
+  buildReplenishmentSuggestions,
+  loadMinStockOverrides,
+} from '../erp/replenishmentAndCommissions';
 import {
   formatCestCode,
   formatCfopInput,
@@ -81,6 +95,9 @@ interface PurchaseXmlImportViewProps {
   purchaseInvoices: PurchaseInvoiceRecord[];
   supplierLinks?: SupplierProductLink[];
   operationNatures?: OperationNatureItem[];
+  orders?: Order[];
+  serviceOrders?: ServiceOrderRecord[];
+  companyProfile?: CompanyProfile;
   onConfirmImport: (
     payload: ConfirmPurchaseXmlPayload
   ) => Promise<ConfirmPurchaseXmlResult>;
@@ -91,7 +108,7 @@ interface PurchaseXmlImportViewProps {
   onNavigateToCatalog?: () => void;
 }
 
-type PurchaseSubTab = 'import' | 'history';
+type PurchaseSubTab = 'replenishment' | 'import' | 'received' | 'history';
 
 function formatDateBr(isoDate: string): string {
   const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -126,6 +143,9 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
   purchaseInvoices,
   supplierLinks = [],
   operationNatures = [],
+  orders = [],
+  serviceOrders = [],
+  companyProfile = DEFAULT_COMPANY_PROFILE,
   onConfirmImport,
   onDeletePurchaseInvoice,
   onNavigateToCatalog,
@@ -133,6 +153,20 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
   const [subTab, setSubTab] = useState<PurchaseSubTab>('import');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  const replenishmentNeededCount = useMemo(() => {
+    const overrides = loadMinStockOverrides();
+    const result = buildReplenishmentSuggestions({
+      products,
+      orders,
+      serviceOrders,
+      purchaseInvoices,
+      supplierLinks,
+      suppliers,
+      minStockOverrides: overrides,
+    });
+    return result.summary.needsPurchaseCount;
+  }, [products, orders, serviceOrders, purchaseInvoices, supplierLinks, suppliers]);
 
   // Fila de XMLs (suporta enviar 1 ou vários .xml de uma vez)
   const [pendingQueue, setPendingQueue] = useState<
@@ -307,6 +341,27 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
       setPendingQueue(rest);
       setShowPasteBox(false);
       setPastedXmlText('');
+    }
+  };
+
+  const handleLoadXmlFromDistDfe = (xmlText: string, filename: string) => {
+    setParseError(null);
+    setFeedback(null);
+    try {
+      const invoice = parseNfeXml(xmlText);
+      loadInvoiceIntoReview(invoice, filename);
+      setPendingQueue([]);
+      setShowPasteBox(false);
+      setPastedXmlText('');
+      setSubTab('import');
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível interpretar o XML recebido da SEFAZ.',
+      });
     }
   };
 
@@ -566,17 +621,32 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
       <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0">
           <h3 className="text-base font-bold text-white">
-            Entradas de Compra &amp; Importação de XML (NF-e SEFAZ)
+            Compras, Reposição Automática &amp; Entradas XML (NF-e SEFAZ)
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            Leia o XML da nota fiscal do fornecedor para dar entrada automática
-            no estoque, atualizar custo real e NCM e organizar os XMLs do mês
-            para o contador.
+            Planeje reposição pelo giro de 30 dias comparando fornecedores,
+            importe XMLs de entrada no estoque e organize os arquivos para o
+            contador.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex bg-[#0B0F17] border border-slate-800 rounded-lg p-1">
+          <div className="inline-flex flex-wrap bg-[#0B0F17] border border-slate-800 rounded-lg p-1 gap-0.5">
+            <button
+              type="button"
+              data-testid="purchase-subtab-replenishment"
+              onClick={() => setSubTab('replenishment')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                subTab === 'replenishment'
+                  ? 'bg-orange-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Reposição &amp; Compras ({replenishmentNeededCount})
+              </span>
+            </button>
             <button
               type="button"
               data-testid="purchase-subtab-import"
@@ -589,6 +659,19 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
             >
               <Upload className="w-3.5 h-3.5 shrink-0" />
               <span>Importar XML</span>
+            </button>
+            <button
+              type="button"
+              data-testid="purchase-subtab-received"
+              onClick={() => setSubTab('received')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                subTab === 'received'
+                  ? 'bg-orange-500 text-slate-950 font-bold'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <CloudDownload className="w-3.5 h-3.5 shrink-0" />
+              <span>NF-es Recebidas (SEFAZ)</span>
             </button>
             <button
               type="button"
@@ -2023,6 +2106,31 @@ export const PurchaseXmlImportView: React.FC<PurchaseXmlImportViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* ====================================================================
+          ABA 2: NF-es RECEBIDAS CONTRA O CNPJ (DISTDF-E · FOCUS NFE)
+         ==================================================================== */}
+      {subTab === 'received' && (
+        <DistDfeReceivedNotesPanel
+          purchaseInvoices={purchaseInvoices}
+          onLoadXmlForImport={handleLoadXmlFromDistDfe}
+        />
+      )}
+
+      {/* ====================================================================
+          ABA 4: REPOSIÇÃO AUTOMÁTICA & PEDIDOS DE COMPRA POR FORNECEDOR
+         ==================================================================== */}
+      {subTab === 'replenishment' && (
+        <PurchaseReplenishmentPanel
+          products={products}
+          orders={orders}
+          serviceOrders={serviceOrders}
+          purchaseInvoices={purchaseInvoices}
+          supplierLinks={supplierLinks}
+          suppliers={suppliers}
+          companyProfile={companyProfile}
+        />
       )}
     </div>
   );

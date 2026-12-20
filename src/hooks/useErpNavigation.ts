@@ -9,9 +9,11 @@ import {
  */
 export type ActiveTab =
   | 'dashboard'
+  | 'pdv'
   | 'orders'
   | 'history'
   | 'workshop'
+  | 'fiscal'
   | 'finance'
   | 'reports'
   | 'bidding'
@@ -26,9 +28,11 @@ export type ActiveTab =
 
 export const VALID_ACTIVE_TABS: readonly ActiveTab[] = [
   'dashboard',
+  'pdv',
   'orders',
   'history',
   'workshop',
+  'fiscal',
   'finance',
   'reports',
   'bidding',

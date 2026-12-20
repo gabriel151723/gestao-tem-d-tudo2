@@ -78,7 +78,7 @@ export const DEFAULT_FISCAL_CONFIG: FiscalConfig = {
   razaoSocial: 'MANGUEIRAS AUTO PEÇAS E SERVIÇOS LTDA',
   nomeFantasia: 'MANGUEIRAS AUTO PEÇAS E SERVIÇOS',
   cnpj: '56.994.803/0001-63',
-  inscricaoEstadual: '221.754.243 ME',
+  inscricaoEstadual: '221754243',
   inscricaoMunicipal: '00.033.653/001-97',
   codigoMunicipioIbge: '2927408',
   municipio: 'SALVADOR',
@@ -89,7 +89,7 @@ export const DEFAULT_FISCAL_CONFIG: FiscalConfig = {
   cep: '41253-190',
   telefone: '71987491709',
   crt: '1',
-  nfeSeries: '1',
+  nfeSeries: '2',
   nextNfeNumber: 1,
   defaultNaturezaOperacao: 'VENDA DE MERCADORIA',
   defaultCfopInternal: '5102',
@@ -155,11 +155,9 @@ export function normalizeFiscalConfig(
     razaoSocial: pickStr(src.razaoSocial, DEFAULT_FISCAL_CONFIG.razaoSocial, 160),
     nomeFantasia: pickStr(src.nomeFantasia, DEFAULT_FISCAL_CONFIG.nomeFantasia, 120),
     cnpj: pickStr(src.cnpj, DEFAULT_FISCAL_CONFIG.cnpj, 24),
-    inscricaoEstadual: pickStr(
-      src.inscricaoEstadual,
+    inscricaoEstadual:
+      onlyDigits(src.inscricaoEstadual).slice(0, 20) ||
       DEFAULT_FISCAL_CONFIG.inscricaoEstadual,
-      32
-    ),
     inscricaoMunicipal: pickStr(
       src.inscricaoMunicipal,
       DEFAULT_FISCAL_CONFIG.inscricaoMunicipal,

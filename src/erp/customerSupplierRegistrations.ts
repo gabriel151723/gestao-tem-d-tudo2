@@ -289,11 +289,206 @@ export function validateCustomerDraft(draft: {
 }
 
 /**
- * Localiza se já existe cliente compatível pelo CPF/CNPJ (prioritário) ou nome exato.
+ * Normaliza placa para comparação robusta (remove hífen, espaços e acentos; caixa alta).
+ * Ex.: "ouk-8143" -> "OUK8143", "ABC 1d23" -> "ABC1D23".
+ */
+export function normalizeLicensePlateKey(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+}
+
+/**
+ * Verifica se a placa digitada tem 7 caracteres completos no padrão Brasil
+ * (antigo AAA0000 ou Mercosul AAA0A00).
+ */
+export function isCompleteBrazilLicensePlate(raw?: string): boolean {
+  const key = normalizeLicensePlateKey(raw);
+  return /^[A-Z]{3}[0-9]{4}$/.test(key) || /^[A-Z]{3}[0-9][A-Z][0-9]{2}$/.test(key);
+}
+
+export interface PlateVehicleMatch {
+  customer: CustomerItem;
+  vehicle: CustomerFleetVehicle;
+  normalizedPlate: string;
+}
+
+/**
+ * Busca exata de cliente + veículo pela placa cadastrada na frota de Clientes.
+ */
+export function findCustomerVehicleByPlate(
+  customers: CustomerItem[],
+  rawPlate: string,
+  options?: {
+    includeInactive?: boolean;
+    preferredCustomerId?: string;
+  }
+): PlateVehicleMatch | null {
+  const targetKey = normalizeLicensePlateKey(rawPlate);
+  if (targetKey.length < 5) return null;
+
+  const includeInactive = Boolean(options?.includeInactive);
+  const preferredId = options?.preferredCustomerId || '';
+
+  const orderedCustomers = [...customers].sort((a, b) => {
+    if (preferredId) {
+      if (a.id === preferredId && b.id !== preferredId) return -1;
+      if (b.id === preferredId && a.id !== preferredId) return 1;
+    }
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return 0;
+  });
+
+  for (const customer of orderedCustomers) {
+    if (!includeInactive && customer.active === false) continue;
+    for (const vehicle of customer.fleet || []) {
+      const vKey = normalizeLicensePlateKey(vehicle.licensePlate);
+      if (vKey && vKey === targetKey) {
+        return { customer, vehicle, normalizedPlate: vKey };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Busca sugestões de veículos + clientes por placa (ou modelo/código de frota),
+ * ordenando primeiro correspondência exata e prefixo de placa.
+ */
+export function searchCustomerVehiclesByPlate(
+  customers: CustomerItem[],
+  rawQuery: string,
+  options?: {
+    customerId?: string;
+    includeInactive?: boolean;
+    limit?: number;
+  }
+): PlateVehicleMatch[] {
+  const qRaw = String(rawQuery || '').trim().toLowerCase();
+  const qPlate = normalizeLicensePlateKey(rawQuery);
+  const limit = Math.max(1, options?.limit ?? 8);
+  const includeInactive = Boolean(options?.includeInactive);
+  const filterCustomerId = options?.customerId || '';
+
+  const scored: Array<{ match: PlateVehicleMatch; score: number }> = [];
+
+  for (const customer of customers) {
+    if (!includeInactive && customer.active === false) continue;
+    if (filterCustomerId && customer.id !== filterCustomerId) continue;
+
+    for (const vehicle of customer.fleet || []) {
+      const vKey = normalizeLicensePlateKey(vehicle.licensePlate);
+      if (!qRaw && !qPlate) {
+        if (vKey) {
+          scored.push({
+            match: { customer, vehicle, normalizedPlate: vKey },
+            score: 10,
+          });
+        }
+        continue;
+      }
+
+      let score = -1;
+      if (qPlate && vKey) {
+        if (vKey === qPlate) score = 100;
+        else if (vKey.startsWith(qPlate)) score = 80;
+        else if (vKey.includes(qPlate)) score = 60;
+      }
+
+      if (score < 0 && qRaw.length >= 2) {
+        const hay = [
+          vehicle.model,
+          vehicle.fleetCode,
+          vehicle.chassis,
+          customer.name,
+          customer.tradeName,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (hay.includes(qRaw)) {
+          score = vKey ? 40 : 20;
+        }
+      }
+
+      if (score >= 0) {
+        scored.push({
+          match: { customer, vehicle, normalizedPlate: vKey },
+          score,
+        });
+      }
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.match.customer.name.localeCompare(b.match.customer.name);
+  });
+
+  return scored.slice(0, limit).map((s) => s.match);
+}
+
+/**
+ * Detecta conflito de placa duplicada na mesma frota ou em outro cliente cadastrado.
+ */
+export function findDuplicatePlateConflict(
+  customers: CustomerItem[],
+  rawPlate: string,
+  options?: {
+    currentCustomerId?: string;
+    currentFleet?: CustomerFleetVehicle[];
+    ignoreVehicleId?: string;
+  }
+): {
+  scope: 'same_customer' | 'other_customer';
+  customerName: string;
+  vehicle: CustomerFleetVehicle;
+} | null {
+  const plateKey = normalizeLicensePlateKey(rawPlate);
+  if (plateKey.length < 5) return null;
+
+  if (options?.currentFleet) {
+    const dupInDraft = options.currentFleet.find(
+      (v) =>
+        v.id !== options.ignoreVehicleId &&
+        normalizeLicensePlateKey(v.licensePlate) === plateKey
+    );
+    if (dupInDraft) {
+      return {
+        scope: 'same_customer',
+        customerName: 'este cliente',
+        vehicle: dupInDraft,
+      };
+    }
+  }
+
+  for (const customer of customers) {
+    if (options?.currentCustomerId && customer.id === options.currentCustomerId) {
+      continue;
+    }
+    const found = (customer.fleet || []).find(
+      (v) => normalizeLicensePlateKey(v.licensePlate) === plateKey
+    );
+    if (found) {
+      return {
+        scope: 'other_customer',
+        customerName: customer.name,
+        vehicle: found,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Localiza se já existe cliente compatível pelo ID, CPF/CNPJ (prioritário), placa da frota ou nome exato.
  */
 export function findMatchingCustomer(
   customers: CustomerItem[],
-  criteria: { id?: string; document?: string; name?: string }
+  criteria: { id?: string; document?: string; name?: string; licensePlate?: string }
 ): CustomerItem | undefined {
   if (criteria.id) {
     const byId = customers.find((c) => c.id === criteria.id);
@@ -304,6 +499,13 @@ export function findMatchingCustomer(
   if (docDigits.length === 11 || docDigits.length === 14) {
     const byDoc = customers.find((c) => onlyDigits(c.document || '') === docDigits);
     if (byDoc) return byDoc;
+  }
+
+  if (criteria.licensePlate) {
+    const byPlate = findCustomerVehicleByPlate(customers, criteria.licensePlate, {
+      includeInactive: true,
+    });
+    if (byPlate) return byPlate.customer;
   }
 
   const normName = String(criteria.name || '').trim().toLowerCase();
@@ -318,7 +520,7 @@ export function findMatchingCustomer(
 }
 
 /**
- * Mescla um veículo/máquina na frota do cliente sem duplicar por placa, chassi ou modelo igual.
+ * Mescla um veículo/máquina na frota do cliente sem duplicar por placa normalizada, chassi ou modelo igual.
  */
 export function mergeVehicleIntoCustomerFleet(
   existingFleet: CustomerFleetVehicle[],
@@ -337,16 +539,18 @@ export function mergeVehicleIntoCustomerFleet(
   }
 
   const plate = String(incoming.licensePlate || '').trim().toUpperCase().slice(0, 24);
+  const plateKey = normalizeLicensePlateKey(plate);
   const chassis = String(incoming.chassis || '').trim().toUpperCase().slice(0, 60);
   const engine = String(incoming.engine || '').trim().slice(0, 80);
   const year = String(incoming.year || '').trim().slice(0, 20);
   const fleetCode = String(incoming.fleetCode || '').trim().toUpperCase().slice(0, 40);
 
   const matchIdx = existingFleet.findIndex((v) => {
-    if (plate && v.licensePlate && v.licensePlate.toUpperCase() === plate) return true;
+    const vPlateKey = normalizeLicensePlateKey(v.licensePlate);
+    if (plateKey && vPlateKey && vPlateKey === plateKey) return true;
     if (chassis && v.chassis && v.chassis.toUpperCase() === chassis) return true;
     if (
-      !plate &&
+      !plateKey &&
       !chassis &&
       v.model.trim().toLowerCase() === model.toLowerCase() &&
       (v.year || '').trim() === year

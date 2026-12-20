@@ -190,33 +190,80 @@ import {
 import { ErpLayoutShell } from './components/ErpLayoutShell';
 import { AuthGateView } from './components/AuthGateView';
 
-const DashboardView = lazy(() =>
+const CHUNK_RELOAD_GUARD_KEY = 'tem_de_tudo_chunk_reload_at';
+
+function isDynamicImportError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    /failed to fetch dynamically imported module/i.test(msg) ||
+    /importing a module script failed/i.test(msg) ||
+    /loading chunk [\w-]+ failed/i.test(msg) ||
+    /error loading dynamically imported module/i.test(msg)
+  );
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    try {
+      return await factory();
+    } catch (firstErr) {
+      if (!isDynamicImportError(firstErr)) {
+        throw firstErr;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 600));
+      try {
+        return await factory();
+      } catch (secondErr) {
+        if (typeof window !== 'undefined' && isDynamicImportError(secondErr)) {
+          try {
+            const lastReload = Number(
+              window.sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY) || '0'
+            );
+            const now = Date.now();
+            if (!Number.isFinite(lastReload) || now - lastReload > 15_000) {
+              window.sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, String(now));
+              window.location.reload();
+              return await new Promise<never>(() => {});
+            }
+          } catch {
+            // segue para ErrorBoundary amigável
+          }
+        }
+        throw secondErr;
+      }
+    }
+  });
+}
+
+const DashboardView = lazyWithRetry(() =>
   import('./components/DashboardView').then((m) => ({
     default: m.DashboardView,
   }))
 );
-const CatalogView = lazy(() =>
+const CatalogView = lazyWithRetry(() =>
   import('./components/CatalogView').then((m) => ({ default: m.CatalogView }))
 );
-const OrdersView = lazy(() =>
+const OrdersView = lazyWithRetry(() =>
   import('./components/OrdersView').then((m) => ({ default: m.OrdersView }))
 );
-const ProductFormView = lazy(() =>
+const ProductFormView = lazyWithRetry(() =>
   import('./components/ProductFormView').then((m) => ({
     default: m.ProductFormView,
   }))
 );
-const EventLogView = lazy(() =>
+const EventLogView = lazyWithRetry(() =>
   import('./components/EventLogView').then((m) => ({
     default: m.EventLogView,
   }))
 );
-const QuotePricingModal = lazy(() =>
+const QuotePricingModal = lazyWithRetry(() =>
   import('./components/QuotePricingModal').then((m) => ({
     default: m.QuotePricingModal,
   }))
 );
-const ContractMigrationView = lazy(() =>
+const ContractMigrationView = lazyWithRetry(() =>
   import('./components/ContractMigrationView').then((m) => ({
     default: m.ContractMigrationView,
   }))
@@ -235,52 +282,69 @@ import {
   type NfeStatus,
   type ServiceItem,
 } from './erp/serviceCatalog';
-const ServicesView = lazy(() =>
+const ServicesView = lazyWithRetry(() =>
   import('./components/ServicesView').then((m) => ({
     default: m.ServicesView,
   }))
 );
-const CadastrosView = lazy(() =>
+const CadastrosView = lazyWithRetry(() =>
   import('./components/CadastrosView').then((m) => ({
     default: m.CadastrosView,
   }))
 );
-const BiddingView = lazy(() =>
+const BiddingView = lazyWithRetry(() =>
   import('./components/BiddingView').then((m) => ({
     default: m.BiddingView,
   }))
 );
-const PurchaseXmlImportView = lazy(() =>
+const PurchaseXmlImportView = lazyWithRetry(() =>
   import('./components/PurchaseXmlImportView').then((m) => ({
     default: m.PurchaseXmlImportView,
   }))
 );
-const FinancialView = lazy(() =>
+const FinancialView = lazyWithRetry(() =>
   import('./components/FinancialView').then((m) => ({
     default: m.FinancialView,
   }))
 );
-const ReportsView = lazy(() =>
+const FiscalCenterView = lazyWithRetry(() =>
+  import('./components/FiscalCenterView').then((m) => ({
+    default: m.FiscalCenterView,
+  }))
+);
+const ReportsView = lazyWithRetry(() =>
   import('./components/ReportsView').then((m) => ({
     default: m.ReportsView,
   }))
 );
-const ServiceOrdersView = lazy(() =>
+const ServiceOrdersView = lazyWithRetry(() =>
   import('./components/ServiceOrdersView').then((m) => ({
     default: m.ServiceOrdersView,
   }))
 );
-const CsvSpreadsheetImportModal = lazy(() =>
+const CsvSpreadsheetImportModal = lazyWithRetry(() =>
   import('./components/CsvSpreadsheetImportModal').then((m) => ({
     default: m.CsvSpreadsheetImportModal,
   }))
 );
+const PosCashRegisterView = lazyWithRetry(() =>
+  import('./components/PosCashRegisterView').then((m) => ({
+    default: m.PosCashRegisterView,
+  }))
+);
+import type { PosSaleSubmissionPayload } from './components/PosCashRegisterView';
 import {
+  buildFinancialEntriesFromPosSale,
+  convertPosCartItemsToOrderItems,
+  formatPosPaymentSummaryText,
+  type PosSaleRecord,
+} from './erp/posCashRegisterModule';
+import {
+  buildProductImportFirestoreWrites,
   CSV_ENTITY_LABELS,
   type CsvImportEntityType,
   type CsvImportExecutionResult,
   type CsvImportPlan,
-  type CsvProductImportPayload,
 } from './erp/csvSpreadsheetImporter';
 import {
   FINANCIAL_ENTRIES_STORAGE_KEY,
@@ -400,6 +464,7 @@ import {
 } from './erp/adminAccessService';
 import {
   ERP_ROLES_METADATA,
+  canAccessFinance,
   canAccessTab,
   canEditInternalCosts,
   canManageBackups,
@@ -419,6 +484,8 @@ import {
   type AuditOperation,
 } from './erp/auditLogService';
 import type { EnrichedAuditEvent } from './components/EventLogView';
+import { buildFiscalBillingQueue } from './erp/fiscalBillingCenter';
+import { loadFiscalHistory } from './erp/fiscalApiClient';
 
 export default function App() {
   const {
@@ -1040,6 +1107,12 @@ export default function App() {
     entityType: CsvImportEntityType;
   }>({ open: false, entityType: 'products' });
   const [quickNewQuoteNonce, setQuickNewQuoteNonce] = useState<number>(0);
+  const [dossierTargetPlate, setDossierTargetPlate] = useState<string | null>(
+    null
+  );
+  const [manualQuotePrefillPlate, setManualQuotePrefillPlate] = useState<
+    string | null
+  >(null);
   const [incomingOrderAlert, setIncomingOrderAlert] = useState<{
     visible: boolean;
     protocol: string;
@@ -4201,82 +4274,126 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const actorUid = currentUser?.uid || 'admin';
     const actorEmail = currentUser?.email || undefined;
+    const allowInternalCosts = canEditInternalCosts(currentUserRole);
 
     try {
-      for (let i = 0; i < actionableRows.length; i += CHUNK_SIZE) {
-        const slice = actionableRows.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        const batchNum = Math.floor(i / CHUNK_SIZE) + 1;
-        const totalBatches = Math.ceil(actionableRows.length / CHUNK_SIZE);
+      if (plan.entityType === 'products') {
+        const { publicProductWrites, privateCostWrites } =
+          buildProductImportFirestoreWrites(plan, {
+            actorUid,
+            actorEmail,
+            canWriteInternalCosts: allowInternalCosts,
+            nowIso,
+            notes: 'Importado via planilha CSV/XLSX · Matrix',
+          });
 
-        onProgress({
-          processed,
-          total,
-          phase: `Gravando lote ${batchNum} de ${totalBatches} no Firestore...`,
-        });
+        const costWriteByDocId = new Map(
+          privateCostWrites.map((entry) => [entry.docId, entry])
+        );
+        const totalOps = publicProductWrites.length;
+        const totalBatches = Math.max(1, Math.ceil(totalOps / CHUNK_SIZE));
 
-        for (const row of slice) {
-          if (plan.entityType === 'products') {
-            const pPayload = row.payload as CsvProductImportPayload;
-            batch.set(
-              doc(db, 'products', pPayload.publicProduct.id),
-              pPayload.publicProduct
-            );
-            if (pPayload.costPrice !== undefined) {
+        for (let i = 0; i < publicProductWrites.length; i += CHUNK_SIZE) {
+          const slice = publicProductWrites.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          const batchNum = Math.floor(i / CHUNK_SIZE) + 1;
+
+          onProgress({
+            processed,
+            total: totalOps,
+            phase: `Gravando lote ${batchNum} de ${totalBatches} no Firestore...`,
+          });
+
+          for (const item of slice) {
+            // /products nunca recebe costPrice; custo é isolado em /product_internal_costs
+            batch.set(doc(db, 'products', item.docId), item.data);
+            const costEntry = costWriteByDocId.get(item.docId);
+            if (costEntry && allowInternalCosts) {
               batch.set(
-                doc(db, 'product_internal_costs', pPayload.publicProduct.id),
-                toFirestoreProductInternalCostPayload({
-                  productId: pPayload.publicProduct.id,
-                  costPrice: pPayload.costPrice,
-                  updatedByUid: actorUid,
-                  updatedByEmail: actorEmail,
-                  notes: 'Importado via planilha CSV / Matrix',
-                  updatedAt: nowIso,
-                })
+                doc(db, 'product_internal_costs', costEntry.docId),
+                costEntry.data
               );
             }
-            if (deletedProductIdsRef.current.delete(pPayload.publicProduct.id)) {
+            if (deletedProductIdsRef.current.delete(item.docId)) {
               deletedIdsChanged = true;
             }
-            if (deletedProductIdsRef.current.delete(pPayload.publicProduct.sku)) {
+            if (deletedProductIdsRef.current.delete(item.data.sku)) {
               deletedIdsChanged = true;
             }
-          } else if (plan.entityType === 'customers') {
-            const cRecord = row.payload as CustomerItem;
-            batch.set(
-              doc(db, 'customers', cRecord.id),
-              toFirestoreCustomerPayload(cRecord)
-            );
-          } else if (plan.entityType === 'suppliers') {
-            const sRecord = row.payload as SupplierItem;
-            batch.set(
-              doc(db, 'suppliers', sRecord.id),
-              toFirestoreSupplierPayload(sRecord)
-            );
-          } else {
-            const fRecord = row.payload as FinancialEntry;
-            batch.set(
-              doc(db, 'financial_entries', fRecord.id),
-              toFirestoreFinancialEntryPayload(fRecord)
-            );
           }
+
+          await batch.commit();
+          processed += slice.length;
+          onProgress({
+            processed,
+            total: totalOps,
+            phase:
+              processed >= totalOps
+                ? 'Finalizando sincronização...'
+                : `Gravado ${processed} de ${totalOps} produto(s)...`,
+          });
         }
 
-        await batch.commit();
-
-        for (const row of slice) {
-          if (row.status === 'create') createdCount += 1;
-          else if (row.status === 'update') updatedCount += 1;
+        createdCount = plan.stats.createCount;
+        updatedCount = plan.stats.updateCount;
+      } else {
+        // Deduplica por ID dentro do lote (última linha prevalece) evitando escritas duplicadas
+        const dedupedRowsMap = new Map<string, (typeof actionableRows)[number]>();
+        for (const row of actionableRows) {
+          const recId = (row.payload as { id: string }).id;
+          dedupedRowsMap.set(recId, row);
         }
-        processed += slice.length;
-        onProgress({
-          processed,
-          total,
-          phase:
-            processed >= total
-              ? 'Finalizando sincronização...'
-              : `Gravado ${processed} de ${total} registro(s)...`,
-        });
+        const dedupedRows = Array.from(dedupedRowsMap.values());
+        const totalDeduped = dedupedRows.length;
+
+        for (let i = 0; i < dedupedRows.length; i += CHUNK_SIZE) {
+          const slice = dedupedRows.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          const batchNum = Math.floor(i / CHUNK_SIZE) + 1;
+          const totalBatches = Math.max(1, Math.ceil(totalDeduped / CHUNK_SIZE));
+
+          onProgress({
+            processed,
+            total: totalDeduped,
+            phase: `Gravando lote ${batchNum} de ${totalBatches} no Firestore...`,
+          });
+
+          for (const row of slice) {
+            if (plan.entityType === 'customers') {
+              const cRecord = row.payload as CustomerItem;
+              batch.set(
+                doc(db, 'customers', cRecord.id),
+                toFirestoreCustomerPayload(cRecord)
+              );
+            } else if (plan.entityType === 'suppliers') {
+              const sRecord = row.payload as SupplierItem;
+              batch.set(
+                doc(db, 'suppliers', sRecord.id),
+                toFirestoreSupplierPayload(sRecord)
+              );
+            } else {
+              const fRecord = row.payload as FinancialEntry;
+              batch.set(
+                doc(db, 'financial_entries', fRecord.id),
+                toFirestoreFinancialEntryPayload(fRecord)
+              );
+            }
+          }
+
+          await batch.commit();
+          processed += slice.length;
+          onProgress({
+            processed,
+            total: totalDeduped,
+            phase:
+              processed >= totalDeduped
+                ? 'Finalizando sincronização...'
+                : `Gravado ${processed} de ${totalDeduped} registro(s)...`,
+          });
+        }
+
+        createdCount = plan.stats.createCount;
+        updatedCount = plan.stats.updateCount;
       }
 
       if (deletedIdsChanged) {
@@ -4479,6 +4596,7 @@ export default function App() {
       id: input.selectedCustomerId,
       document: input.document,
       name: trimmedName,
+      licensePlate: input.vehicle?.licensePlate,
     });
 
     const draft = buildCustomerDraftFromQuoteInput({
@@ -5799,6 +5917,264 @@ export default function App() {
     }
 
     return { ok: true, createdOrders };
+  };
+
+  const handleCompletePosSale = async (
+    payload: PosSaleSubmissionPayload
+  ): Promise<{
+    ok: boolean;
+    saleRecord?: PosSaleRecord;
+    errorMessage?: string;
+  }> => {
+    if (!payload.items || payload.items.length === 0) {
+      return {
+        ok: false,
+        errorMessage: 'Adicione pelo menos um item ao carrinho antes de finalizar.',
+      };
+    }
+
+    // Pré-validação de estoque para itens de catálogo (evita criar pedido órfão)
+    const requestedByProductId = new Map<string, number>();
+    for (const item of payload.items) {
+      if (item.itemType === 'part' && item.catalogProductId) {
+        const prev = requestedByProductId.get(item.catalogProductId) || 0;
+        requestedByProductId.set(
+          item.catalogProductId,
+          roundQuantity(prev + Number(item.quantity || 0), 4)
+        );
+      }
+    }
+    for (const [productId, requestedQty] of requestedByProductId.entries()) {
+      const product = products.find((p) => p.id === productId);
+      if (
+        product &&
+        !product.madeToOrder &&
+        requestedQty > Number(product.stock ?? 0) + 1e-6
+      ) {
+        return {
+          ok: false,
+          errorMessage: `Estoque insuficiente para ${product.name} (${product.sku}): disponível ${product.stock}, solicitado ${requestedQty}.`,
+        };
+      }
+    }
+
+    let canonicalId: string;
+    let allocatedProtocol: string;
+    try {
+      const allocated = await allocateNextSequentialQuoteCode(db, [
+        ...orders.map((o) => ({
+          canonicalId: o.canonicalId || o.id,
+          protocol: o.protocol,
+        })),
+        ...solicitacoes.map((s) => ({
+          canonicalId: s.id,
+          protocol: s.protocolo,
+        })),
+      ]);
+      canonicalId = allocated.canonicalId;
+      allocatedProtocol = allocated.protocol;
+    } catch {
+      canonicalId = generateCanonicalQuoteId();
+      allocatedProtocol = `#${canonicalId}`;
+    }
+
+    knownSolicitacaoIdsRef.current.add(canonicalId);
+    knownFirestoreOrderIdsRef.current.add(canonicalId);
+
+    const orderItems = convertPosCartItemsToOrderItems(payload.items);
+    const structuredItems: CanonicalItem[] = orderItems.map((it, idx) => ({
+      lineId: it.lineId || `pdv-line-${idx + 1}`,
+      sku: it.sku,
+      name: it.name,
+      quantity:
+        Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0
+          ? Math.max(MIN_LINE_QUANTITY, roundQuantity(Number(it.quantity), 4))
+          : 1,
+      unitPrice: Math.max(0, Number(it.unitPrice ?? 0) || 0),
+      ...(typeof it.unitCost === 'number' &&
+      Number.isFinite(it.unitCost) &&
+      it.unitCost > 0
+        ? { unitCost: Number(it.unitCost.toFixed(2)) }
+        : {}),
+      ...(it.itemType ? { itemType: it.itemType } : {}),
+      ...(it.brand ? { brand: it.brand } : {}),
+      ...(it.serviceId ? { serviceId: it.serviceId } : {}),
+      ...(it.catalogProductId ? { catalogProductId: it.catalogProductId } : {}),
+      ...(it.catalogSku ? { catalogSku: it.catalogSku } : {}),
+    }));
+
+    const paymentSummaryText = formatPosPaymentSummaryText(
+      payload.appliedByMethod
+    );
+    const discountPercent =
+      payload.discountValue > 0 && payload.subtotal > 0
+        ? Math.min(
+            100,
+            Number(((payload.discountValue / payload.subtotal) * 100).toFixed(4))
+          )
+        : 0;
+
+    const vehicleSummaryText =
+      [payload.vehicleModel, payload.vehiclePlate].filter(Boolean).join(' · ') ||
+      'Venda Balcão (PDV)';
+    const rawPartsText = structuredItems
+      .map((it) => `${it.quantity}x ${it.name}`)
+      .join(' | ');
+
+    try {
+      const created = await executeCanonicalCreateQuote(
+        canonicalAdapter,
+        {
+          canonicalId,
+          protocol: allocatedProtocol,
+          origin: 'erp_manual',
+          customerName: (payload.customerName || 'Consumidor Balcão').trim(),
+          customerPhone: payload.customerPhone?.trim() || 'Balcão',
+          customerDocument: payload.customerDocument?.trim() || undefined,
+          sellerName: payload.sellerName?.trim() || undefined,
+          vehicleSummary: vehicleSummaryText,
+          vehicleModel: payload.vehicleModel?.trim() || undefined,
+          licensePlate: payload.vehiclePlate?.trim().toUpperCase() || undefined,
+          rawPartsText,
+          items: structuredItems,
+          notes: [
+            `Venda Balcão PDV · Turno ${payload.shiftCode}`,
+            `Pagamento: ${paymentSummaryText}`,
+            payload.cashChange > 0
+              ? `Troco entregue: R$ ${payload.cashChange.toFixed(2)}`
+              : '',
+            payload.notes?.trim() || '',
+          ]
+            .filter(Boolean)
+            .join(' | '),
+          paymentTerms: paymentSummaryText,
+          freightCost: 0,
+          discountPercent,
+        },
+        getBackupActor()
+      );
+
+      if (!created.ok || !created.record) {
+        knownSolicitacaoIdsRef.current.delete(canonicalId);
+        knownFirestoreOrderIdsRef.current.delete(canonicalId);
+        return {
+          ok: false,
+          errorMessage:
+            created.message || 'Não foi possível registrar o pedido da venda PDV.',
+        };
+      }
+
+      const transitionResult = await executeCanonicalStatusTransition(
+        canonicalAdapter,
+        {
+          canonicalId,
+          targetStatus: 'venda_concluida',
+          expectedVersion: Math.max(1, Number(created.record.version ?? 1) || 1),
+          actor: getCurrentActorContext({
+            authorizedByAdmin: true,
+            reason: `Venda direta concluída no Balcão Rápido (PDV · ${payload.shiftCode})`,
+          }),
+        }
+      );
+
+      if (!transitionResult.ok) {
+        // Evita deixar orçamento órfão em aberto caso haja bloqueio de estoque concorrente
+        try {
+          await executeCanonicalStatusTransition(canonicalAdapter, {
+            canonicalId,
+            targetStatus: 'cancelado',
+            expectedVersion: Math.max(1, Number(created.record.version ?? 1) || 1),
+            actor: getCurrentActorContext({
+              authorizedByAdmin: true,
+              reason: 'Cancelamento automático após bloqueio na conclusão do PDV',
+            }),
+          });
+        } catch {
+          // Best-effort cleanup
+        }
+        return {
+          ok: false,
+          errorMessage:
+            transitionResult.message ||
+            'Falha ao baixar estoque e concluir a venda no PDV.',
+        };
+      }
+
+      const concludedOrder = canonicalQuoteToOrder(
+        transitionResult.record || created.record
+      );
+      persistAndBroadcastOrders([
+        concludedOrder,
+        ...orders.filter(
+          (o) => (o.canonicalId || o.solicitacaoId || o.id) !== canonicalId
+        ),
+      ]);
+
+      const nowIso = new Date().toISOString();
+      const saleRecord: PosSaleRecord = {
+        id: `pdv_${canonicalId}`,
+        orderId: canonicalId,
+        protocol: concludedOrder.protocol || allocatedProtocol,
+        shiftId: payload.shiftId,
+        createdAtIso: nowIso,
+        customerId: payload.customerId,
+        customerName: (payload.customerName || 'Consumidor Balcão').trim(),
+        customerDocument: payload.customerDocument,
+        customerPhone: payload.customerPhone,
+        vehiclePlate: payload.vehiclePlate,
+        vehicleModel: payload.vehicleModel,
+        sellerName: payload.sellerName,
+        items: payload.items,
+        subtotal: payload.subtotal,
+        discountValue: payload.discountValue,
+        total: payload.total,
+        payments: payload.payments,
+        appliedByMethod: payload.appliedByMethod,
+        cashTendered: payload.cashTendered,
+        cashChange: payload.cashChange,
+        notes: payload.notes,
+        stockDeducted: true,
+        financialSynced: false,
+      };
+
+      if (canAccessFinance(currentUserRole)) {
+        try {
+          const finEntries = buildFinancialEntriesFromPosSale({
+            sale: saleRecord,
+            saleDateIso: getTodayIsoDate(),
+            nowIso,
+          });
+          if (finEntries.length > 0) {
+            await handleBatchCreateFinancialEntries(finEntries);
+            saleRecord.financialSynced = true;
+          }
+        } catch {
+          // Mantém venda concluída mesmo se houver indisponibilidade momentânea no financeiro
+        }
+      }
+
+      appendEvent({
+        category: 'Orçamentos',
+        action: 'Venda Concluída no Balcão Rápido (PDV)',
+        description: `${saleRecord.customerName} · ${payload.items.length} item(ns) · ${paymentSummaryText} · Total R$ ${payload.total.toFixed(2)}`,
+        reference: saleRecord.protocol,
+        delta: saleRecord.financialSynced
+          ? 'Estoque baixado · Financeiro lançado'
+          : 'Estoque baixado · Turno de caixa',
+      });
+      setLastSyncTime(new Date().toLocaleTimeString('pt-BR'));
+
+      return { ok: true, saleRecord };
+    } catch (error) {
+      knownSolicitacaoIdsRef.current.delete(canonicalId);
+      knownFirestoreOrderIdsRef.current.delete(canonicalId);
+      const friendly = reportFirestoreError(
+        error,
+        OperationType.CREATE,
+        `solicitacoes_orcamento/${canonicalId}`
+      );
+      return { ok: false, errorMessage: friendly };
+    }
   };
 
   const handleDuplicateOrder = async (
@@ -7473,6 +7849,17 @@ export default function App() {
     [serviceOrders]
   );
 
+  const pendingFiscalBillingCount = useMemo(() => {
+    const queue = buildFiscalBillingQueue({
+      orders: deduplicatedOrders,
+      serviceOrders,
+      fiscalHistory: loadFiscalHistory(),
+      financialEntries,
+      customers,
+    });
+    return queue.filter((item) => !item.isFullyBilled).length;
+  }, [deduplicatedOrders, serviceOrders, financialEntries, customers, activeTab]);
+
   const handleOpenLinkedOrder = (linkedOrderId?: string) => {
     if (!linkedOrderId) {
       navigateToTab('orders');
@@ -7500,15 +7887,31 @@ export default function App() {
     navigateToTab('orders');
   };
 
+  const handleOpenVehicleDossier = (plate: string) => {
+    const clean = plate.trim();
+    if (!clean) return;
+    setDossierTargetPlate(clean);
+    navigateToTab('workshop');
+  };
+
+  const handleStartManualQuoteForPlate = (plate: string) => {
+    const clean = plate.trim();
+    if (!clean) return;
+    setManualQuotePrefillPlate(clean);
+    navigateToTab('orders');
+  };
+
   const viewTitles: Record<ActiveTab, string> = {
     dashboard: 'Visão Geral / Dashboard Operacional',
+    pdv: 'Balcão Rápido (PDV) & Fechamento de Caixa Diário',
     orders: 'Central Unificada de Orçamentos & Pedidos',
     history: 'Histórico de Pedidos Concluídos & Cancelados',
     workshop: 'Ordens de Serviço (OS) · Controle de Oficina e Pátio',
+    fiscal: 'Central Fiscal & Faturamento (NF-e, NFS-e e Cobranças)',
     finance: 'Financeiro · Contas a Receber, Pagar e Fluxo de Caixa',
     reports: 'Relatórios Gerenciais · DRE, Lucratividade e Curva ABC',
     bidding: 'Licitações, Empenhos & Certidões (Lei 14.133/2021)',
-    purchases: 'Entradas de Compra & Importação de XML (NF-e)',
+    purchases: 'Compras, Reposição & Entradas XML (NF-e)',
     catalog: 'Catálogo de Peças & Controle de Estoque',
     services: 'Cadastro de Serviços & Mão de Obra',
     cadastros: 'Cadastros Comerciais & Fiscais (Clientes, Fornecedores, Vendedores e CFOP)',
@@ -7583,6 +7986,7 @@ export default function App() {
         biddingCount={activeBidsCount}
         biddingAlertsCount={biddingAlertsCount}
         purchaseInvoicesCount={purchaseInvoices.length}
+        pendingFiscalBillingCount={pendingFiscalBillingCount}
         financialOverdueCount={financialOverdueCount}
         openServiceOrdersCount={openServiceOrdersCount}
         productsCount={products.length}
@@ -7717,6 +8121,37 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'pdv' && canAccessTab(currentUserRole, 'pdv') && (
+          <PosCashRegisterView
+            products={products}
+            services={services}
+            customers={customers}
+            sellers={sellers}
+            companyProfile={companyProfile}
+            operatorName={
+              currentUser.displayName || currentUser.email || 'Operador'
+            }
+            operatorEmail={currentUser.email || undefined}
+            canWriteFinance={canAccessFinance(currentUserRole)}
+            onCompletePosSale={handleCompletePosSale}
+            onSaveCashMovementFinancial={
+              canAccessFinance(currentUserRole)
+                ? handleSaveFinancialEntry
+                : undefined
+            }
+            onNavigateToFiscal={
+              canAccessTab(currentUserRole, 'fiscal')
+                ? () => navigateToTab('fiscal')
+                : undefined
+            }
+            onNavigateToVehicleDossier={
+              canAccessTab(currentUserRole, 'workshop')
+                ? handleOpenVehicleDossier
+                : undefined
+            }
+          />
+        )}
+
         {activeTab === 'orders' && canAccessTab(currentUserRole, 'orders') && (
           <OrdersView
             orders={deduplicatedOrders}
@@ -7757,6 +8192,13 @@ export default function App() {
             linkedServiceOrders={serviceOrders}
             onOpenBiddingTab={() => navigateToTab('bidding')}
             onOpenWorkshopTab={() => navigateToTab('workshop')}
+            onOpenVehicleDossier={
+              canAccessTab(currentUserRole, 'workshop')
+                ? handleOpenVehicleDossier
+                : undefined
+            }
+            prefillManualQuotePlate={manualQuotePrefillPlate}
+            onClearPrefillManualQuotePlate={() => setManualQuotePrefillPlate(null)}
             canViewInternalCosts={canViewInternalCosts(currentUserRole)}
           />
         )}
@@ -7795,6 +8237,11 @@ export default function App() {
             linkedServiceOrders={serviceOrders}
             onOpenBiddingTab={() => navigateToTab('bidding')}
             onOpenWorkshopTab={() => navigateToTab('workshop')}
+            onOpenVehicleDossier={
+              canAccessTab(currentUserRole, 'workshop')
+                ? handleOpenVehicleDossier
+                : undefined
+            }
             canViewInternalCosts={canViewInternalCosts(currentUserRole)}
           />
         )}
@@ -7812,6 +8259,28 @@ export default function App() {
             onDeleteServiceOrder={handleDeleteServiceOrder}
             onCreateOrderFromServiceOrder={handleCreateOrderFromServiceOrder}
             onOpenOrdersTab={handleOpenLinkedOrder}
+            onQuickSaveCustomer={handleQuickSaveCustomerFromQuote}
+            initialDossierPlate={dossierTargetPlate}
+            onClearInitialDossierPlate={() => setDossierTargetPlate(null)}
+            onOpenNewQuoteForPlate={
+              canAccessTab(currentUserRole, 'orders')
+                ? handleStartManualQuoteForPlate
+                : undefined
+            }
+          />
+        )}
+
+        {activeTab === 'fiscal' && canAccessTab(currentUserRole, 'fiscal') && (
+          <FiscalCenterView
+            orders={deduplicatedOrders}
+            serviceOrders={serviceOrders}
+            products={products}
+            customers={customers}
+            financialEntries={financialEntries}
+            onSaveFinancialEntry={handleSaveFinancialEntry}
+            onBatchSaveFinancialEntries={handleBatchCreateFinancialEntries}
+            onNavigateToSettings={() => navigateToTab('settings')}
+            onNavigateToPurchases={() => navigateToTab('purchases')}
           />
         )}
 
@@ -7840,6 +8309,8 @@ export default function App() {
             purchaseInvoices={purchaseInvoices}
             bids={publicBids}
             financialEntries={financialEntries}
+            sellers={sellers}
+            onSaveFinancialEntry={handleSaveFinancialEntry}
           />
         )}
 
@@ -7875,6 +8346,9 @@ export default function App() {
             purchaseInvoices={purchaseInvoices}
             supplierLinks={supplierLinks}
             operationNatures={operationNatures}
+            orders={orders}
+            serviceOrders={serviceOrders}
+            companyProfile={companyProfile}
             onConfirmImport={handleConfirmPurchaseXmlImport}
             onDeletePurchaseInvoice={handleDeletePurchaseInvoice}
             onNavigateToCatalog={() => navigateToTab('catalog')}
@@ -7899,6 +8373,11 @@ export default function App() {
             servicesCount={services.length}
             onOpenNewProduct={
               cadPerms.canCreateEditProducts ? handleOpenNewProduct : undefined
+            }
+            onOpenVehicleDossier={
+              canAccessTab(currentUserRole, 'workshop')
+                ? handleOpenVehicleDossier
+                : undefined
             }
             productsContent={
               <CatalogView
@@ -8173,6 +8652,7 @@ export default function App() {
             customers={customers}
             suppliers={suppliers}
             financialEntries={financialEntries}
+            canEditInternalCosts={canEditInternalCosts(currentUserRole)}
             onClose={() =>
               setCsvImportModal((prev) => ({ ...prev, open: false }))
             }

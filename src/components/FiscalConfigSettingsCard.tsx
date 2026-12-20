@@ -187,8 +187,7 @@ export const FiscalConfigSettingsCard: React.FC<
             </p>
             <p className="text-slate-400">
               Tokens da API Focus NFe nunca são inseridos ou armazenados no navegador. Configure{' '}
-              <code className="font-mono text-slate-200">FOCUS_NFE_TOKEN_HOMOLOGACAO</code> e{' '}
-              <code className="font-mono text-slate-200">FOCUS_NFE_TOKEN_PRODUCAO</code> nas variáveis de ambiente do backend.
+              <code className="font-mono text-slate-200">FOCUS_NFE_TOKEN</code> nas variáveis de ambiente da Vercel/servidor (URL base alternada automaticamente entre Homologação e Produção).
             </p>
           </div>
         </div>

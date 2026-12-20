@@ -22,7 +22,10 @@ import {
 } from '../erp/brazilLookup';
 import {
   CUSTOMER_TYPE_LABELS,
+  findCustomerVehicleByPlate,
   formatFleetVehicleSummary,
+  isCompleteBrazilLicensePlate,
+  normalizeLicensePlateKey,
   type CustomerFleetVehicle,
   type CustomerItem,
 } from '../erp/customerSupplierRegistrations';
@@ -345,6 +348,7 @@ export const CustomerFleetQuickPicker: React.FC<CustomerFleetQuickPickerProps> =
   const filteredCustomers = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     const qDigits = onlyDigits(searchText);
+    const qPlate = normalizeLicensePlateKey(searchText);
     const list = activeCustomers.filter((c) => {
       if (!q) return true;
       const inName =
@@ -359,6 +363,8 @@ export const CustomerFleetQuickPicker: React.FC<CustomerFleetQuickPickerProps> =
         (v) =>
           v.model.toLowerCase().includes(q) ||
           (v.licensePlate || '').toLowerCase().includes(q) ||
+          (qPlate.length >= 2 &&
+            normalizeLicensePlateKey(v.licensePlate).includes(qPlate)) ||
           (v.chassis || '').toLowerCase().includes(q)
       );
       return inName || inDoc || inPhone || inCity || inFleet;
@@ -412,12 +418,22 @@ export const CustomerFleetQuickPicker: React.FC<CustomerFleetQuickPickerProps> =
             setTimeout(() => setIsDropdownOpen(false), 160);
           }}
           onChange={(e) => {
-            setSearchText(e.target.value);
+            const nextVal = e.target.value;
+            setSearchText(nextVal);
             setIsDropdownOpen(true);
+            if (isCompleteBrazilLicensePlate(nextVal)) {
+              const exact = findCustomerVehicleByPlate(activeCustomers, nextVal);
+              if (exact) {
+                onSelectCustomer(exact.customer);
+                onSelectFleetVehicle(exact.vehicle);
+                setSearchText('');
+                setIsDropdownOpen(false);
+              }
+            }
           }}
           placeholder={
             activeCustomers.length > 0
-              ? 'Buscar cliente salvo por nome, CNPJ/CPF, cidade ou placa...'
+              ? 'Buscar cliente salvo por placa (puxa veículo), nome, CNPJ/CPF ou cidade...'
               : 'Nenhum cliente cadastrado ainda — digite os dados abaixo e salve em 1 clique'
           }
           data-testid="quick-customer-search-input"
@@ -441,41 +457,59 @@ export const CustomerFleetQuickPicker: React.FC<CustomerFleetQuickPickerProps> =
                 Nenhum cliente encontrado para &ldquo;{searchText}&rdquo;.
               </div>
             ) : (
-              filteredCustomers.map((customer) => (
-                <button
-                  key={customer.id}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    onSelectCustomer(customer);
-                    setSearchText('');
-                    setIsDropdownOpen(false);
-                  }}
-                  className="w-full text-left px-3 py-2 hover:bg-slate-800/80 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white truncate">
-                      {customer.name}
-                    </span>
-                    <span className="text-[11px] text-slate-400 shrink-0">
-                      {CUSTOMER_TYPE_LABELS[customer.customerType]}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
-                    {customer.document && (
-                      <span className="font-mono tabular-nums text-slate-300">
-                        {customer.document}
+              filteredCustomers.map((customer) => {
+                const qPlate = normalizeLicensePlateKey(searchText);
+                const matchedVehicle =
+                  qPlate.length >= 2
+                    ? customer.fleet.find((v) =>
+                        normalizeLicensePlateKey(v.licensePlate).includes(qPlate)
+                      )
+                    : undefined;
+                return (
+                  <button
+                    key={customer.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      onSelectCustomer(customer);
+                      if (matchedVehicle) {
+                        onSelectFleetVehicle(matchedVehicle);
+                      }
+                      setSearchText('');
+                      setIsDropdownOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2 hover:bg-slate-800/80 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white truncate">
+                        {customer.name}
                       </span>
-                    )}
-                    {customer.cityState && <span>· {customer.cityState}</span>}
-                    {customer.fleet.length > 0 && (
-                      <span className="text-orange-400 font-medium">
-                        · {customer.fleet.length} veículo{customer.fleet.length === 1 ? '' : 's'}
+                      <span className="text-[11px] text-slate-400 shrink-0">
+                        {CUSTOMER_TYPE_LABELS[customer.customerType]}
                       </span>
-                    )}
-                  </div>
-                </button>
-              ))
+                    </div>
+                    <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                      {matchedVehicle && (
+                        <span className="font-mono font-bold text-orange-300">
+                          {matchedVehicle.licensePlate} · {matchedVehicle.model}
+                        </span>
+                      )}
+                      {customer.document && (
+                        <span className="font-mono tabular-nums text-slate-300">
+                          {matchedVehicle ? '· ' : ''}
+                          {customer.document}
+                        </span>
+                      )}
+                      {customer.cityState && <span>· {customer.cityState}</span>}
+                      {customer.fleet.length > 0 && !matchedVehicle && (
+                        <span className="text-orange-400 font-medium">
+                          · {customer.fleet.length} veículo{customer.fleet.length === 1 ? '' : 's'}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
         )}

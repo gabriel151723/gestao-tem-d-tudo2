@@ -17,6 +17,7 @@ import {
   Save,
   Loader2,
   SlidersHorizontal,
+  History,
 } from 'lucide-react';
 import { getNextAdhocItemCode } from '../erp/canonicalContract';
 import {
@@ -43,10 +44,14 @@ import { sanitizePdfItemDescription } from '../erp/quotePdfGenerator';
 import type { SellerItem } from '../erp/auxiliaryRegistrations';
 import {
   CUSTOMER_TYPE_LABELS,
+  findCustomerVehicleByPlate,
   formatFleetVehicleSummary,
+  isCompleteBrazilLicensePlate,
+  normalizeLicensePlateKey,
   type CustomerFleetVehicle,
   type CustomerItem,
   type CustomerType,
+  type PlateVehicleMatch,
 } from '../erp/customerSupplierRegistrations';
 import {
   DEFAULT_DELIVERY_LEAD_TIME,
@@ -61,6 +66,7 @@ import { CepLookupField, CnpjLookupField } from './BrazilLookupInputs';
 import { DecimalNumericInput } from './DecimalNumericInput';
 import { DeliveryLeadTimeSelect } from './DeliveryLeadTimeSelect';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
+import { VehiclePlateLookupInput } from './VehiclePlateLookupInput';
 
 export interface ManualBatchVehicleInput {
   model: string;
@@ -165,6 +171,9 @@ interface ManualBatchQuoteModalProps {
       chassis?: string;
     };
   }) => Promise<{ ok: boolean; message: string; customer?: CustomerItem }>;
+  /** Quando passado, pré-preenche cliente e veículo pela placa ao abrir o orçamento manual */
+  initialPlate?: string | null;
+  onOpenVehicleDossier?: (plate: string) => void;
 }
 
 function createEmptyVehicleDraft(fleetVehicle?: CustomerFleetVehicle): VehicleDraft {
@@ -209,6 +218,8 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
   catalogServices,
   onSubmitBatch,
   onQuickSaveCustomer,
+  initialPlate = null,
+  onOpenVehicleDossier,
 }) => {
   const dialogRef = useAccessibleDialog<HTMLDivElement>({
     isOpen,
@@ -253,6 +264,12 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
     createEmptyVehicleDraft(),
   ]);
   const [activeVehicleIdx, setActiveVehicleIdx] = useState(0);
+  const [plateActionFeedback, setPlateActionFeedback] = useState<{
+    type: 'success' | 'info' | 'warning';
+    message: string;
+  } | null>(null);
+  const [foreignPlateConflict, setForeignPlateConflict] =
+    useState<PlateVehicleMatch | null>(null);
 
   // Entrada de item avulso na aba ativa
   const [adhocType, setAdhocType] = useState<'part' | 'service'>('part');
@@ -349,6 +366,8 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
       );
       setShowBatchDefaultsPanel(false);
       setShowVehicleExtraFields(false);
+      setPlateActionFeedback(null);
+      setForeignPlateConflict(null);
       setVehicles([createEmptyVehicleDraft()]);
     } else {
       setSelectedCustomerId('');
@@ -373,9 +392,41 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
       );
       setShowBatchDefaultsPanel(false);
       setShowVehicleExtraFields(false);
-      setVehicles([createEmptyVehicleDraft()]);
+      setPlateActionFeedback(null);
+      setForeignPlateConflict(null);
+
+      const cleanInitPlate = (initialPlate || '').trim().toUpperCase();
+      if (cleanInitPlate) {
+        const match = findCustomerVehicleByPlate(customers, cleanInitPlate);
+        if (match) {
+          setSelectedCustomerId(match.customer.id);
+          setCustomerName(match.customer.name || match.customer.tradeName || '');
+          setWhatsapp(match.customer.phone || '');
+          setDocument(match.customer.document || '');
+          setContactName(match.customer.contactName || '');
+          setZipCode(match.customer.zipCode || '');
+          setAddress(match.customer.address || '');
+          setNeighborhood(match.customer.neighborhood || '');
+          setCityState(match.customer.cityState || '');
+          setVehicles([createEmptyVehicleDraft(match.vehicle)]);
+          setPlateActionFeedback({
+            type: 'success',
+            message: `Placa ${match.vehicle.licensePlate || cleanInitPlate} pré-preenchida a partir do Prontuário (${match.customer.name} · ${match.vehicle.model}).`,
+          });
+        } else {
+          const draft = createEmptyVehicleDraft();
+          draft.licensePlate = cleanInitPlate;
+          setVehicles([draft]);
+          setPlateActionFeedback({
+            type: 'info',
+            message: `Placa ${cleanInitPlate} preenchida — complete os dados do cliente e veículo abaixo.`,
+          });
+        }
+      } else {
+        setVehicles([createEmptyVehicleDraft()]);
+      }
     }
-  }, [isOpen, targetBatch, customers, sellers]);
+  }, [isOpen, targetBatch, initialPlate, customers, sellers]);
 
   // Se os vendedores carregarem logo após abrir o modal, preenche vendedor padrão sem apagar nenhum campo
   useEffect(() => {
@@ -393,6 +444,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
 
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
+    const qPlate = normalizeLicensePlateKey(customerSearch);
     const list = customers.filter((c) => c.active !== false);
     if (!q) return list.slice(0, 8);
     return list
@@ -401,7 +453,15 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
-        return hay.includes(q);
+        if (hay.includes(q)) return true;
+        if (qPlate.length >= 2) {
+          return (c.fleet || []).some(
+            (v) =>
+              normalizeLicensePlateKey(v.licensePlate).includes(qPlate) ||
+              v.model.toLowerCase().includes(q)
+          );
+        }
+        return false;
       })
       .slice(0, 8);
   }, [customers, customerSearch]);
@@ -409,7 +469,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
   const safeActiveIdx = Math.min(activeVehicleIdx, Math.max(0, vehicles.length - 1));
   const activeVehicle = vehicles[safeActiveIdx] || vehicles[0];
 
-  const handleSelectCustomer = (customer: CustomerItem) => {
+  const applyCustomerFields = (customer: CustomerItem) => {
     setSelectedCustomerId(customer.id);
     setCustomerName(customer.name || customer.tradeName || '');
     setWhatsapp(customer.phone || '');
@@ -421,6 +481,11 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
     setCityState(customer.cityState || '');
     setCustomerSearch('');
     setShowCustomerDropdown(false);
+    setForeignPlateConflict(null);
+  };
+
+  const handleSelectCustomer = (customer: CustomerItem) => {
+    applyCustomerFields(customer);
 
     // Se o único veículo atual estiver completamente vazio e o cliente tiver 1 veículo na frota, já pré-preenche
     if (
@@ -432,6 +497,217 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
       setVehicles([createEmptyVehicleDraft(customer.fleet[0])]);
       setActiveVehicleIdx(0);
     }
+  };
+
+  /**
+   * Adiciona ou foca um veículo puxado pela placa sem duplicar abas nem misturar clientes.
+   */
+  const applyMatchedVehicleToQuote = (
+    match: PlateVehicleMatch,
+    options?: { targetTabIdx?: number; forceSwitchCustomer?: boolean }
+  ) => {
+    const { customer, vehicle, normalizedPlate } = match;
+    const plateDisplay = (vehicle.licensePlate || normalizedPlate).toUpperCase();
+
+    // Proteção contra mistura acidental de clientes
+    if (
+      selectedCustomerId &&
+      selectedCustomerId !== customer.id &&
+      !options?.forceSwitchCustomer
+    ) {
+      setForeignPlateConflict(match);
+      setPlateActionFeedback({
+        type: 'warning',
+        message: `A placa ${plateDisplay} está cadastrada em outro cliente (${customer.name}). Confirme se deseja trocar o cliente ou manter o atual.`,
+      });
+      return;
+    }
+
+    const switchingCustomer =
+      Boolean(options?.forceSwitchCustomer) && selectedCustomerId !== customer.id;
+
+    if (!selectedCustomerId || switchingCustomer) {
+      applyCustomerFields(customer);
+    } else {
+      setForeignPlateConflict(null);
+    }
+
+    if (switchingCustomer) {
+      setVehicles([createEmptyVehicleDraft(vehicle)]);
+      setActiveVehicleIdx(0);
+      setPlateActionFeedback({
+        type: 'success',
+        message: `Cliente trocado para ${customer.name} · Veículo ${vehicle.model} (${plateDisplay}) preenchido.`,
+      });
+      return;
+    }
+
+    // Verifica se essa placa ou fleetVehicleId JÁ existe em alguma aba (evita duplicação)
+    const duplicateIdx = vehicles.findIndex((v, idx) => {
+      if (options?.targetTabIdx !== undefined && idx === options.targetTabIdx) {
+        return false;
+      }
+      if (v.fleetVehicleId && v.fleetVehicleId === vehicle.id) return true;
+      const existingPlateKey = normalizeLicensePlateKey(v.licensePlate);
+      return Boolean(existingPlateKey && existingPlateKey === normalizedPlate);
+    });
+
+    if (duplicateIdx >= 0) {
+      // Se o usuário estava digitando numa aba vazia extra, remove a aba em branco e foca a existente
+      if (
+        options?.targetTabIdx !== undefined &&
+        options.targetTabIdx !== duplicateIdx &&
+        vehicles.length > 1 &&
+        !vehicles[options.targetTabIdx]?.model.trim() &&
+        vehicles[options.targetTabIdx]?.items.length === 0
+      ) {
+        const nextList = vehicles.filter((_, i) => i !== options.targetTabIdx);
+        const adjustedIdx =
+          duplicateIdx > options.targetTabIdx ? duplicateIdx - 1 : duplicateIdx;
+        setVehicles(nextList);
+        setActiveVehicleIdx(adjustedIdx);
+        setPlateActionFeedback({
+          type: 'info',
+          message: `Placa ${plateDisplay} já está na aba V${adjustedIdx + 1} (${vehicle.model}) — aba focada sem duplicar.`,
+        });
+        return;
+      }
+      setActiveVehicleIdx(duplicateIdx);
+      setPlateActionFeedback({
+        type: 'info',
+        message: `Placa ${plateDisplay} já está na aba V${duplicateIdx + 1} (${vehicle.model}) — evitamos duplicação.`,
+      });
+      return;
+    }
+
+    // Se há uma aba alvo específica (ex.: usuário digitou a placa direto na aba V2), preenche essa aba
+    if (options?.targetTabIdx !== undefined) {
+      setVehicles((prev) =>
+        prev.map((v, idx) =>
+          idx === options.targetTabIdx
+            ? {
+                ...v,
+                fleetVehicleId: vehicle.id,
+                model: vehicle.model,
+                engine: vehicle.engine || '',
+                year: vehicle.year || '',
+                licensePlate: plateDisplay,
+                chassis: (vehicle.chassis || '').toUpperCase(),
+              }
+            : v
+        )
+      );
+      setPlateActionFeedback({
+        type: 'success',
+        message: `Veículo ${vehicle.model} (${plateDisplay}) preenchido em V${options.targetTabIdx + 1} · Cliente ${customer.name}.`,
+      });
+      return;
+    }
+
+    // Se a aba ativa (ou única aba) está completamente vazia, reutiliza ela sem criar aba sobrando
+    const currentTab = vehicles[safeActiveIdx];
+    const currentIsBlank =
+      Boolean(currentTab) &&
+      !currentTab.fleetVehicleId &&
+      !currentTab.model.trim() &&
+      !currentTab.engine.trim() &&
+      currentTab.items.length === 0;
+
+    if (currentIsBlank) {
+      setVehicles((prev) =>
+        prev.map((v, idx) =>
+          idx === safeActiveIdx ? createEmptyVehicleDraft(vehicle) : v
+        )
+      );
+      setPlateActionFeedback({
+        type: 'success',
+        message: `Placa ${plateDisplay} puxada · ${customer.name} · ${vehicle.model}.`,
+      });
+      return;
+    }
+
+    // Caso contrário, adiciona uma nova aba (V2, V3...) já preenchida!
+    const nextVehicles = [...vehicles, createEmptyVehicleDraft(vehicle)];
+    setVehicles(nextVehicles);
+    setActiveVehicleIdx(nextVehicles.length - 1);
+    setPlateActionFeedback({
+      type: 'success',
+      message: `Veículo V${nextVehicles.length} adicionado pela placa ${plateDisplay}: ${vehicle.model}.`,
+    });
+  };
+
+  const handleActiveVehiclePlateInputChange = (rawPlate: string) => {
+    const upper = rawPlate.toUpperCase();
+    updateActiveVehicle({ licensePlate: upper });
+
+    if (!isCompleteBrazilLicensePlate(upper)) return;
+    const norm = normalizeLicensePlateKey(upper);
+
+    // Primeiro verifica duplicidade em outra aba do mesmo orçamento
+    const dupIdx = vehicles.findIndex(
+      (v, idx) =>
+        idx !== safeActiveIdx && normalizeLicensePlateKey(v.licensePlate) === norm
+    );
+    if (dupIdx >= 0) {
+      const existingMatch = findCustomerVehicleByPlate(customers, upper, {
+        preferredCustomerId: selectedCustomerId || undefined,
+      });
+      if (existingMatch) {
+        applyMatchedVehicleToQuote(existingMatch, { targetTabIdx: safeActiveIdx });
+      } else {
+        setActiveVehicleIdx(dupIdx);
+        setPlateActionFeedback({
+          type: 'info',
+          message: `A placa ${norm} já foi informada na aba V${dupIdx + 1} — focamos a aba existente sem duplicar.`,
+        });
+      }
+      return;
+    }
+
+    const match = findCustomerVehicleByPlate(customers, upper, {
+      preferredCustomerId: selectedCustomerId || undefined,
+    });
+    if (match) {
+      applyMatchedVehicleToQuote(match, { targetTabIdx: safeActiveIdx });
+    } else {
+      setPlateActionFeedback({
+        type: 'info',
+        message: `Placa ${norm} ainda não cadastrada em Clientes — informe o modelo e clique em "Salvar cliente" para gravar na frota.`,
+      });
+    }
+  };
+
+  const handleAddUnregisteredPlateVehicle = (normalizedPlate: string) => {
+    const existingIdx = vehicles.findIndex(
+      (v) => normalizeLicensePlateKey(v.licensePlate) === normalizedPlate
+    );
+    if (existingIdx >= 0) {
+      setActiveVehicleIdx(existingIdx);
+      setPlateActionFeedback({
+        type: 'info',
+        message: `A placa ${normalizedPlate} já está aberta na aba V${existingIdx + 1}.`,
+      });
+      return;
+    }
+    const currentTab = vehicles[safeActiveIdx];
+    const currentIsBlank =
+      Boolean(currentTab) &&
+      !currentTab.model.trim() &&
+      !currentTab.licensePlate.trim() &&
+      currentTab.items.length === 0;
+    if (currentIsBlank) {
+      updateActiveVehicle({ licensePlate: normalizedPlate });
+    } else {
+      const blank = createEmptyVehicleDraft();
+      blank.licensePlate = normalizedPlate;
+      const next = [...vehicles, blank];
+      setVehicles(next);
+      setActiveVehicleIdx(next.length - 1);
+    }
+    setPlateActionFeedback({
+      type: 'info',
+      message: `Placa ${normalizedPlate} não encontrada no cadastro — preencha o modelo e clique em "Salvar cliente" para adicionar à frota.`,
+    });
   };
 
   const handleCnpjFound = (result: CnpjLookupResult) => {
@@ -1062,6 +1338,22 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {onOpenVehicleDossier &&
+                  activeVehicle?.licensePlate?.trim().length >= 5 && (
+                    <button
+                      type="button"
+                      data-testid="manual-quote-open-dossier-btn"
+                      onClick={() => {
+                        const targetPlate = activeVehicle.licensePlate.trim();
+                        onClose();
+                        onOpenVehicleDossier(targetPlate);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-sky-300 hover:text-sky-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>Ver Prontuário</span>
+                    </button>
+                  )}
                 {onQuickSaveCustomer && !isAppendMode && (
                   <button
                     type="button"
@@ -1112,6 +1404,96 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
               </div>
             )}
 
+            {/* Busca rápida pela Placa (puxa Cliente + Veículo automaticamente) */}
+            {!isAppendMode && customers.length > 0 && (
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/70 p-3 space-y-2">
+                <VehiclePlateLookupInput
+                  customers={customers}
+                  filterCustomerId={selectedCustomerId || undefined}
+                  testId="manual-top-plate-lookup-input"
+                  label="Buscar Cliente & Veículo pela Placa"
+                  placeholder="Digite a placa (ex.: OUK8143 ou ABC1D23) para preencher cliente e veículo automaticamente..."
+                  onMatchSelected={(match) => applyMatchedVehicleToQuote(match)}
+                  onForeignPlateDetected={(match) =>
+                    applyMatchedVehicleToQuote(match)
+                  }
+                  onPlateNotFound={handleAddUnregisteredPlateVehicle}
+                />
+              </div>
+            )}
+
+            {/* Alerta de conflito entre clientes (placa pertence a outro cliente) */}
+            {foreignPlateConflict && (
+              <div
+                role="alert"
+                data-testid="manual-foreign-plate-conflict"
+                className="px-3.5 py-2.5 rounded-lg bg-amber-950/60 border border-amber-500/50 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    A placa{' '}
+                    <strong className="font-mono">
+                      {foreignPlateConflict.vehicle.licensePlate ||
+                        foreignPlateConflict.normalizedPlate}
+                    </strong>{' '}
+                    pertence a{' '}
+                    <strong>{foreignPlateConflict.customer.name}</strong> (
+                    {foreignPlateConflict.vehicle.model}).
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!isAppendMode && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyMatchedVehicleToQuote(foreignPlateConflict, {
+                          forceSwitchCustomer: true,
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-md bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-[11px] cursor-pointer"
+                    >
+                      Trocar para {foreignPlateConflict.customer.name.slice(0, 24)}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setForeignPlateConflict(null)}
+                    className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                  >
+                    Manter cliente atual
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {plateActionFeedback && !foreignPlateConflict && (
+              <div
+                role="status"
+                data-testid="manual-plate-feedback"
+                className={`px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+                  plateActionFeedback.type === 'success'
+                    ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                    : plateActionFeedback.type === 'warning'
+                      ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                      : 'bg-slate-900 border-slate-700 text-slate-200'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{plateActionFeedback.message}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPlateActionFeedback(null)}
+                  aria-label="Fechar aviso"
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Busca de cliente cadastrado */}
             {!isAppendMode && customers.length > 0 && (
               <div className="relative">
@@ -1125,7 +1507,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                     setCustomerSearch(e.target.value);
                     setShowCustomerDropdown(true);
                   }}
-                  placeholder="Buscar cliente cadastrado por nome, CNPJ ou telefone para carregar a frota..."
+                  placeholder="Ou buscar cliente cadastrado por nome, CNPJ, telefone ou placa..."
                   className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:border-orange-500 outline-none"
                 />
                 {showCustomerDropdown && filteredCustomers.length > 0 && (
@@ -1148,7 +1530,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                           </div>
                         </div>
                         <span className="text-[11px] text-orange-400 font-mono whitespace-nowrap shrink-0">
-                          {c.fleet.length} {c.fleet.length === 1 ? 'veíc.' : 'veíc.'}
+                          {c.fleet.length} veíc.
                         </span>
                       </button>
                     ))}
@@ -1479,16 +1861,21 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
               <div className="flex flex-wrap items-center gap-1.5">
                 {vehicles.map((v, idx) => {
                   const isActive = idx === safeActiveIdx;
+                  const platePart = v.licensePlate.trim()
+                    ? ` · ${v.licensePlate.trim().toUpperCase()}`
+                    : '';
                   const label = v.model.trim()
-                    ? `V${idx + 1} · ${v.model.trim()}`
-                    : `Veículo ${idx + 1}`;
+                    ? `V${idx + 1} · ${v.model.trim()}${platePart}`
+                    : v.licensePlate.trim()
+                      ? `V${idx + 1}${platePart}`
+                      : `Veículo ${idx + 1}`;
                   return (
                     <button
                       key={v.draftId}
                       type="button"
                       onClick={() => setActiveVehicleIdx(idx)}
                       data-testid={`manual-batch-vehicle-tab-${idx}`}
-                      className={`px-3 py-2 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer max-w-[230px] ${
+                      className={`px-3 py-2 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer max-w-[260px] ${
                         isActive
                           ? 'bg-orange-500 text-slate-950'
                           : 'bg-[#0B0F17] border border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
@@ -1529,11 +1916,49 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
               )}
             </div>
 
-            {/* Ficha Técnica do Veículo Ativo (Essencial visível + Placa/Chassi/Condições em 1 clique) */}
+            {/* Atalho rápido: Adicionar próximo veículo deste cliente pela Placa (sem duplicar) */}
+            {customers.length > 0 && (
+              <div className="rounded-lg border border-slate-800 bg-[#0B0F17]/60 px-3 py-2.5">
+                <VehiclePlateLookupInput
+                  customers={customers}
+                  filterCustomerId={selectedCustomerId || undefined}
+                  clearAfterSelect
+                  compact
+                  testId="manual-add-vehicle-by-plate-input"
+                  placeholder={
+                    activeCustomerObj
+                      ? `Adicionar outro veículo de ${activeCustomerObj.name} pela placa (sem duplicar)...`
+                      : 'Adicionar veículo pela placa cadastrada...'
+                  }
+                  onMatchSelected={(match) => applyMatchedVehicleToQuote(match)}
+                  onForeignPlateDetected={(match) =>
+                    applyMatchedVehicleToQuote(match)
+                  }
+                  onPlateNotFound={handleAddUnregisteredPlateVehicle}
+                />
+              </div>
+            )}
+
+            {/* Ficha Técnica do Veículo Ativo (Placa + Modelo + Motor + Ano sempre visíveis) */}
             {activeVehicle && (
               <div className="p-3.5 sm:p-4 rounded-xl bg-[#0B0F17] border border-slate-800 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div className="sm:col-span-2">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-medium text-orange-300 mb-1">
+                      Placa (puxa automático)
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="manual-vehicle-plate-input"
+                      value={activeVehicle.licensePlate}
+                      onChange={(e) =>
+                        handleActiveVehiclePlateInputChange(e.target.value)
+                      }
+                      placeholder="ABC1D23"
+                      className="w-full px-3 py-2.5 rounded-lg bg-[#111827] border border-orange-500/40 focus:border-orange-500 text-xs text-white placeholder:text-slate-500 outline-none font-mono uppercase"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
                     <label className="block text-[11px] font-medium text-slate-300 mb-1">
                       Veículo / Máquina (Modelo) *
                     </label>
@@ -1543,11 +1968,11 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                       data-testid="manual-vehicle-model-input"
                       value={activeVehicle.model}
                       onChange={(e) => updateActiveVehicle({ model: e.target.value })}
-                      placeholder="Ex: Scania R450, Hilux, Retroescavadeira JCB 3CX"
+                      placeholder="Ex: Scania R450, Hilux, JCB 3CX"
                       className="w-full px-3 py-2.5 rounded-lg bg-[#111827] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-orange-500 outline-none"
                     />
                   </div>
-                  <div>
+                  <div className="sm:col-span-3">
                     <label className="block text-[11px] font-medium text-slate-300 mb-1">
                       Motor / Versão
                     </label>
@@ -1560,7 +1985,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                       className="w-full px-3 py-2.5 rounded-lg bg-[#111827] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-orange-500 outline-none"
                     />
                   </div>
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] font-medium text-slate-400 mb-1">
                       Ano
                     </label>
@@ -1568,7 +1993,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                       type="text"
                       value={activeVehicle.year}
                       onChange={(e) => updateActiveVehicle({ year: e.target.value })}
-                      placeholder="Ex: 2021"
+                      placeholder="2021"
                       className="w-full px-3 py-2.5 rounded-lg bg-[#111827] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-orange-500 outline-none font-mono"
                     />
                   </div>
@@ -1584,7 +2009,7 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
                   >
                     <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                       <span className="font-medium text-slate-300 shrink-0">
-                        Placa, Chassi, Obs. e Condições deste veículo
+                        Chassi, Obs. e Condições deste veículo
                       </span>
                       {!showVehicleExtraFields && activeVehicleExtraSummary && (
                         <span className="text-orange-300 font-mono truncate">
@@ -1601,37 +2026,19 @@ export const ManualBatchQuoteModal: React.FC<ManualBatchQuoteModalProps> = ({
 
                   {showVehicleExtraFields && (
                     <div className="space-y-3 pt-2 border-t border-slate-800">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                            Placa
-                          </label>
-                          <input
-                            type="text"
-                            value={activeVehicle.licensePlate}
-                            onChange={(e) =>
-                              updateActiveVehicle({
-                                licensePlate: e.target.value.toUpperCase(),
-                              })
-                            }
-                            placeholder="ABC1D23"
-                            className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-orange-500 outline-none font-mono uppercase"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                            Chassi / Número de Série
-                          </label>
-                          <input
-                            type="text"
-                            value={activeVehicle.chassis}
-                            onChange={(e) =>
-                              updateActiveVehicle({ chassis: e.target.value.toUpperCase() })
-                            }
-                            placeholder="Opcional — aparece no cabeçalho do PDF"
-                            className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-orange-500 outline-none font-mono uppercase"
-                          />
-                        </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                          Chassi / Número de Série
+                        </label>
+                        <input
+                          type="text"
+                          value={activeVehicle.chassis}
+                          onChange={(e) =>
+                            updateActiveVehicle({ chassis: e.target.value.toUpperCase() })
+                          }
+                          placeholder="Opcional — aparece no cabeçalho do PDF"
+                          className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:border-orange-500 outline-none font-mono uppercase"
+                        />
                       </div>
 
                       <div>

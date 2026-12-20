@@ -139,6 +139,13 @@ export function translateFirebaseAuthError(error: unknown): string {
   if (haystack.includes('auth/requires-recent-login')) {
     return 'Por segurança, clique em "Sair", faça login novamente e repita a alteração de senha logo em seguida.';
   }
+  if (haystack.includes('auth/unauthorized-domain')) {
+    const currentHost =
+      typeof window !== 'undefined' && window.location?.hostname
+        ? window.location.hostname
+        : 'este domínio';
+    return `O domínio "${currentHost}" ainda não está autorizado para login com Google no Firebase Console (Authentication → Settings → Authorized domains). Adicione este domínio lá ou entre agora com E-mail e Senha.`;
+  }
   if (haystack.includes('auth/popup-closed-by-user')) {
     return 'Janela de login fechada antes da conclusão. Tente novamente.';
   }

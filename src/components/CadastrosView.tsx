@@ -103,6 +103,7 @@ export interface CadastrosViewProps {
   onOpenNewProduct?: () => void;
   onOpenCsvImport?: (entityType: 'products' | 'customers' | 'suppliers') => void;
   currentUserRole?: ErpRole;
+  onOpenVehicleDossier?: (plate: string) => void;
 }
 
 export type CadastroSubTab =
@@ -139,6 +140,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
   onOpenNewProduct,
   onOpenCsvImport,
   currentUserRole = 'proprietario',
+  onOpenVehicleDossier,
 }) => {
   const perms = useMemo(
     () => getCadastrosPermissions(currentUserRole),
@@ -870,6 +872,7 @@ export const CadastrosView: React.FC<CadastrosViewProps> = ({
           externalCreateTriggerNonce={customerCreateNonce}
           canEdit={perms.canCreateEditCustomers}
           canDelete={perms.canDeleteCustomers}
+          onOpenVehicleDossier={onOpenVehicleDossier}
         />
       )}
 

@@ -29,8 +29,8 @@ import {
   MATRIX_IBEXPERT_SQL_HINTS,
   autoDetectColumnMapping,
   buildCsvImportPreview,
-  decodeSpreadsheetBuffer,
   generateCsvTemplate,
+  parseSpreadsheetFileBuffer,
   parseSpreadsheetText,
   type CsvColumnMapping,
   type CsvDuplicatePolicy,
@@ -49,6 +49,7 @@ export interface CsvSpreadsheetImportModalProps {
   customers: CustomerItem[];
   suppliers: SupplierItem[];
   financialEntries: FinancialEntry[];
+  canEditInternalCosts?: boolean;
   onClose: () => void;
   onExecuteImport: (
     plan: CsvImportPlan,
@@ -73,6 +74,7 @@ export const CsvSpreadsheetImportModal: React.FC<
   customers,
   suppliers,
   financialEntries,
+  canEditInternalCosts = true,
   onClose,
   onExecuteImport,
 }) => {
@@ -154,8 +156,7 @@ export const CsvSpreadsheetImportModal: React.FC<
 
     try {
       const buffer = await file.arrayBuffer();
-      const { text, encodingUsed } = decodeSpreadsheetBuffer(buffer);
-      const table = parseSpreadsheetText(text, encodingUsed);
+      const table = await parseSpreadsheetFileBuffer(buffer, file.name);
       handleLoadTable(table, file.name);
       setShowPasteBox(false);
     } catch (err) {
@@ -290,11 +291,11 @@ export const CsvSpreadsheetImportModal: React.FC<
                 id="csv-importer-title"
                 className="text-base sm:text-lg font-bold text-white truncate"
               >
-                Importador de Planilhas CSV (Matrix · IBExpert · Excel)
+                Importador de Planilhas CSV / XLSX (Matrix · IBExpert · Excel)
               </h2>
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Importe estoque, clientes, fornecedores e contas exportados do Firebird/IBExpert ou planilhas CSV/TXT direto para a nuvem.
+              Importe estoque/peças, clientes, fornecedores e contas exportados do Matrix/IBExpert ou Excel (.CSV, .XLSX, .TXT) com deduplicação automática.
             </p>
           </div>
           <button
@@ -431,7 +432,7 @@ export const CsvSpreadsheetImportModal: React.FC<
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.txt,.tsv"
+              accept=".csv,.xlsx,.txt,.tsv"
               onChange={(e) => void handleFileChange(e)}
               className="hidden"
               data-testid="csv-file-input"
@@ -446,19 +447,20 @@ export const CsvSpreadsheetImportModal: React.FC<
                     </div>
                     <div className="text-slate-400 font-mono">
                       {parsedTable.rows.length} linha(s) ·{' '}
-                      {parsedTable.headers.length} coluna(s) · Separador:{' '}
-                      {DELIMITER_LABELS[parsedTable.delimiter]} · Codificação:{' '}
-                      {parsedTable.encodingUsed.toUpperCase()}
+                      {parsedTable.headers.length} coluna(s) ·{' '}
+                      {parsedTable.sourceFormat === 'xlsx'
+                        ? `Planilha Excel (.XLSX${parsedTable.sheetName ? ` · Aba: ${parsedTable.sheetName}` : ''})`
+                        : `Separador: ${DELIMITER_LABELS[parsedTable.delimiter]} · Codificação: ${parsedTable.encodingUsed.toUpperCase()}`}
                     </div>
                   </div>
                 ) : (
                   <div>
                     <div className="font-semibold text-white">
-                      Selecione o arquivo .CSV ou .TXT exportado do Matrix / Excel
+                      Selecione o arquivo .CSV, .XLSX ou .TXT exportado do Matrix / Excel
                     </div>
                     <div className="text-slate-400 mt-0.5">
-                      Suporta separadores <span className="font-mono">;</span>,{' '}
-                      <span className="font-mono">,</span> e <span className="font-mono">TAB</span>, números brasileiros (<span className="font-mono">1.250,50</span>) e datas <span className="font-mono">DD/MM/AAAA</span>.
+                      Suporta planilhas Excel <span className="font-mono">.XLSX</span>, CSV (<span className="font-mono">;</span>,{' '}
+                      <span className="font-mono">,</span>, <span className="font-mono">TAB</span>), números brasileiros (<span className="font-mono">1.250,50</span>) e datas <span className="font-mono">DD/MM/AAAA</span>.
                     </div>
                   </div>
                 )}
@@ -483,7 +485,7 @@ export const CsvSpreadsheetImportModal: React.FC<
                 >
                   <Upload className="w-4 h-4 shrink-0" />
                   <span>
-                    {parsedTable ? 'Trocar Arquivo CSV' : 'Selecionar Arquivo CSV'}
+                    {parsedTable ? 'Trocar Planilha' : 'Selecionar CSV / XLSX'}
                   </span>
                 </button>
               </div>
@@ -667,6 +669,20 @@ export const CsvSpreadsheetImportModal: React.FC<
                   </div>
                 )}
               </div>
+
+              {entityType === 'products' && (
+                <div className="rounded-lg bg-[#0B0F17] border border-slate-800 px-3 py-2 text-[11px] text-slate-300">
+                  {canEditInternalCosts ? (
+                    <span>
+                      Deduplicação automática por <strong className="text-slate-100">SKU</strong>, <strong className="text-slate-100">EAN/Código de Barras</strong> ou <strong className="text-slate-100">Nome normalizado</strong>. O <span className="font-mono text-emerald-300">Preço de Custo</span> será gravado exclusivamente na coleção privada <span className="font-mono text-slate-200">/product_internal_costs</span> (nunca em <span className="font-mono text-slate-200">/products</span>).
+                    </span>
+                  ) : (
+                    <span className="text-amber-300">
+                      Seu cargo atual pode importar catálogo/estoque/fiscal em <span className="font-mono">/products</span>, mas não grava custos privados em <span className="font-mono">/product_internal_costs</span>. A coluna Preço de Custo será ignorada com segurança.
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

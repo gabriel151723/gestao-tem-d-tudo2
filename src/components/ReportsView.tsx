@@ -36,6 +36,8 @@ import {
   resolveReportDateRange,
   type ReportPeriodPreset,
 } from '../erp/reportsModule';
+import type { SellerItem } from '../erp/auxiliaryRegistrations';
+import { SellerCommissionsPanel } from './SellerCommissionsPanel';
 
 export interface ReportsViewProps {
   orders: Order[];
@@ -43,9 +45,11 @@ export interface ReportsViewProps {
   purchaseInvoices: PurchaseInvoiceRecord[];
   bids: PublicBidItem[];
   financialEntries: FinancialEntry[];
+  sellers?: SellerItem[];
+  onSaveFinancialEntry?: (entry: FinancialEntry) => Promise<void>;
 }
 
-type ReportSubTab = 'dre' | 'abc' | 'customers' | 'bids';
+type ReportSubTab = 'dre' | 'abc' | 'customers' | 'bids' | 'commissions';
 
 const PERIOD_PRESETS: Array<{ id: ReportPeriodPreset; label: string }> = [
   { id: 'this_month', label: 'Este Mês' },
@@ -62,6 +66,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   purchaseInvoices,
   bids,
   financialEntries,
+  sellers = [],
+  onSaveFinancialEntry,
 }) => {
   const [subTab, setSubTab] = useState<ReportSubTab>('dre');
   const [periodPreset, setPeriodPreset] =
@@ -256,12 +262,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             { id: 'abc', label: `Curva ABC (${abcRows.length})` },
             { id: 'customers', label: `Ranking de Clientes (${customerRows.length})` },
             { id: 'bids', label: `Margem em Licitações (${bidRows.length})` },
+            { id: 'commissions', label: 'Comissões de Vendedores' },
           ] as const
         ).map((tab) => (
           <button
             key={tab.id}
             type="button"
             role="tab"
+            data-testid={`reports-subtab-${tab.id}`}
             aria-selected={subTab === tab.id}
             onClick={() => setSubTab(tab.id)}
             className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
@@ -650,6 +658,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* ABA 5: Comissões por Vendedor */}
+      {subTab === 'commissions' && (
+        <SellerCommissionsPanel
+          orders={orders}
+          sellers={sellers}
+          financialEntries={financialEntries}
+          dateRange={dateRange}
+          periodLabel={periodLabel}
+          onSaveFinancialEntry={onSaveFinancialEntry}
+        />
       )}
     </div>
   );
