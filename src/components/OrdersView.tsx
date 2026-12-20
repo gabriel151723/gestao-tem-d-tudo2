@@ -91,10 +91,12 @@ import {
 } from '../erp/serviceCatalog';
 import { generateQuoteClientPdf } from '../erp/quotePdfGenerator';
 import type { SellerItem } from '../erp/auxiliaryRegistrations';
-import type {
-  CustomerFleetVehicle,
-  CustomerItem,
-  CustomerType,
+import {
+  findCustomerVehicleByPlate,
+  isCompleteBrazilLicensePlate,
+  type CustomerFleetVehicle,
+  type CustomerItem,
+  type CustomerType,
 } from '../erp/customerSupplierRegistrations';
 import type { CepLookupResult, CnpjLookupResult } from '../erp/brazilLookup';
 import { DateRangePicker } from './DateRangePicker';
@@ -223,6 +225,9 @@ interface OrdersViewProps {
   linkedServiceOrders?: ServiceOrderRecord[];
   onOpenBiddingTab?: () => void;
   onOpenWorkshopTab?: () => void;
+  onOpenVehicleDossier?: (plate: string) => void;
+  prefillManualQuotePlate?: string | null;
+  onClearPrefillManualQuotePlate?: () => void;
   canViewInternalCosts?: boolean;
 }
 
@@ -258,6 +263,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   linkedServiceOrders = [],
   onOpenBiddingTab,
   onOpenWorkshopTab,
+  onOpenVehicleDossier,
+  prefillManualQuotePlate = null,
+  onClearPrefillManualQuotePlate,
   canViewInternalCosts = true,
 }) => {
   const isHistoryMode = mode === 'history';
@@ -359,6 +367,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [isNewModalOpen, setIsNewModalOpen] = useState<boolean>(false);
   const [isManualBatchModalOpen, setIsManualBatchModalOpen] =
     useState<boolean>(false);
+  const [manualQuoteInitialPlate, setManualQuoteInitialPlate] =
+    useState<string | null>(null);
   const [appendTargetBatch, setAppendTargetBatch] =
     useState<QuoteBatchGroup | null>(null);
   const [expandedBatchIds, setExpandedBatchIds] = useState<
@@ -369,12 +379,27 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     if (!isHistoryMode && openManualModalNonce > 0) {
       if (onCreateManualBatch) {
         setAppendTargetBatch(null);
+        setManualQuoteInitialPlate(null);
         setIsManualBatchModalOpen(true);
       } else if (onCreateCustomSolicitacao) {
         setIsNewModalOpen(true);
       }
     }
   }, [openManualModalNonce, isHistoryMode, onCreateManualBatch, onCreateCustomSolicitacao]);
+
+  useEffect(() => {
+    if (!isHistoryMode && prefillManualQuotePlate && onCreateManualBatch) {
+      setAppendTargetBatch(null);
+      setManualQuoteInitialPlate(prefillManualQuotePlate);
+      setIsManualBatchModalOpen(true);
+      onClearPrefillManualQuotePlate?.();
+    }
+  }, [
+    isHistoryMode,
+    prefillManualQuotePlate,
+    onCreateManualBatch,
+    onClearPrefillManualQuotePlate,
+  ]);
   const [selectedManualCustomerId, setSelectedManualCustomerId] = useState<string>('');
   const [manualCustomerTypeHint, setManualCustomerTypeHint] = useState<
     CustomerType | undefined
@@ -2228,6 +2253,19 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         <span>Emitir NF-e</span>
                       </button>
 
+                      {onOpenVehicleDossier && order.licensePlate && (
+                        <button
+                          type="button"
+                          data-testid={`order-open-dossier-btn-${order.id}`}
+                          title={`Abrir Prontuário Histórico da placa ${order.licensePlate}`}
+                          onClick={() => onOpenVehicleDossier(order.licensePlate!)}
+                          className="px-3 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 hover:text-sky-200 font-bold text-xs transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <History className="w-4 h-4" />
+                          <span>Prontuário</span>
+                        </button>
+                      )}
+
                       {onDuplicateOrder && (
                         <button
                           type="button"
@@ -3013,11 +3051,43 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       id="manual-quote-vehicle-plate"
                       type="text"
                       value={newVehiclePlate}
-                      onChange={(e) =>
-                        setNewVehiclePlate(e.target.value.toUpperCase())
-                      }
+                      onChange={(e) => {
+                        const upper = e.target.value.toUpperCase();
+                        setNewVehiclePlate(upper);
+                        if (isCompleteBrazilLicensePlate(upper)) {
+                          const match = findCustomerVehicleByPlate(
+                            customers,
+                            upper,
+                            { preferredCustomerId: selectedManualCustomerId || undefined }
+                          );
+                          if (match) {
+                            const { customer, vehicle } = match;
+                            setSelectedManualCustomerId(customer.id);
+                            setManualCustomerTypeHint(customer.customerType);
+                            setNewCustomerName(customer.name);
+                            if (customer.phone) setNewWhatsapp(customer.phone);
+                            setNewCustomerDocument(customer.document || '');
+                            setNewCustomerContact(customer.contactName || '');
+                            setNewCustomerAddress(customer.address || '');
+                            setNewCustomerNeighborhood(customer.neighborhood || '');
+                            setNewCustomerZipCode(customer.zipCode || '');
+                            setNewCustomerCityState(customer.cityState || '');
+                            setNewVehicleModel(vehicle.model);
+                            setNewVehicleEngine(vehicle.engine || '');
+                            setNewVehicleYear(vehicle.year || '');
+                            setNewVehiclePlate(
+                              (vehicle.licensePlate || match.normalizedPlate).toUpperCase()
+                            );
+                            setNewVehicleChassis(vehicle.chassis || '');
+                            setManualSaveCustomerFeedback({
+                              type: 'success',
+                              message: `Placa ${vehicle.licensePlate || match.normalizedPlate} reconhecida · ${customer.name} (${vehicle.model}).`,
+                            });
+                          }
+                        }
+                      }}
                       placeholder="OUF3136"
-                      className="w-full bg-[#111827] border border-slate-700 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none uppercase"
+                      className="w-full bg-[#111827] border border-orange-500/45 focus:border-orange-500 rounded-lg px-3 py-2 text-sm font-mono text-white outline-none uppercase"
                     />
                   </div>
 
@@ -3978,8 +4048,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           onClose={() => {
             setIsManualBatchModalOpen(false);
             setAppendTargetBatch(null);
+            setManualQuoteInitialPlate(null);
           }}
           targetBatch={appendTargetBatch}
+          initialPlate={manualQuoteInitialPlate}
+          onOpenVehicleDossier={onOpenVehicleDossier}
           sellers={sellers}
           customers={customers}
           catalogProducts={catalogProducts}

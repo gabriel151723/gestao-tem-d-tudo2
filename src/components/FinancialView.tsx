@@ -62,6 +62,9 @@ import {
   sanitizeDecimalInputDraft,
 } from '../erp/numericInputUtils';
 import { normalizeRegistrationDocId } from '../erp/auxiliaryRegistrations';
+import { loadFiscalConfig } from '../erp/fiscalConfigService';
+import { loadFiscalHistory } from '../erp/fiscalApiClient';
+import { CollectionLadderPanel } from './CollectionLadderPanel';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 
 export interface FinancialViewProps {
@@ -78,7 +81,7 @@ export interface FinancialViewProps {
   onOpenCsvImport?: () => void;
 }
 
-type FinancialSubTab = 'overview' | 'receivable' | 'payable';
+type FinancialSubTab = 'overview' | 'receivable' | 'payable' | 'collections';
 type StatusFilter = 'all' | 'open' | 'overdue' | 'paid' | 'canceled';
 
 interface EntryFormState {
@@ -784,6 +787,7 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
               { id: 'overview', label: 'Fluxo de Caixa' },
               { id: 'receivable', label: 'Contas a Receber' },
               { id: 'payable', label: 'Contas a Pagar' },
+              { id: 'collections', label: 'Régua de Cobrança' },
             ] as const
           ).map((t) => (
             <button
@@ -802,6 +806,8 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
             </button>
           ))}
         </div>
+
+        {subTab !== 'collections' && (
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[210px]">
@@ -859,7 +865,22 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
             </button>
           )}
         </div>
+        )}
       </div>
+
+      {/* Régua de Cobrança & Inadimplência */}
+      {subTab === 'collections' && (
+        <CollectionLadderPanel
+          financialEntries={entries}
+          customers={customers}
+          orders={orders}
+          serviceOrders={serviceOrders}
+          fiscalHistory={loadFiscalHistory()}
+          fiscalConfig={loadFiscalConfig()}
+          onSaveEntry={onSaveEntry}
+          compactHeader
+        />
+      )}
 
       {/* Gráfico de Fluxo de Caixa Mensal (na aba Fluxo de Caixa) */}
       {subTab === 'overview' && (
@@ -921,6 +942,7 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
       )}
 
       {/* Tabela de Lançamentos Financeiros */}
+      {subTab !== 'collections' && (
       <div className="bg-[#111827] border border-slate-800 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
           <span>
@@ -1144,6 +1166,7 @@ export const FinancialView: React.FC<FinancialViewProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Modal: Criar / Editar Lançamento */}
       {isFormOpen && (

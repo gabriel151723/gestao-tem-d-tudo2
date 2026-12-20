@@ -42,6 +42,18 @@ function parseFirestoreErrorMessage(rawMessage: string): {
     // Not a JSON FirestoreErrorInfo payload
   }
 
+  if (
+    /failed to fetch dynamically imported module/i.test(rawMessage) ||
+    /importing a module script failed/i.test(rawMessage) ||
+    /loading chunk [\w-]+ failed/i.test(rawMessage)
+  ) {
+    return {
+      friendlyMessage:
+        'Uma nova versão do sistema foi carregada no servidor ou houve oscilação de rede ao abrir esta aba. Clique em "Recarregar Sistema" para sincronizar os arquivos atualizados.',
+      firestoreInfo: null,
+    };
+  }
+
   return {
     friendlyMessage:
       rawMessage || 'Ocorreu um erro inesperado na interface do sistema.',

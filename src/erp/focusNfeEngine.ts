@@ -65,6 +65,7 @@ export interface NfeEmissionInput {
   items: NfeEmissionOrderItemInput[];
   freightCost?: number;
   discountValue?: number;
+  paymentTerms?: string;
   additionalInfo?: string;
   fiscalConfig?: Partial<FiscalConfig>;
   issueDateIso?: string;
@@ -114,6 +115,8 @@ export interface FocusNfeV2ItemPayload {
   quantidade_tributavel: number;
   valor_unitario_tributavel: number;
   valor_bruto: number;
+  valor_desconto?: number;
+  valor_frete?: number;
   codigo_ncm: string;
   cest?: string;
   icms_origem: string;
@@ -121,6 +124,13 @@ export interface FocusNfeV2ItemPayload {
   pis_situacao_tributaria: string;
   cofins_situacao_tributaria: string;
   inclui_no_total: string;
+}
+
+export interface FocusNfeV2PaymentPayload {
+  indicador_pagamento: '0' | '1';
+  forma_pagamento: string;
+  valor_pagamento: number;
+  descricao_pagamento?: string;
 }
 
 export interface FocusNfeV2Payload {
@@ -163,6 +173,7 @@ export interface FocusNfeV2Payload {
   modalidade_frete: string;
   informacoes_adicionais_contribuinte: string;
   items: FocusNfeV2ItemPayload[];
+  formas_pagamento: FocusNfeV2PaymentPayload[];
 }
 
 export interface FocusNfseSalvadorV2Payload {
@@ -225,11 +236,42 @@ export interface FiscalEmissionResult {
   rejectionReasons?: FiscalValidationIssue[];
 }
 
+export interface FiscalCancelResult {
+  ok: boolean;
+  ref: string;
+  kind: FiscalDocumentKind;
+  mode: FiscalOperationMode;
+  status: FiscalEmissionStatus;
+  statusSefaz: string;
+  mensagemSefaz: string;
+  protocolo?: string;
+  justificativa: string;
+  canceledAt: string;
+}
+
+export interface FiscalCorrectionLetterResult {
+  ok: boolean;
+  ref: string;
+  mode: FiscalOperationMode;
+  status: string;
+  statusSefaz: string;
+  mensagemSefaz: string;
+  numeroCartaCorrecao: number;
+  correcao: string;
+  protocolo?: string;
+  dataEvento: string;
+  xmlUrl?: string;
+  pdfUrl?: string;
+}
+
 export interface SandboxStoredFiscalRecord {
   result: FiscalEmissionResult;
   xmlContent: string;
   danfeHtml: string;
   createdAt: string;
+  correctionCount?: number;
+  cancelReason?: string;
+  canceledAt?: string;
 }
 
 export const FOCUS_NFE_HOSTS = {
@@ -243,6 +285,9 @@ const VALID_UFS = new Set([
   'SE', 'SP', 'TO',
 ]);
 
+export const HOMOLOGACAO_RECIPIENT_NAME =
+  'NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL';
+
 function roundMoney(val: number): number {
   if (!Number.isFinite(val)) return 0;
   return Number(Math.max(0, val).toFixed(2));
@@ -253,8 +298,161 @@ function roundQty(val: number): number {
   return Number(Math.max(0, val).toFixed(4));
 }
 
+/**
+ * Formata a data/hora de emissão em ISO-8601 no fuso oficial da Bahia/Brasília (-03:00),
+ * evitando rejeição SEFAZ 703/704 por diferença de fuso UTC.
+ */
+export function formatNfeIssueDateBahia(rawIso?: string): string {
+  const raw = String(rawIso || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/.test(raw)) {
+    return raw;
+  }
+  const date = raw ? new Date(raw) : new Date();
+  const safeDate = Number.isNaN(date.getTime()) ? new Date() : date;
+  const shifted = new Date(safeDate.getTime() - 3 * 60 * 60 * 1000);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(
+    shifted.getUTCDate()
+  )}T${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}:${pad2(
+    shifted.getUTCSeconds()
+  )}-03:00`;
+}
+
+/**
+ * Mapeia condições de pagamento do pedido para o array oficial `formas_pagamento`
+ * da Focus NFe v2 (sem usar tags XML cruas e respeitando exigência de `descricao_pagamento`
+ * apenas para `forma_pagamento === '99'`).
+ */
+export function buildFocusNfePayments(
+  paymentTerms: string | undefined,
+  valorTotal: number
+): FocusNfeV2PaymentPayload[] {
+  const safeTotal = roundMoney(valorTotal);
+  const norm = String(paymentTerms || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (norm.includes('boleto') || norm.includes('duplicata') || norm.includes('ddl') || norm.includes('faturado')) {
+    return [
+      {
+        indicador_pagamento: '1',
+        forma_pagamento: '15',
+        valor_pagamento: safeTotal,
+      },
+    ];
+  }
+  if (norm.includes('pix')) {
+    return [
+      {
+        indicador_pagamento: '0',
+        forma_pagamento: '17',
+        valor_pagamento: safeTotal,
+      },
+    ];
+  }
+  if (norm.includes('dinheiro') || norm.includes('especie')) {
+    return [
+      {
+        indicador_pagamento: '0',
+        forma_pagamento: '01',
+        valor_pagamento: safeTotal,
+      },
+    ];
+  }
+  if (norm.includes('transferencia') || norm.includes('ted') || norm.includes('doc') || norm.includes('deposito')) {
+    return [
+      {
+        indicador_pagamento: '0',
+        forma_pagamento: '18',
+        valor_pagamento: safeTotal,
+      },
+    ];
+  }
+
+  // Fallback seguro (tPag=99 com xPag obrigatório conforme NT 2020.006, evita Rejeição 391 de cartão sem dados TEF)
+  return [
+    {
+      indicador_pagamento: '0',
+      forma_pagamento: '99',
+      descricao_pagamento: 'OUTROS MEIOS DE PAGAMENTO',
+      valor_pagamento: safeTotal,
+    },
+  ];
+}
+
+function distributeCentsProportionally(
+  itemGrossCents: number[],
+  totalToDistributeCents: number
+): number[] {
+  if (totalToDistributeCents <= 0 || itemGrossCents.length === 0) {
+    return itemGrossCents.map(() => 0);
+  }
+  const grossSum = itemGrossCents.reduce((acc, v) => acc + v, 0);
+  if (grossSum <= 0) {
+    return itemGrossCents.map(() => 0);
+  }
+  const shares = itemGrossCents.map((gross) =>
+    Math.floor((gross * totalToDistributeCents) / grossSum)
+  );
+  const allocated = shares.reduce((acc, v) => acc + v, 0);
+  const remainder = totalToDistributeCents - allocated;
+  if (remainder !== 0) {
+    shares[shares.length - 1] += remainder;
+  }
+  return shares;
+}
+
 export function isValidFiscalRef(ref: unknown): ref is string {
   return typeof ref === 'string' && /^[A-Za-z0-9_-]{3,80}$/.test(ref.trim());
+}
+
+export function validateFiscalCancelJustification(raw: unknown): {
+  ok: boolean;
+  value: string;
+  error?: string;
+} {
+  const cleaned = String(raw ?? '').trim().replace(/\s+/g, ' ');
+  if (cleaned.length < 15) {
+    return {
+      ok: false,
+      value: cleaned,
+      error:
+        'A justificativa de cancelamento exige no mínimo 15 caracteres (regra obrigatória SEFAZ/Prefeitura).',
+    };
+  }
+  if (cleaned.length > 255) {
+    return {
+      ok: false,
+      value: cleaned.slice(0, 255),
+      error: 'A justificativa de cancelamento deve ter no máximo 255 caracteres.',
+    };
+  }
+  return { ok: true, value: cleaned };
+}
+
+export function validateNfeCorrectionText(raw: unknown): {
+  ok: boolean;
+  value: string;
+  error?: string;
+} {
+  const cleaned = String(raw ?? '').trim().replace(/\s+/g, ' ');
+  if (cleaned.length < 15) {
+    return {
+      ok: false,
+      value: cleaned,
+      error:
+        'O texto da Carta de Correção (CC-e) exige no mínimo 15 caracteres conforme norma da SEFAZ.',
+    };
+  }
+  if (cleaned.length > 1000) {
+    return {
+      ok: false,
+      value: cleaned.slice(0, 1000),
+      error: 'O texto da Carta de Correção (CC-e) deve ter no máximo 1000 caracteres.',
+    };
+  }
+  return { ok: true, value: cleaned };
 }
 
 export function sanitizeFiscalRef(raw: string | undefined, prefix: string): string {
@@ -547,11 +745,36 @@ export function validateAndBuildNfePayload(input: NfeEmissionInput): {
   );
   const valorTotal = roundMoney(valorProdutos + valorFrete - valorDesconto);
 
+  // Rateia desconto e frete proporcionalmente nos itens para o somatório bater 100% com o total da NF-e na SEFAZ
+  const itemGrossCents = builtItems.map((it) => Math.round(it.valor_bruto * 100));
+  if (valorDesconto > 0) {
+    const discountShares = distributeCentsProportionally(
+      itemGrossCents,
+      Math.round(valorDesconto * 100)
+    );
+    builtItems.forEach((it, idx) => {
+      if (discountShares[idx] > 0) {
+        it.valor_desconto = roundMoney(discountShares[idx] / 100);
+      }
+    });
+  }
+  if (valorFrete > 0) {
+    const freightShares = distributeCentsProportionally(
+      itemGrossCents,
+      Math.round(valorFrete * 100)
+    );
+    builtItems.forEach((it, idx) => {
+      if (freightShares[idx] > 0) {
+        it.valor_frete = roundMoney(freightShares[idx] / 100);
+      }
+    });
+  }
+
   const destIeDigits = onlyDigits(input.customer.stateRegistration);
   const indicadorIe =
     docCheck.type === 'cnpj' && destIeDigits.length >= 6 ? '1' : '9';
 
-  const issueIso = input.issueDateIso || new Date().toISOString();
+  const issueIso = formatNfeIssueDateBahia(input.issueDateIso);
   const destCity = String(input.customer.city || config.municipio)
     .trim()
     .toUpperCase()
@@ -567,6 +790,12 @@ export function validateAndBuildNfePayload(input: NfeEmissionInput): {
     .filter(Boolean)
     .join(' | ')
     .slice(0, 1500);
+
+  // Regra obrigatória SEFAZ (Rejeição 598): em Homologação o destinatário deve usar a razão social padrão de teste
+  const effectiveRecipientName =
+    config.mode === 'homologacao'
+      ? HOMOLOGACAO_RECIPIENT_NAME
+      : customerName.slice(0, 60);
 
   const payload: FocusNfeV2Payload = {
     natureza_operacao: String(
@@ -594,7 +823,7 @@ export function validateAndBuildNfePayload(input: NfeEmissionInput): {
     municipio_emitente: config.municipio,
     uf_emitente: config.uf,
     cep_emitente: onlyDigits(config.cep).slice(0, 8),
-    nome_destinatario: customerName.slice(0, 60),
+    nome_destinatario: effectiveRecipientName,
     ...(docCheck.type === 'cpf'
       ? { cpf_destinatario: docCheck.digits }
       : { cnpj_destinatario: docCheck.digits }),
@@ -619,6 +848,7 @@ export function validateAndBuildNfePayload(input: NfeEmissionInput): {
     modalidade_frete: valorFrete > 0 ? '0' : '9',
     informacoes_adicionais_contribuinte: combinedAdditionalInfo,
     items: builtItems,
+    formas_pagamento: buildFocusNfePayments(input.paymentTerms, valorTotal),
   };
 
   return { ok: true, ref, config, payload };
@@ -1118,6 +1348,8 @@ export function buildSimulatedNfseHtml(
 export interface SandboxEmissionStore {
   emitNfe(input: NfeEmissionInput): FiscalEmissionResult;
   emitNfse(input: NfseEmissionInput): FiscalEmissionResult;
+  cancel(ref: string, justificativa: string): FiscalCancelResult | null;
+  cartaCorrecao(ref: string, correcao: string): FiscalCorrectionLetterResult | null;
   consult(ref: string): SandboxStoredFiscalRecord | null;
   listAll(): FiscalEmissionResult[];
   clear(): void;
@@ -1264,6 +1496,85 @@ export function createSandboxEmissionStore(): SandboxEmissionStore {
       return result;
     },
 
+    cancel(ref: string, justificativa: string): FiscalCancelResult | null {
+      const existing = records.get(ref);
+      if (!existing) return null;
+      const nowIso = new Date().toISOString();
+      const protocolo = `135${String(Date.now()).slice(-12)}`;
+      existing.result = {
+        ...existing.result,
+        status: 'cancelado',
+        statusSefaz: '135',
+        mensagemSefaz: `Cancelamento homologado (Simulador Local Sandbox): ${justificativa}`,
+        protocolo,
+      };
+      existing.cancelReason = justificativa;
+      existing.canceledAt = nowIso;
+      records.set(ref, existing);
+      return {
+        ok: true,
+        ref,
+        kind: existing.result.kind,
+        mode: 'simulacao_sandbox',
+        status: 'cancelado',
+        statusSefaz: '135',
+        mensagemSefaz: `Evento de cancelamento registrado e vinculado à ${existing.result.kind.toUpperCase()} (Simulador Local Sandbox).`,
+        protocolo,
+        justificativa,
+        canceledAt: nowIso,
+      };
+    },
+
+    cartaCorrecao(
+      ref: string,
+      correcao: string
+    ): FiscalCorrectionLetterResult | null {
+      const existing = records.get(ref);
+      if (!existing || existing.result.kind !== 'nfe') return null;
+      if (existing.result.status === 'cancelado') {
+        return {
+          ok: false,
+          ref,
+          mode: 'simulacao_sandbox',
+          status: 'erro_autorizacao',
+          statusSefaz: '573',
+          mensagemSefaz:
+            'Não é possível emitir Carta de Correção (CC-e) para uma NF-e já cancelada.',
+          numeroCartaCorrecao: existing.correctionCount || 0,
+          correcao,
+          dataEvento: new Date().toISOString(),
+        };
+      }
+      const nextNum = (existing.correctionCount || 0) + 1;
+      if (nextNum > 20) {
+        return {
+          ok: false,
+          ref,
+          mode: 'simulacao_sandbox',
+          status: 'erro_autorizacao',
+          statusSefaz: '594',
+          mensagemSefaz: 'Limite máximo de 20 Cartas de Correção por NF-e atingido.',
+          numeroCartaCorrecao: existing.correctionCount || 20,
+          correcao,
+          dataEvento: new Date().toISOString(),
+        };
+      }
+      existing.correctionCount = nextNum;
+      records.set(ref, existing);
+      return {
+        ok: true,
+        ref,
+        mode: 'simulacao_sandbox',
+        status: 'autorizado',
+        statusSefaz: '135',
+        mensagemSefaz: `Carta de Correção nº ${nextNum} registrada e vinculada à NF-e (Simulador Local Sandbox).`,
+        numeroCartaCorrecao: nextNum,
+        correcao,
+        protocolo: `135CCE${String(Date.now()).slice(-9)}`,
+        dataEvento: new Date().toISOString(),
+      };
+    },
+
     consult(ref: string): SandboxStoredFiscalRecord | null {
       return records.get(ref) || null;
     },
@@ -1279,8 +1590,9 @@ export function createSandboxEmissionStore(): SandboxEmissionStore {
 }
 
 /**
- * Resolve host oficial Focus NFe e cabeçalho Basic Auth exclusivamente a partir de variáveis
- * de ambiente do servidor (`process.env`). Nunca deve ser chamado com dados do cliente.
+ * Resolve host oficial Focus NFe (homologação vs produção) e cabeçalho HTTP Basic Auth
+ * exclusivamente a partir de `process.env.FOCUS_NFE_TOKEN` (token como usuário, senha em branco).
+ * Nunca deve ser chamado com dados do cliente.
  */
 export function buildFocusNfeServerRequestConfig(params: {
   mode: Exclude<FiscalOperationMode, 'simulacao_sandbox'>;
@@ -1291,16 +1603,14 @@ export function buildFocusNfeServerRequestConfig(params: {
   | { ok: false; error: string; missingEnvVar: string } {
   const env = params.env || {};
   const isProd = params.mode === 'producao';
-  const envKey = isProd
-    ? 'FOCUS_NFE_TOKEN_PRODUCAO'
-    : 'FOCUS_NFE_TOKEN_HOMOLOGACAO';
-  const token = String(env[envKey] || '').trim();
+  const token = String(env.FOCUS_NFE_TOKEN || '').trim();
 
   if (!token) {
     return {
       ok: false,
-      missingEnvVar: envKey,
-      error: `Credencial do servidor "${envKey}" não configurada. Configure a variável de ambiente no backend ou utilize o modo "Simulador Local (Sandbox)".`,
+      missingEnvVar: 'FOCUS_NFE_TOKEN',
+      error:
+        'Credencial do servidor "FOCUS_NFE_TOKEN" não configurada. Cadastre a variável de ambiente FOCUS_NFE_TOKEN na Vercel/backend ou utilize o modo "Simulador Local (Sandbox)".',
     };
   }
 
@@ -1326,15 +1636,10 @@ export function getFocusNfeServerTokenStatus(
   producaoConfigured: boolean;
   distDfeReady: boolean;
 } {
-  const homologacaoConfigured = Boolean(
-    String(env.FOCUS_NFE_TOKEN_HOMOLOGACAO || '').trim()
-  );
-  const producaoConfigured = Boolean(
-    String(env.FOCUS_NFE_TOKEN_PRODUCAO || '').trim()
-  );
+  const configured = Boolean(String(env.FOCUS_NFE_TOKEN || '').trim());
   return {
-    homologacaoConfigured,
-    producaoConfigured,
-    distDfeReady: homologacaoConfigured || producaoConfigured,
+    homologacaoConfigured: configured,
+    producaoConfigured: configured,
+    distDfeReady: configured,
   };
 }

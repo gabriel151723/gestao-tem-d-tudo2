@@ -18,9 +18,11 @@ import {
   AlertTriangle,
   BellRing,
   Landmark,
+  FileCheck2,
   FileCode2,
   Wallet,
   BarChart3,
+  ShoppingCart,
 } from 'lucide-react';
 import type { User } from '../firebase';
 import type { UserSoundSettings } from '../erp/erpLogic';
@@ -46,6 +48,7 @@ export interface ErpLayoutShellProps {
   biddingCount?: number;
   biddingAlertsCount?: number;
   purchaseInvoicesCount?: number;
+  pendingFiscalBillingCount?: number;
   financialOverdueCount?: number;
   openServiceOrdersCount?: number;
   productsCount: number;
@@ -82,10 +85,12 @@ export interface ErpLayoutShellProps {
 function getSectionLabelForTab(tab: ActiveTab): string {
   switch (tab) {
     case 'dashboard':
+    case 'pdv':
     case 'orders':
     case 'history':
     case 'workshop':
       return 'Operação & Vendas';
+    case 'fiscal':
     case 'finance':
     case 'reports':
     case 'bidding':
@@ -127,6 +132,7 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   biddingCount = 0,
   biddingAlertsCount = 0,
   purchaseInvoicesCount = 0,
+  pendingFiscalBillingCount = 0,
   financialOverdueCount = 0,
   openServiceOrdersCount = 0,
   productsCount,
@@ -172,7 +178,10 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
   const userInitials = getUserInitials(currentUser, roleMeta.shortLabel);
 
   const hasFinanceGroup =
-    allowTab('finance') || allowTab('reports') || allowTab('bidding');
+    allowTab('fiscal') ||
+    allowTab('finance') ||
+    allowTab('reports') ||
+    allowTab('bidding');
   const hasSupplyGroup = allowTab('purchases') || allowTab('cadastros');
   const hasSystemGroup = allowTab('settings');
 
@@ -225,6 +234,24 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
             <span className="truncate">Visão Geral</span>
           </span>
         </button>
+
+        {allowTab('pdv') && (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('pdv')}
+            aria-current={activeTab === 'pdv' ? 'page' : undefined}
+            data-testid={isMobileDrawer ? 'mobile-nav-pdv' : 'nav-pdv'}
+            className={navItemClass(activeTab === 'pdv')}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <ShoppingCart
+                className={navIconClass(activeTab === 'pdv')}
+                aria-hidden="true"
+              />
+              <span className="truncate">Balcão Rápido (PDV)</span>
+            </span>
+          </button>
+        )}
 
         {allowTab('orders') && (
           <button
@@ -347,6 +374,38 @@ export const ErpLayoutShell: React.FC<ErpLayoutShellProps> = ({
           <p className="px-3 pb-1 text-[11px] font-semibold tracking-wide text-slate-500">
             Financeiro &amp; Licitações
           </p>
+
+          {allowTab('fiscal') && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('fiscal')}
+              aria-current={activeTab === 'fiscal' ? 'page' : undefined}
+              data-testid={
+                isMobileDrawer ? 'mobile-nav-fiscal' : 'nav-fiscal'
+              }
+              className={navItemClass(activeTab === 'fiscal')}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <FileCheck2
+                  className={navIconClass(activeTab === 'fiscal')}
+                  aria-hidden="true"
+                />
+                <span className="truncate">Central Fiscal &amp; Notas</span>
+              </span>
+              {pendingFiscalBillingCount > 0 && (
+                <span
+                  title={`${pendingFiscalBillingCount} pedido(s)/OS pendente(s) de faturamento fiscal`}
+                  className={`text-xs font-mono tabular-nums shrink-0 font-semibold ${
+                    activeTab === 'fiscal'
+                      ? 'text-orange-300'
+                      : 'text-emerald-400'
+                  }`}
+                >
+                  {pendingFiscalBillingCount}
+                </span>
+              )}
+            </button>
+          )}
 
           {allowTab('finance') && (
             <button

@@ -17,7 +17,9 @@ import {
   getStockStatusFromQuantity,
   parseSequentialProductCode,
   sanitizeDocumentId,
+  toFirestoreProductInternalCostPayload,
   toFirestoreProductPayload,
+  type FirestoreProductInternalCostPayload,
   type FirestoreProductPayload,
   type Product,
 } from './erpLogic';
@@ -34,6 +36,7 @@ import {
   isPublicAgencyNaturezaJuridica,
   onlyDigits,
 } from './brazilLookup';
+import { isValidCnpjDigits, isValidCpfDigits } from './focusNfeEngine';
 import {
   isValidCustomerType,
   toFirestoreCustomerPayload,
@@ -60,6 +63,13 @@ export type CsvImportEntityType =
 
 export type CsvDuplicatePolicy = 'update_existing' | 'skip_existing';
 
+export type CsvMatchCriterion =
+  | 'sku'
+  | 'ean'
+  | 'name'
+  | 'document'
+  | 'financial_key';
+
 export interface CsvEntityFieldSpec {
   key: string;
   label: string;
@@ -72,7 +82,9 @@ export interface ParsedCsvTable {
   delimiter: ';' | ',' | '\t' | '|';
   headers: string[];
   rows: string[][];
-  encodingUsed: 'utf-8' | 'windows-1252';
+  encodingUsed: 'utf-8' | 'windows-1252' | 'xlsx';
+  sourceFormat?: 'csv' | 'xlsx';
+  sheetName?: string;
 }
 
 export type CsvColumnMapping = Record<string, number | null>;
@@ -82,6 +94,7 @@ export interface CsvProductImportPayload {
   productViewPatch: Partial<Product>;
   costPrice?: number;
   allocatedSeqNumber?: number;
+  eanDigits?: string;
 }
 
 export interface CsvImportPreviewRow<T = unknown> {
@@ -91,6 +104,7 @@ export interface CsvImportPreviewRow<T = unknown> {
   secondaryLabel: string;
   reason?: string;
   existingId?: string;
+  matchedBy?: CsvMatchCriterion;
   payload?: T;
 }
 
@@ -169,8 +183,26 @@ export const CSV_ENTITY_FIELDS: Record<
       ],
     },
     {
+      key: 'ean',
+      label: 'Código de Barras / EAN / GTIN',
+      aliases: [
+        'ean',
+        'ean13',
+        'ean_13',
+        'gtin',
+        'codbarras',
+        'cod_barras',
+        'codigo_barras',
+        'codigo_de_barras',
+        'cod_ean',
+        'barcode',
+        'barras',
+      ],
+      help: 'Usado na deduplicação de peças existentes (EAN-8 / EAN-13 / GTIN-14).',
+    },
+    {
       key: 'oem',
-      label: 'Código Fabricante / OEM / EAN',
+      label: 'Código Fabricante / OEM / Ref.',
       aliases: [
         'oem',
         'referencia',
@@ -182,10 +214,6 @@ export const CSV_ENTITY_FIELDS: Record<
         'codigo_original',
         'cod_original',
         'part_number',
-        'codbarras',
-        'cod_barras',
-        'ean',
-        'gtin',
       ],
     },
     {
@@ -416,6 +444,11 @@ export const CSV_ENTITY_FIELDS: Record<
       aliases: ['numero', 'nro', 'num', 'end_numero'],
     },
     {
+      key: 'addressComplement',
+      label: 'Complemento',
+      aliases: ['complemento', 'compl', 'end_complemento', 'address_complement'],
+    },
+    {
       key: 'neighborhood',
       label: 'Bairro',
       aliases: ['bairro', 'setor', 'neighborhood'],
@@ -509,6 +542,11 @@ export const CSV_ENTITY_FIELDS: Record<
       key: 'addressNumber',
       label: 'Número',
       aliases: ['numero', 'nro', 'num'],
+    },
+    {
+      key: 'addressComplement',
+      label: 'Complemento',
+      aliases: ['complemento', 'compl', 'end_complemento', 'address_complement'],
     },
     {
       key: 'neighborhood',
@@ -873,7 +911,380 @@ export function parseSpreadsheetText(
     headers,
     rows,
     encodingUsed,
+    sourceFormat: 'csv',
   };
+}
+
+// =============================================================================
+// PARSER NATIVO DE PLANILHAS EXCEL (.XLSX / OOXML) SEM DEPENDÊNCIAS EXTERNAS
+// =============================================================================
+
+const MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES = 30 * 1024 * 1024; // 30 MB anti-zip-bomb
+
+export function isXlsxBuffer(buffer: ArrayBuffer, filename?: string): boolean {
+  const bytes = new Uint8Array(buffer);
+  const hasZipSignature =
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07) &&
+    (bytes[3] === 0x04 || bytes[3] === 0x06 || bytes[3] === 0x08);
+  if (hasZipSignature) return true;
+  if (filename && /\.xlsx$/i.test(filename.trim())) return true;
+  return false;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text.replace(
+    /&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g,
+    (full, entity: string) => {
+      if (entity === 'amp') return '&';
+      if (entity === 'lt') return '<';
+      if (entity === 'gt') return '>';
+      if (entity === 'quot') return '"';
+      if (entity === 'apos') return "'";
+      if (entity.startsWith('#x') || entity.startsWith('#X')) {
+        const cp = Number.parseInt(entity.slice(2), 16);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+      }
+      if (entity.startsWith('#')) {
+        const cp = Number.parseInt(entity.slice(1), 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+      }
+      return full;
+    }
+  );
+}
+
+async function inflateRawBytes(
+  compressed: Uint8Array,
+  maxBytes: number
+): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error(
+      'Este navegador não suporta descompressão nativa de arquivos .XLSX. Salve a planilha como .CSV (separado por ponto e vírgula) e importe novamente.'
+    );
+  }
+  const stream = new Blob([compressed as unknown as BlobPart])
+    .stream()
+    .pipeThrough(new DecompressionStream('deflate-raw'));
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalLen = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    totalLen += value.byteLength;
+    if (totalLen > maxBytes) {
+      await reader.cancel();
+      throw new Error(
+        'Arquivo .XLSX excede o limite seguro de descompressão (30 MB).'
+      );
+    }
+    chunks.push(value);
+  }
+
+  const out = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function readZipEntriesTextMap(
+  buffer: ArrayBuffer
+): Promise<Map<string, string>> {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+
+  // Localiza o End of Central Directory (EOCD: 0x06054b50) nos últimos 65KB
+  const minEocdOffset = Math.max(0, bytes.length - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= minEocdOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error(
+      'Arquivo .XLSX inválido ou corrompido (cabeçalho ZIP não encontrado).'
+    );
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const utf8Decoder = new TextDecoder('utf-8');
+  const entries = new Map<string, string>();
+
+  let pos = cdOffset;
+  for (let i = 0; i < totalEntries && pos + 46 <= bytes.length; i++) {
+    if (view.getUint32(pos, true) !== 0x02014b50) break;
+
+    const compressionMethod = view.getUint16(pos + 10, true);
+    const compressedSize = view.getUint32(pos + 20, true);
+    const uncompressedSize = view.getUint32(pos + 24, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localHeaderOffset = view.getUint32(pos + 42, true);
+
+    const rawName = utf8Decoder.decode(
+      bytes.subarray(pos + 46, pos + 46 + nameLen)
+    );
+    const entryName = rawName.replace(/^\/+/, '');
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    // Extrai somente os XMLs necessários da estrutura OOXML da planilha
+    const isRelevantXml =
+      entryName === 'xl/sharedStrings.xml' ||
+      entryName === 'xl/workbook.xml' ||
+      entryName === 'xl/_rels/workbook.xml.rels' ||
+      /^xl\/worksheets\/sheet\d+\.xml$/i.test(entryName);
+    if (!isRelevantXml) continue;
+
+    if (uncompressedSize > MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES) {
+      throw new Error(
+        `Aba "${entryName}" excede o tamanho máximo permitido (30 MB).`
+      );
+    }
+
+    if (
+      localHeaderOffset + 30 > bytes.length ||
+      view.getUint32(localHeaderOffset, true) !== 0x04034b50
+    ) {
+      continue;
+    }
+
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > bytes.length) continue;
+
+    const payload = bytes.subarray(dataStart, dataEnd);
+    let plainBytes: Uint8Array;
+    if (compressionMethod === 0) {
+      plainBytes = payload;
+    } else if (compressionMethod === 8) {
+      plainBytes = await inflateRawBytes(
+        payload,
+        MAX_XLSX_ENTRY_UNCOMPRESSED_BYTES
+      );
+    } else {
+      throw new Error(
+        `Método de compressão ZIP não suportado (${compressionMethod}) no arquivo .XLSX.`
+      );
+    }
+
+    entries.set(entryName, utf8Decoder.decode(plainBytes));
+  }
+
+  return entries;
+}
+
+function excelColLettersToIndex(letters: string): number {
+  let idx = 0;
+  const upper = letters.toUpperCase();
+  for (let i = 0; i < upper.length; i++) {
+    idx = idx * 26 + (upper.charCodeAt(i) - 64);
+  }
+  return Math.max(0, idx - 1);
+}
+
+function parseSharedStringsXml(xml: string): string[] {
+  const strings: string[] = [];
+  const siRegex = /<si\b[^>]*>([\s\S]*?)<\/si>/gi;
+  let siMatch: RegExpExecArray | null;
+  while ((siMatch = siRegex.exec(xml)) !== null) {
+    const inner = siMatch[1];
+    const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/gi;
+    let combined = '';
+    let tMatch: RegExpExecArray | null;
+    while ((tMatch = tRegex.exec(inner)) !== null) {
+      combined += decodeXmlEntities(tMatch[1]);
+    }
+    strings.push(combined);
+  }
+  return strings;
+}
+
+function resolveFirstWorksheetTarget(entries: Map<string, string>): {
+  sheetPath: string;
+  sheetName: string;
+} {
+  const workbookXml = entries.get('xl/workbook.xml') || '';
+  const relsXml = entries.get('xl/_rels/workbook.xml.rels') || '';
+
+  const firstSheetMatch = workbookXml.match(
+    /<sheet\b[^>]*\bname="([^"]*)"[^>]*\br:id="([^"]*)"[^>]*\/?>/i
+  );
+  const firstSheetAltMatch = workbookXml.match(
+    /<sheet\b[^>]*\br:id="([^"]*)"[^>]*\bname="([^"]*)"[^>]*\/?>/i
+  );
+
+  const sheetName = decodeXmlEntities(
+    firstSheetMatch?.[1] || firstSheetAltMatch?.[2] || 'Planilha1'
+  );
+  const relId = firstSheetMatch?.[2] || firstSheetAltMatch?.[1] || '';
+
+  if (relId && relsXml) {
+    const relRegex = /<Relationship\b[^>]*>/gi;
+    let relMatch: RegExpExecArray | null;
+    while ((relMatch = relRegex.exec(relsXml)) !== null) {
+      const tag = relMatch[0];
+      const idMatch = tag.match(/\bId="([^"]+)"/i);
+      const targetMatch = tag.match(/\bTarget="([^"]+)"/i);
+      if (idMatch?.[1] === relId && targetMatch?.[1]) {
+        const cleanTarget = targetMatch[1].replace(/^\/+/, '');
+        const fullPath = cleanTarget.startsWith('xl/')
+          ? cleanTarget
+          : `xl/${cleanTarget}`;
+        if (entries.has(fullPath)) {
+          return { sheetPath: fullPath, sheetName };
+        }
+      }
+    }
+  }
+
+  if (entries.has('xl/worksheets/sheet1.xml')) {
+    return { sheetPath: 'xl/worksheets/sheet1.xml', sheetName };
+  }
+
+  const anySheet = Array.from(entries.keys())
+    .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+    .sort()[0];
+  if (anySheet) {
+    return { sheetPath: anySheet, sheetName };
+  }
+
+  throw new Error(
+    'Nenhuma aba de planilha válida foi encontrada dentro do arquivo .XLSX.'
+  );
+}
+
+function parseWorksheetXmlRows(
+  sheetXml: string,
+  sharedStrings: readonly string[]
+): string[][] {
+  const records: string[][] = [];
+  const rowRegex = /<row\b[^>]*>([\s\S]*?)<\/row>/gi;
+  let rowMatch: RegExpExecArray | null;
+
+  while ((rowMatch = rowRegex.exec(sheetXml)) !== null) {
+    const rowBody = rowMatch[1];
+    const rowCells: string[] = [];
+    const cellRegex = /<c\b([^>]*)>([\s\S]*?)<\/c>/gi;
+    let cellMatch: RegExpExecArray | null;
+    let fallbackColIdx = 0;
+
+    while ((cellMatch = cellRegex.exec(rowBody)) !== null) {
+      const attrs = cellMatch[1];
+      const cellBody = cellMatch[2];
+      const refMatch = attrs.match(/\br="([A-Za-z]+)\d+"/i);
+      const colIdx = refMatch
+        ? excelColLettersToIndex(refMatch[1])
+        : fallbackColIdx;
+      fallbackColIdx = colIdx + 1;
+
+      const typeMatch = attrs.match(/\bt="([^"]+)"/i);
+      const cellType = typeMatch ? typeMatch[1] : '';
+
+      let value = '';
+      if (cellType === 'inlineStr') {
+        const tRegex = /<t\b[^>]*>([\s\S]*?)<\/t>/gi;
+        let tMatch: RegExpExecArray | null;
+        while ((tMatch = tRegex.exec(cellBody)) !== null) {
+          value += decodeXmlEntities(tMatch[1]);
+        }
+      } else {
+        const vMatch = cellBody.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i);
+        const rawV = vMatch ? decodeXmlEntities(vMatch[1]) : '';
+        if (cellType === 's') {
+          const strIdx = Number.parseInt(rawV, 10);
+          value =
+            Number.isFinite(strIdx) && strIdx >= 0 && strIdx < sharedStrings.length
+              ? sharedStrings[strIdx]
+              : '';
+        } else if (cellType === 'b') {
+          value = rawV === '1' ? 'SIM' : 'NAO';
+        } else {
+          value = rawV;
+        }
+      }
+
+      while (rowCells.length <= colIdx) {
+        rowCells.push('');
+      }
+      rowCells[colIdx] = value.trim();
+    }
+
+    if (rowCells.some((cell) => cell.length > 0)) {
+      records.push(rowCells);
+    }
+  }
+
+  return records;
+}
+
+export async function parseXlsxBuffer(
+  buffer: ArrayBuffer
+): Promise<ParsedCsvTable> {
+  const entries = await readZipEntriesTextMap(buffer);
+  const sharedStringsXml = entries.get('xl/sharedStrings.xml');
+  const sharedStrings = sharedStringsXml
+    ? parseSharedStringsXml(sharedStringsXml)
+    : [];
+  const { sheetPath, sheetName } = resolveFirstWorksheetTarget(entries);
+  const sheetXml = entries.get(sheetPath) || '';
+  const records = parseWorksheetXmlRows(sheetXml, sharedStrings);
+
+  if (records.length === 0) {
+    return {
+      delimiter: ';',
+      headers: [],
+      rows: [],
+      encodingUsed: 'xlsx',
+      sourceFormat: 'xlsx',
+      sheetName,
+    };
+  }
+
+  const colCount = Math.max(...records.map((r) => r.length));
+  const headers = Array.from({ length: colCount }, (_, idx) => {
+    const h = (records[0][idx] || '').trim();
+    return h.length > 0 ? h : `Coluna ${idx + 1}`;
+  });
+  const rows = records.slice(1).map((r) =>
+    Array.from({ length: colCount }, (_, idx) => (r[idx] ?? '').trim())
+  );
+
+  return {
+    delimiter: ';',
+    headers,
+    rows,
+    encodingUsed: 'xlsx',
+    sourceFormat: 'xlsx',
+    sheetName,
+  };
+}
+
+/**
+ * Ponto de entrada unificado para arquivos CSV, TXT, TSV e XLSX exportados do Matrix/Excel.
+ */
+export async function parseSpreadsheetFileBuffer(
+  buffer: ArrayBuffer,
+  filename?: string
+): Promise<ParsedCsvTable> {
+  if (isXlsxBuffer(buffer, filename)) {
+    return parseXlsxBuffer(buffer);
+  }
+  const { text, encodingUsed } = decodeSpreadsheetBuffer(buffer);
+  return parseSpreadsheetText(text, encodingUsed);
 }
 
 // =============================================================================
@@ -1155,14 +1566,61 @@ function inferFinancialCategoryFromCsv(
   return entryType === 'receivable' ? 'venda_balcao' : 'compra_mercadoria';
 }
 
-function buildCombinedAddress(addressRaw: string, numberRaw: string): string {
+export function normalizeEntityNameKey(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractNormalizedEan(raw: string): string {
+  const digits = onlyDigits(raw || '');
+  if (digits.length < 8 || digits.length > 14) return '';
+  if (/^0+$/.test(digits)) return '';
+  return digits;
+}
+
+/**
+ * Limpa CPF/CNPJ para deduplicação estrita e recupera zeros à esquerda
+ * eventualmente removidos pelo Excel/Matrix quando os dígitos verificadores conferem.
+ */
+export function normalizeBrazilianDocumentDigits(raw: string): string {
+  const digits = onlyDigits(raw || '');
+  if (!digits) return '';
+  if (digits.length === 11 || digits.length === 14) {
+    return digits;
+  }
+  if (digits.length >= 9 && digits.length < 11) {
+    const paddedCpf = digits.padStart(11, '0');
+    if (isValidCpfDigits(paddedCpf)) return paddedCpf;
+  }
+  if (digits.length >= 12 && digits.length < 14) {
+    const paddedCnpj = digits.padStart(14, '0');
+    if (isValidCnpjDigits(paddedCnpj)) return paddedCnpj;
+  }
+  return digits;
+}
+
+function buildCombinedAddress(
+  addressRaw: string,
+  numberRaw: string,
+  complementRaw: string = ''
+): string {
   const addr = addressRaw.trim();
   const num = numberRaw.trim();
+  const comp = complementRaw.trim();
   if (!addr) return '';
-  if (!num || addr.toLowerCase().includes(num.toLowerCase())) {
-    return addr.slice(0, 200);
+  let result = addr;
+  if (num && !result.toLowerCase().includes(num.toLowerCase())) {
+    result = `${result}, ${num}`;
   }
-  return `${addr}, ${num}`.slice(0, 200);
+  if (comp && !result.toLowerCase().includes(comp.toLowerCase())) {
+    result = `${result} - ${comp}`;
+  }
+  return result.slice(0, 200);
 }
 
 function buildCombinedCityState(
@@ -1220,17 +1678,38 @@ export function buildCsvImportPreview(
   if (entityType === 'products') {
     const byId = new Map<string, Product>();
     const bySku = new Map<string, Product>();
+    const byEan = new Map<string, Product>();
     const byName = new Map<string, Product>();
-    for (const p of products) {
+
+    const indexProduct = (p: Product, explicitEan?: string) => {
       byId.set(p.id, p);
-      bySku.set(p.sku.trim().toUpperCase(), p);
-      byName.set(p.name.trim().toLowerCase(), p);
+      const skuUpper = p.sku.trim().toUpperCase();
+      if (skuUpper) bySku.set(skuUpper, p);
+      const normSku = normalizeSkuForFirestore(p.sku);
+      if (normSku) bySku.set(normSku, p);
+
+      const eanCandidates = [
+        explicitEan || '',
+        extractNormalizedEan(p.oem || ''),
+        extractNormalizedEan(p.sku || ''),
+      ];
+      for (const ean of eanCandidates) {
+        if (ean) byEan.set(ean, p);
+      }
+
+      const normName = normalizeEntityNameKey(p.name);
+      if (normName) byName.set(normName, p);
+    };
+
+    for (const p of products) {
+      indexProduct(p);
     }
 
     rows.forEach((row, index) => {
       const rowNumber = index + 2;
       const rawName = getCellValue(row, mapping, 'name');
       const rawSku = getCellValue(row, mapping, 'sku');
+      const rawEan = getCellValue(row, mapping, 'ean');
       const rawOem = getCellValue(row, mapping, 'oem');
       const rawBrand = getCellValue(row, mapping, 'brand');
       const rawStock = getCellValue(row, mapping, 'stock');
@@ -1259,25 +1738,39 @@ export function buildCsvImportPreview(
       }
 
       const cleanName = rawName.trim().slice(0, 200);
+      const normalizedNameKey = normalizeEntityNameKey(cleanName);
       const normalizedInputSku = normalizeSkuForFirestore(rawSku);
       const candidateIdFromSku = normalizedInputSku
         ? sanitizeDocumentId(normalizedInputSku).slice(0, 128)
         : '';
+      const cleanEan =
+        extractNormalizedEan(rawEan) || extractNormalizedEan(rawOem);
 
-      const existing =
-        (candidateIdFromSku ? byId.get(candidateIdFromSku) : undefined) ||
-        (normalizedInputSku ? bySku.get(normalizedInputSku) : undefined) ||
-        (!normalizedInputSku
-          ? byName.get(cleanName.toLowerCase())
-          : undefined);
+      let existing: Product | undefined;
+      let matchedBy: CsvMatchCriterion | undefined;
+
+      if (candidateIdFromSku && byId.has(candidateIdFromSku)) {
+        existing = byId.get(candidateIdFromSku);
+        matchedBy = 'sku';
+      } else if (normalizedInputSku && bySku.has(normalizedInputSku)) {
+        existing = bySku.get(normalizedInputSku);
+        matchedBy = 'sku';
+      } else if (cleanEan && byEan.has(cleanEan)) {
+        existing = byEan.get(cleanEan);
+        matchedBy = 'ean';
+      } else if (normalizedNameKey && byName.has(normalizedNameKey)) {
+        existing = byName.get(normalizedNameKey);
+        matchedBy = 'name';
+      }
 
       if (existing && duplicatePolicy === 'skip_existing') {
         previewRows.push({
           rowNumber,
           status: 'skip',
           existingId: existing.id,
+          matchedBy,
           label: `${existing.sku} · ${cleanName}`,
-          secondaryLabel: `Já existe (Estoque: ${existing.stock})`,
+          secondaryLabel: `Já existe via ${matchedBy?.toUpperCase() || 'SKU'} (Estoque: ${existing.stock})`,
           reason: 'Ignorado pela política "Somente novos".',
         });
         return;
@@ -1335,11 +1828,19 @@ export function buildCsvImportPreview(
         finalId = finalSku;
       }
 
+      // Respeita a allowlist estrita de /products em firestore.rules:
+      // se o arquivo informar EAN sem OEM explícito, armazena o EAN em `oem`.
+      const resolvedOem =
+        rawOem.trim().slice(0, 100) ||
+        cleanEan ||
+        existing?.oem ||
+        'S/REF';
+
       const mergedInput: Partial<Product> & { sku: string; name: string } = {
         id: finalId,
         sku: finalSku,
         name: cleanName,
-        oem: rawOem.trim().slice(0, 100) || existing?.oem || 'S/REF',
+        oem: resolvedOem,
         category: rawCategory.trim()
           ? resolveCategoryMatch(rawCategory)
           : existing?.category || VEHICLE_CATEGORIES[0],
@@ -1397,6 +1898,11 @@ export function buildCsvImportPreview(
       };
 
       const publicProduct = toFirestoreProductPayload(mergedInput);
+      // Garantia defensiva absoluta: costPrice jamais pode existir no payload público de /products
+      if ('costPrice' in (publicProduct as unknown as Record<string, unknown>)) {
+        delete (publicProduct as unknown as Record<string, unknown>).costPrice;
+      }
+
       const productViewPatch: Partial<Product> = {
         ...publicProduct,
         vehicleModel: mergedInput.vehicleModel,
@@ -1415,29 +1921,33 @@ export function buildCsvImportPreview(
         vehicleYear: mergedInput.vehicleYear || '2015 a 2025',
         stockStatus: getStockStatusFromQuantity(publicProduct.stock),
       };
-      byId.set(finalId, syntheticProduct);
-      bySku.set(finalSku.toUpperCase(), syntheticProduct);
-      byName.set(cleanName.toLowerCase(), syntheticProduct);
+      indexProduct(syntheticProduct, cleanEan);
 
       const priceDesc = safePrice
         ? `Venda R$ ${safePrice.toFixed(2).replace('.', ',')}`
         : 'Sem preço venda';
       const costDesc =
         safeCost !== undefined
-          ? ` · Custo R$ ${safeCost.toFixed(2).replace('.', ',')}`
+          ? ` · Custo privado R$ ${safeCost.toFixed(2).replace('.', ',')}`
+          : '';
+      const matchTag =
+        existing && matchedBy
+          ? ` · Match: ${matchedBy === 'sku' ? 'SKU' : matchedBy === 'ean' ? 'EAN' : 'Nome'}`
           : '';
 
       previewRows.push({
         rowNumber,
         status: existing ? 'update' : 'create',
         existingId: existing?.id,
+        matchedBy,
         label: `${finalSku} · ${cleanName}`,
-        secondaryLabel: `Est: ${safeStock} ${publicProduct.fiscalUnit || 'UN'} · ${priceDesc}${costDesc}`,
+        secondaryLabel: `Est: ${safeStock} ${publicProduct.fiscalUnit || 'UN'} · ${priceDesc}${costDesc}${matchTag}`,
         payload: {
           publicProduct,
           productViewPatch,
           ...(safeCost !== undefined ? { costPrice: safeCost } : {}),
           ...(allocatedSeqNumber !== undefined ? { allocatedSeqNumber } : {}),
+          ...(cleanEan ? { eanDigits: cleanEan } : {}),
         } satisfies CsvProductImportPayload,
       });
     });
@@ -1445,11 +1955,12 @@ export function buildCsvImportPreview(
     const byDoc = new Map<string, CustomerItem>();
     const byName = new Map<string, CustomerItem>();
     for (const c of customers) {
-      const digits = onlyDigits(c.document || '');
+      const digits = normalizeBrazilianDocumentDigits(c.document || '');
       if (digits.length === 11 || digits.length === 14) {
         byDoc.set(digits, c);
       }
-      byName.set(c.name.trim().toLowerCase(), c);
+      const normName = normalizeEntityNameKey(c.name);
+      if (normName) byName.set(normName, c);
     }
 
     const nowIso = new Date().toISOString();
@@ -1467,6 +1978,7 @@ export function buildCsvImportPreview(
       const rawCep = getCellValue(row, mapping, 'zipCode');
       const rawAddr = getCellValue(row, mapping, 'address');
       const rawAddrNum = getCellValue(row, mapping, 'addressNumber');
+      const rawAddrComp = getCellValue(row, mapping, 'addressComplement');
       const rawNeighborhood = getCellValue(row, mapping, 'neighborhood');
       const rawCity = getCellValue(row, mapping, 'city');
       const rawState = getCellValue(row, mapping, 'state');
@@ -1485,22 +1997,40 @@ export function buildCsvImportPreview(
       }
 
       const cleanName = rawName.trim().slice(0, 160);
-      const docDigits = onlyDigits(rawDoc);
-      const formattedDoc =
-        docDigits.length >= 11
-          ? formatCpfCnpjInput(docDigits)
-          : rawDoc.trim().slice(0, 40);
+      const normNameKey = normalizeEntityNameKey(cleanName);
+      const docDigits = normalizeBrazilianDocumentDigits(rawDoc);
+      const hasValidDocDigits =
+        docDigits.length === 11 || docDigits.length === 14;
+      const formattedDoc = hasValidDocDigits
+        ? formatCpfCnpjInput(docDigits)
+        : rawDoc.trim().slice(0, 40);
 
-      const existing =
-        (docDigits.length === 11 || docDigits.length === 14
-          ? byDoc.get(docDigits)
-          : undefined) || byName.get(cleanName.toLowerCase());
+      let existing: CustomerItem | undefined;
+      let matchedBy: CsvMatchCriterion | undefined;
+
+      if (hasValidDocDigits && byDoc.has(docDigits)) {
+        existing = byDoc.get(docDigits);
+        matchedBy = 'document';
+      } else if (normNameKey && byName.has(normNameKey)) {
+        const nameCandidate = byName.get(normNameKey);
+        const candidateDigits = normalizeBrazilianDocumentDigits(
+          nameCandidate?.document || ''
+        );
+        const candidateHasValidDoc =
+          candidateDigits.length === 11 || candidateDigits.length === 14;
+        // Só faz match por nome quando não houver conflito entre dois CPF/CNPJs distintos
+        if (!hasValidDocDigits || !candidateHasValidDoc) {
+          existing = nameCandidate;
+          matchedBy = 'name';
+        }
+      }
 
       if (existing && duplicatePolicy === 'skip_existing') {
         previewRows.push({
           rowNumber,
           status: 'skip',
           existingId: existing.id,
+          matchedBy,
           label: cleanName,
           secondaryLabel: formattedDoc || existing.document || 'Sem CPF/CNPJ',
           reason: 'Cliente já cadastrado — ignorado.',
@@ -1511,12 +2041,18 @@ export function buildCsvImportPreview(
       const targetId =
         existing?.id ||
         normalizeRegistrationDocId(
-          `CLI-${docDigits || cleanName}-${index + 1}`,
+          hasValidDocDigits
+            ? `CLI-${docDigits}`
+            : `CLI-${cleanName}-${index + 1}`,
           'CLI'
         );
 
       const customerType = inferCustomerTypeFromCsv(rawType, docDigits, cleanName);
-      const combinedAddress = buildCombinedAddress(rawAddr, rawAddrNum);
+      const combinedAddress = buildCombinedAddress(
+        rawAddr,
+        rawAddrNum,
+        rawAddrComp
+      );
       const combinedCityState = buildCombinedCityState(
         rawCityState,
         rawCity,
@@ -1594,20 +2130,24 @@ export function buildCsvImportPreview(
       // Garante compatibilidade estrita com firestore.rules
       toFirestoreCustomerPayload(record);
 
-      if (docDigits.length === 11 || docDigits.length === 14) {
+      if (hasValidDocDigits) {
         byDoc.set(docDigits, record);
       }
-      byName.set(cleanName.toLowerCase(), record);
+      if (normNameKey) {
+        byName.set(normNameKey, record);
+      }
 
       previewRows.push({
         rowNumber,
         status: existing ? 'update' : 'create',
         existingId: existing?.id,
+        matchedBy,
         label: cleanName,
         secondaryLabel: [
           formattedDoc || 'S/Doc',
           combinedCityState || '',
           rawPhone || '',
+          existing && matchedBy === 'document' ? 'Match: CPF/CNPJ' : '',
         ]
           .filter(Boolean)
           .join(' · '),
@@ -1618,11 +2158,12 @@ export function buildCsvImportPreview(
     const byDoc = new Map<string, SupplierItem>();
     const byName = new Map<string, SupplierItem>();
     for (const s of suppliers) {
-      const digits = onlyDigits(s.document || '');
+      const digits = normalizeBrazilianDocumentDigits(s.document || '');
       if (digits.length === 11 || digits.length === 14) {
         byDoc.set(digits, s);
       }
-      byName.set(s.name.trim().toLowerCase(), s);
+      const normName = normalizeEntityNameKey(s.name);
+      if (normName) byName.set(normName, s);
     }
 
     const nowIso = new Date().toISOString();
@@ -1639,6 +2180,7 @@ export function buildCsvImportPreview(
       const rawCep = getCellValue(row, mapping, 'zipCode');
       const rawAddr = getCellValue(row, mapping, 'address');
       const rawAddrNum = getCellValue(row, mapping, 'addressNumber');
+      const rawAddrComp = getCellValue(row, mapping, 'addressComplement');
       const rawNeighborhood = getCellValue(row, mapping, 'neighborhood');
       const rawCity = getCellValue(row, mapping, 'city');
       const rawState = getCellValue(row, mapping, 'state');
@@ -1660,22 +2202,39 @@ export function buildCsvImportPreview(
       }
 
       const cleanName = rawName.trim().slice(0, 160);
-      const docDigits = onlyDigits(rawDoc);
-      const formattedDoc =
-        docDigits.length >= 11
-          ? formatCpfCnpjInput(docDigits)
-          : rawDoc.trim().slice(0, 40);
+      const normNameKey = normalizeEntityNameKey(cleanName);
+      const docDigits = normalizeBrazilianDocumentDigits(rawDoc);
+      const hasValidDocDigits =
+        docDigits.length === 11 || docDigits.length === 14;
+      const formattedDoc = hasValidDocDigits
+        ? formatCpfCnpjInput(docDigits)
+        : rawDoc.trim().slice(0, 40);
 
-      const existing =
-        (docDigits.length === 11 || docDigits.length === 14
-          ? byDoc.get(docDigits)
-          : undefined) || byName.get(cleanName.toLowerCase());
+      let existing: SupplierItem | undefined;
+      let matchedBy: CsvMatchCriterion | undefined;
+
+      if (hasValidDocDigits && byDoc.has(docDigits)) {
+        existing = byDoc.get(docDigits);
+        matchedBy = 'document';
+      } else if (normNameKey && byName.has(normNameKey)) {
+        const nameCandidate = byName.get(normNameKey);
+        const candidateDigits = normalizeBrazilianDocumentDigits(
+          nameCandidate?.document || ''
+        );
+        const candidateHasValidDoc =
+          candidateDigits.length === 11 || candidateDigits.length === 14;
+        if (!hasValidDocDigits || !candidateHasValidDoc) {
+          existing = nameCandidate;
+          matchedBy = 'name';
+        }
+      }
 
       if (existing && duplicatePolicy === 'skip_existing') {
         previewRows.push({
           rowNumber,
           status: 'skip',
           existingId: existing.id,
+          matchedBy,
           label: cleanName,
           secondaryLabel: formattedDoc || existing.document || 'Sem CNPJ',
           reason: 'Fornecedor já cadastrado — ignorado.',
@@ -1686,11 +2245,17 @@ export function buildCsvImportPreview(
       const targetId =
         existing?.id ||
         normalizeRegistrationDocId(
-          `FORN-${docDigits || cleanName}-${index + 1}`,
+          hasValidDocDigits
+            ? `FORN-${docDigits}`
+            : `FORN-${cleanName}-${index + 1}`,
           'FORN'
         );
 
-      const combinedAddress = buildCombinedAddress(rawAddr, rawAddrNum);
+      const combinedAddress = buildCombinedAddress(
+        rawAddr,
+        rawAddrNum,
+        rawAddrComp
+      );
       const combinedCityState = buildCombinedCityState(
         rawCityState,
         rawCity,
@@ -1778,20 +2343,24 @@ export function buildCsvImportPreview(
 
       toFirestoreSupplierPayload(record);
 
-      if (docDigits.length === 11 || docDigits.length === 14) {
+      if (hasValidDocDigits) {
         byDoc.set(docDigits, record);
       }
-      byName.set(cleanName.toLowerCase(), record);
+      if (normNameKey) {
+        byName.set(normNameKey, record);
+      }
 
       previewRows.push({
         rowNumber,
         status: existing ? 'update' : 'create',
         existingId: existing?.id,
+        matchedBy,
         label: cleanName,
         secondaryLabel: [
           formattedDoc || 'S/CNPJ',
           combinedCityState || '',
           rawPhone || '',
+          existing && matchedBy === 'document' ? 'Match: CNPJ' : '',
         ]
           .filter(Boolean)
           .join(' · '),
@@ -2058,4 +2627,99 @@ export function generateCsvTemplate(entityType: CsvImportEntityType): {
     filename: 'modelo_importacao_financeiro_matrix.csv',
     content: `\uFEFF${lines.join('\r\n')}`,
   };
+}
+
+// =============================================================================
+// CONSTRUTOR DE OPERAÇÕES ISOLADAS PARA FIRESTORE (COM SEGURANÇA DE CUSTO PRIVADO)
+// =============================================================================
+
+export interface ProductImportFirestoreWriteBundle {
+  publicProductWrites: Array<{
+    collection: 'products';
+    docId: string;
+    data: FirestoreProductPayload;
+  }>;
+  privateCostWrites: Array<{
+    collection: 'product_internal_costs';
+    docId: string;
+    data: FirestoreProductInternalCostPayload;
+  }>;
+}
+
+/**
+ * Separa estritamente as escritas de importação de produtos entre `/products`
+ * (sem `costPrice`) e `/product_internal_costs` (exclusivamente para cargos
+ * autorizados por `canWriteInternalCosts` em `firestore.rules`).
+ */
+export function buildProductImportFirestoreWrites(
+  plan: CsvImportPlan,
+  options: {
+    actorUid: string;
+    actorEmail?: string;
+    canWriteInternalCosts: boolean;
+    nowIso?: string;
+    notes?: string;
+  }
+): ProductImportFirestoreWriteBundle {
+  const publicProductWrites: ProductImportFirestoreWriteBundle['publicProductWrites'] =
+    [];
+  const privateCostWrites: ProductImportFirestoreWriteBundle['privateCostWrites'] =
+    [];
+
+  if (plan.entityType !== 'products') {
+    return { publicProductWrites, privateCostWrites };
+  }
+
+  const nowIso = options.nowIso || new Date().toISOString();
+  const seenPublicIds = new Map<string, number>();
+  const seenCostIds = new Map<string, number>();
+
+  for (const row of plan.rows) {
+    if ((row.status !== 'create' && row.status !== 'update') || !row.payload) {
+      continue;
+    }
+    const payload = row.payload as CsvProductImportPayload;
+    // Higieniza novamente garantindo ausência absoluta de costPrice em /products
+    const safePublic = toFirestoreProductPayload(payload.publicProduct);
+    if ('costPrice' in (safePublic as unknown as Record<string, unknown>)) {
+      delete (safePublic as unknown as Record<string, unknown>).costPrice;
+    }
+
+    const existingPublicIdx = seenPublicIds.get(safePublic.id);
+    const publicWrite = {
+      collection: 'products' as const,
+      docId: safePublic.id,
+      data: safePublic,
+    };
+    if (existingPublicIdx !== undefined) {
+      publicProductWrites[existingPublicIdx] = publicWrite;
+    } else {
+      seenPublicIds.set(safePublic.id, publicProductWrites.length);
+      publicProductWrites.push(publicWrite);
+    }
+
+    if (options.canWriteInternalCosts && payload.costPrice !== undefined) {
+      const costWrite = {
+        collection: 'product_internal_costs' as const,
+        docId: safePublic.id,
+        data: toFirestoreProductInternalCostPayload({
+          productId: safePublic.id,
+          costPrice: payload.costPrice,
+          updatedByUid: options.actorUid,
+          updatedByEmail: options.actorEmail,
+          notes: options.notes || 'Importado via planilha CSV/XLSX · Matrix',
+          updatedAt: nowIso,
+        }),
+      };
+      const existingCostIdx = seenCostIds.get(safePublic.id);
+      if (existingCostIdx !== undefined) {
+        privateCostWrites[existingCostIdx] = costWrite;
+      } else {
+        seenCostIds.set(safePublic.id, privateCostWrites.length);
+        privateCostWrites.push(costWrite);
+      }
+    }
+  }
+
+  return { publicProductWrites, privateCostWrites };
 }

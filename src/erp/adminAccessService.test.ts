@@ -73,4 +73,11 @@ test('translateFirebaseAuthError traduz códigos Firebase Auth comuns para PT-BR
     translateFirebaseAuthError({ code: 'auth/email-already-in-use', message: 'auth/email-already-in-use' }),
     /UID/i
   );
+  assert.match(
+    translateFirebaseAuthError({
+      code: 'auth/unauthorized-domain',
+      message: 'Firebase: Error (auth/unauthorized-domain).',
+    }),
+    /Authorized domains/i
+  );
 });

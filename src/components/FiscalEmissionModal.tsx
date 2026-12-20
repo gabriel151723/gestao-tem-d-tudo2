@@ -55,6 +55,7 @@ export interface FiscalEmissionModalProps {
   catalogProducts?: Product[];
   customers?: CustomerItem[];
   onAuthorized?: (result: FiscalEmissionResult) => void;
+  onHistoryUpdated?: () => void;
 }
 
 function findMatchingCustomer(
@@ -131,6 +132,7 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
   catalogProducts = [],
   customers = [],
   onAuthorized,
+  onHistoryUpdated,
 }) => {
   const [config, setConfig] = useState<FiscalConfig>(() => loadFiscalConfig());
   const [additionalInfo, setAdditionalInfo] = useState('');
@@ -143,15 +145,15 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [history, setHistory] = useState<StoredFiscalHistoryEntry[]>([]);
 
-  const entityType = kind === 'nfse' ? 'service_order' : 'order';
-  const entityId =
-    kind === 'nfse'
-      ? serviceOrder?.id || ''
-      : order?.canonicalId || order?.id || '';
-  const entityLabel =
-    kind === 'nfse'
-      ? serviceOrder?.osNumber || 'OS'
-      : order?.protocol || order?.id || 'Pedido';
+  const entityType: 'order' | 'service_order' = order
+    ? 'order'
+    : 'service_order';
+  const entityId = order
+    ? order.canonicalId || order.id || ''
+    : serviceOrder?.id || '';
+  const entityLabel = order
+    ? order.protocol || order.id || 'Pedido'
+    : serviceOrder?.osNumber || 'OS';
 
   const dialogRef = useAccessibleDialog<HTMLDivElement>({
     isOpen,
@@ -175,132 +177,307 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
   }, [isOpen, entityType, entityId]);
 
   const nfeInput: NfeEmissionInput | null = useMemo(() => {
-    if (kind !== 'nfe' || !order) return null;
-    const matchedCustomer = findMatchingCustomer(
-      customers,
-      order.customerName,
-      order.customerDocument
-    );
-    const effectiveItems =
-      order.items.length === 1 && order.items[0].name.includes('|')
-        ? parseSolicitacaoItems(
-            order.items[0].name,
-            undefined,
-            order.items[0].unitPrice ?? 0
-          )
-        : order.items;
+    if (kind !== 'nfe') return null;
 
-    const partItems = effectiveItems.filter((it) => it.itemType !== 'service');
-    const { city, uf } = parseCityUf(
-      order.cityState || matchedCustomer?.cityState,
-      config.municipio,
-      config.uf
-    );
+    if (order) {
+      const matchedCustomer = findMatchingCustomer(
+        customers,
+        order.customerName,
+        order.customerDocument
+      );
+      const effectiveItems =
+        order.items.length === 1 && order.items[0].name.includes('|')
+          ? parseSolicitacaoItems(
+              order.items[0].name,
+              undefined,
+              order.items[0].unitPrice ?? 0
+            )
+          : order.items;
 
-    const mappedItems = partItems.map((it) => {
-      const catProd = findCatalogProductForLine(catalogProducts, it);
+      const partItems = effectiveItems.filter((it) => it.itemType !== 'service');
+      const { city, uf } = parseCityUf(
+        order.cityState || matchedCustomer?.cityState,
+        config.municipio,
+        config.uf
+      );
+
+      const mappedItems = partItems.map((it) => {
+        const catProd = findCatalogProductForLine(catalogProducts, it);
+        return {
+          sku: it.catalogSku || it.sku,
+          description: it.name,
+          quantity: Number(it.quantity) || 1,
+          unitPrice: Number(it.unitPrice ?? catProd?.referencePrice ?? 0),
+          unit: catProd?.fiscalUnit || 'UN',
+          ncm: catProd?.ncm || '',
+          cest: catProd?.cest || '',
+          cfop:
+            order.operationCfop ||
+            catProd?.defaultCfop ||
+            (uf !== config.uf
+              ? config.defaultCfopInterstate
+              : config.defaultCfopInternal),
+          csosn: catProd?.defaultCsosn || config.defaultCsosn,
+          icmsOrigem: catProd?.fiscalOrigin || '0',
+        };
+      });
+
+      const partsGross = mappedItems.reduce(
+        (acc, it) => acc + it.quantity * it.unitPrice,
+        0
+      );
+      const discountPct = Number(order.discountPercent || 0);
+      const discountVal =
+        discountPct > 0 ? Number(((partsGross * discountPct) / 100).toFixed(2)) : 0;
+
       return {
-        sku: it.catalogSku || it.sku,
-        description: it.name,
-        quantity: Number(it.quantity) || 1,
-        unitPrice: Number(it.unitPrice ?? catProd?.referencePrice ?? 0),
-        unit: catProd?.fiscalUnit || 'UN',
-        ncm: catProd?.ncm || '',
-        cest: catProd?.cest || '',
-        cfop:
-          order.operationCfop ||
-          catProd?.defaultCfop ||
-          (uf !== config.uf
-            ? config.defaultCfopInterstate
-            : config.defaultCfopInternal),
-        csosn: catProd?.defaultCsosn || config.defaultCsosn,
-        icmsOrigem: catProd?.fiscalOrigin || '0',
+        orderId: order.canonicalId || order.id,
+        protocol: order.protocol,
+        naturezaOperacao:
+          order.operationNatureDescription || config.defaultNaturezaOperacao,
+        customer: {
+          name: order.customerName,
+          document: order.customerDocument || matchedCustomer?.document || '',
+          stateRegistration: matchedCustomer?.stateRegistration || '',
+          phone: order.customerPhone || matchedCustomer?.phone || '',
+          address: order.customerAddress || matchedCustomer?.address || '',
+          neighborhood:
+            order.customerNeighborhood || matchedCustomer?.neighborhood || '',
+          city,
+          uf,
+          zipCode: order.customerZipCode || matchedCustomer?.zipCode || '',
+        },
+        items: mappedItems,
+        freightCost: Number(order.freightCost || 0),
+        discountValue: discountVal,
+        paymentTerms: order.paymentTerms,
+        additionalInfo: additionalInfo.trim() || undefined,
+        fiscalConfig: config,
       };
-    });
+    }
 
-    const partsGross = mappedItems.reduce(
-      (acc, it) => acc + it.quantity * it.unitPrice,
-      0
-    );
-    const discountPct = Number(order.discountPercent || 0);
-    const discountVal =
-      discountPct > 0 ? Number(((partsGross * discountPct) / 100).toFixed(2)) : 0;
+    if (serviceOrder) {
+      const matchedCustomer = findMatchingCustomer(
+        customers,
+        serviceOrder.customerName,
+        serviceOrder.customerDocument
+      );
+      const partItems = (serviceOrder.items || []).filter(
+        (it) => it.itemType === 'part'
+      );
+      const { city, uf } = parseCityUf(
+        serviceOrder.cityState || matchedCustomer?.cityState,
+        config.municipio,
+        config.uf
+      );
 
-    return {
-      orderId: order.canonicalId || order.id,
-      protocol: order.protocol,
-      naturezaOperacao:
-        order.operationNatureDescription || config.defaultNaturezaOperacao,
-      customer: {
-        name: order.customerName,
-        document: order.customerDocument || matchedCustomer?.document || '',
-        phone: order.customerPhone || matchedCustomer?.phone || '',
-        address: order.customerAddress || matchedCustomer?.address || '',
-        neighborhood:
-          order.customerNeighborhood || matchedCustomer?.neighborhood || '',
-        city,
-        uf,
-        zipCode: order.customerZipCode || matchedCustomer?.zipCode || '',
-      },
-      items: mappedItems,
-      freightCost: Number(order.freightCost || 0),
-      discountValue: discountVal,
-      additionalInfo: additionalInfo.trim() || undefined,
-      fiscalConfig: config,
-    };
-  }, [kind, order, customers, catalogProducts, config, additionalInfo]);
+      const mappedItems = partItems.map((it) => {
+        const catProd = findCatalogProductForLine(catalogProducts, {
+          catalogProductId: it.catalogProductId,
+          sku: it.sku,
+        });
+        return {
+          sku: it.sku || catProd?.sku,
+          description: it.description,
+          quantity: Number(it.quantity) || 1,
+          unitPrice: Number(it.unitPrice ?? catProd?.referencePrice ?? 0),
+          unit: catProd?.fiscalUnit || 'UN',
+          ncm: catProd?.ncm || '',
+          cest: catProd?.cest || '',
+          cfop:
+            catProd?.defaultCfop ||
+            (uf !== config.uf
+              ? config.defaultCfopInterstate
+              : config.defaultCfopInternal),
+          csosn: catProd?.defaultCsosn || config.defaultCsosn,
+          icmsOrigem: catProd?.fiscalOrigin || '0',
+        };
+      });
 
-  const nfseInput: NfseEmissionInput | null = useMemo(() => {
-    if (kind !== 'nfse' || !serviceOrder) return null;
-    const matchedCustomer = findMatchingCustomer(
-      customers,
-      serviceOrder.customerName,
-      serviceOrder.customerDocument
-    );
-    const { city, uf } = parseCityUf(
-      serviceOrder.cityState || matchedCustomer?.cityState,
-      config.municipio,
-      config.uf
-    );
-    const serviceLines = (serviceOrder.items || [])
-      .filter((it) => it.itemType === 'service')
-      .map((it) => ({
-        description: it.description,
-        quantity: Number(it.quantity) || 1,
-        unitPrice: Number(it.unitPrice) || 0,
-      }));
+      const partsGross = mappedItems.reduce(
+        (acc, it) => acc + it.quantity * it.unitPrice,
+        0
+      );
+      const servicesGross = (serviceOrder.items || [])
+        .filter((it) => it.itemType === 'service')
+        .reduce((acc, it) => acc + (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0), 0);
+      const totalGross = partsGross + servicesGross;
+      const totalDiscount = Number(serviceOrder.discountValue || 0);
+      const proportionalPartDiscount =
+        totalGross > 0 && totalDiscount > 0
+          ? Number(((totalDiscount * partsGross) / totalGross).toFixed(2))
+          : 0;
 
-    return {
-      serviceOrderId: serviceOrder.id,
-      osNumber: serviceOrder.osNumber,
-      customer: {
-        name: serviceOrder.customerName,
-        document:
-          serviceOrder.customerDocument || matchedCustomer?.document || '',
-        phone: serviceOrder.customerPhone || matchedCustomer?.phone || '',
-        address:
-          serviceOrder.customerAddress || matchedCustomer?.address || '',
-        neighborhood:
-          serviceOrder.customerNeighborhood ||
-          matchedCustomer?.neighborhood ||
-          '',
-        city,
-        uf,
-        zipCode:
-          serviceOrder.customerZipCode || matchedCustomer?.zipCode || '',
-      },
-      serviceItems: serviceLines,
-      discountValue: Number(serviceOrder.discountValue || 0),
-      vehicleSummary: [
+      const vehicleNote = [
+        `OS Oficina: ${serviceOrder.osNumber}`,
         serviceOrder.vehicleModel,
         serviceOrder.vehiclePlate ? `Placa ${serviceOrder.vehiclePlate}` : '',
+        additionalInfo.trim(),
       ]
         .filter(Boolean)
-        .join(' · '),
-      additionalInfo: additionalInfo.trim() || undefined,
-      fiscalConfig: config,
-    };
-  }, [kind, serviceOrder, customers, config, additionalInfo]);
+        .join(' · ');
+
+      return {
+        orderId: serviceOrder.id,
+        protocol: serviceOrder.osNumber,
+        naturezaOperacao: config.defaultNaturezaOperacao,
+        customer: {
+          name: serviceOrder.customerName,
+          document:
+            serviceOrder.customerDocument || matchedCustomer?.document || '',
+          stateRegistration: matchedCustomer?.stateRegistration || '',
+          phone: serviceOrder.customerPhone || matchedCustomer?.phone || '',
+          address:
+            serviceOrder.customerAddress || matchedCustomer?.address || '',
+          neighborhood:
+            serviceOrder.customerNeighborhood ||
+            matchedCustomer?.neighborhood ||
+            '',
+          city,
+          uf,
+          zipCode:
+            serviceOrder.customerZipCode || matchedCustomer?.zipCode || '',
+        },
+        items: mappedItems,
+        freightCost: 0,
+        discountValue: proportionalPartDiscount,
+        paymentTerms: 'PIX',
+        additionalInfo: vehicleNote || undefined,
+        fiscalConfig: config,
+      };
+    }
+
+    return null;
+  }, [kind, order, serviceOrder, customers, catalogProducts, config, additionalInfo]);
+
+  const nfseInput: NfseEmissionInput | null = useMemo(() => {
+    if (kind !== 'nfse') return null;
+
+    if (serviceOrder) {
+      const matchedCustomer = findMatchingCustomer(
+        customers,
+        serviceOrder.customerName,
+        serviceOrder.customerDocument
+      );
+      const { city, uf } = parseCityUf(
+        serviceOrder.cityState || matchedCustomer?.cityState,
+        config.municipio,
+        config.uf
+      );
+      const serviceLines = (serviceOrder.items || [])
+        .filter((it) => it.itemType === 'service')
+        .map((it) => ({
+          description: it.description,
+          quantity: Number(it.quantity) || 1,
+          unitPrice: Number(it.unitPrice) || 0,
+        }));
+
+      const servicesGross = serviceLines.reduce(
+        (acc, it) => acc + it.quantity * it.unitPrice,
+        0
+      );
+      const partsGross = (serviceOrder.items || [])
+        .filter((it) => it.itemType === 'part')
+        .reduce((acc, it) => acc + (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0), 0);
+      const totalGross = partsGross + servicesGross;
+      const totalDiscount = Number(serviceOrder.discountValue || 0);
+      const proportionalServiceDiscount =
+        totalGross > 0 && totalDiscount > 0
+          ? Number(((totalDiscount * servicesGross) / totalGross).toFixed(2))
+          : 0;
+
+      return {
+        serviceOrderId: serviceOrder.id,
+        osNumber: serviceOrder.osNumber,
+        customer: {
+          name: serviceOrder.customerName,
+          document:
+            serviceOrder.customerDocument || matchedCustomer?.document || '',
+          phone: serviceOrder.customerPhone || matchedCustomer?.phone || '',
+          address:
+            serviceOrder.customerAddress || matchedCustomer?.address || '',
+          neighborhood:
+            serviceOrder.customerNeighborhood ||
+            matchedCustomer?.neighborhood ||
+            '',
+          city,
+          uf,
+          zipCode:
+            serviceOrder.customerZipCode || matchedCustomer?.zipCode || '',
+        },
+        serviceItems: serviceLines,
+        discountValue: proportionalServiceDiscount,
+        vehicleSummary: [
+          serviceOrder.vehicleModel,
+          serviceOrder.vehiclePlate ? `Placa ${serviceOrder.vehiclePlate}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        additionalInfo: additionalInfo.trim() || undefined,
+        fiscalConfig: config,
+      };
+    }
+
+    if (order) {
+      const matchedCustomer = findMatchingCustomer(
+        customers,
+        order.customerName,
+        order.customerDocument
+      );
+      const effectiveItems =
+        order.items.length === 1 && order.items[0].name.includes('|')
+          ? parseSolicitacaoItems(
+              order.items[0].name,
+              undefined,
+              order.items[0].unitPrice ?? 0
+            )
+          : order.items;
+      const serviceLines = effectiveItems
+        .filter((it) => it.itemType === 'service')
+        .map((it) => ({
+          description: it.name,
+          quantity: Number(it.quantity) || 1,
+          unitPrice: Number(it.unitPrice) || 0,
+        }));
+      const servicesGross = serviceLines.reduce(
+        (acc, it) => acc + it.quantity * it.unitPrice,
+        0
+      );
+      const discountPct = Number(order.discountPercent || 0);
+      const discountVal =
+        discountPct > 0
+          ? Number(((servicesGross * discountPct) / 100).toFixed(2))
+          : 0;
+      const { city, uf } = parseCityUf(
+        order.cityState || matchedCustomer?.cityState,
+        config.municipio,
+        config.uf
+      );
+
+      return {
+        serviceOrderId: order.canonicalId || order.id,
+        osNumber: order.protocol || order.id,
+        customer: {
+          name: order.customerName,
+          document: order.customerDocument || matchedCustomer?.document || '',
+          phone: order.customerPhone || matchedCustomer?.phone || '',
+          address: order.customerAddress || matchedCustomer?.address || '',
+          neighborhood:
+            order.customerNeighborhood || matchedCustomer?.neighborhood || '',
+          city,
+          uf,
+          zipCode: order.customerZipCode || matchedCustomer?.zipCode || '',
+        },
+        serviceItems: serviceLines,
+        discountValue: discountVal,
+        vehicleSummary: order.vehicleInfo || undefined,
+        additionalInfo: additionalInfo.trim() || undefined,
+        fiscalConfig: config,
+      };
+    }
+
+    return null;
+  }, [kind, order, serviceOrder, customers, config, additionalInfo]);
 
   const preflight = useMemo(() => {
     if (kind === 'nfe' && nfeInput) {
@@ -315,11 +492,19 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
   if (!isOpen) return null;
 
   const persistHistoryFromResult = (res: FiscalEmissionResult) => {
+    const customerName =
+      kind === 'nfe' ? nfeInput?.customer.name : nfseInput?.customer.name;
+    const customerDocument =
+      kind === 'nfe'
+        ? nfeInput?.customer.document
+        : nfseInput?.customer.document;
     const entry: StoredFiscalHistoryEntry = {
       ref: res.ref,
       entityType,
       entityId,
       entityLabel,
+      customerName: customerName || undefined,
+      customerDocument: customerDocument || undefined,
       kind: res.kind,
       mode: res.mode,
       status: res.status,
@@ -338,6 +523,7 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
     };
     upsertFiscalHistoryEntry(entry);
     setHistory(getFiscalHistoryForEntity(entityType, entityId));
+    onHistoryUpdated?.();
   };
 
   const handleEmit = async () => {
@@ -367,7 +553,9 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
       if (result.ok) {
         const incremented = incrementNextFiscalNumber(kind, config);
         setConfig(incremented);
-        onAuthorized?.(result);
+        if (result.status === 'autorizado') {
+          onAuthorized?.(result);
+        }
       }
     } catch (err) {
       setErrorBanner(
@@ -389,8 +577,22 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
         kind: entry.kind,
         mode: entry.mode,
       });
-      setLastResult(res);
-      persistHistoryFromResult(res);
+      const merged: FiscalEmissionResult = {
+        ...res,
+        numero: res.numero || entry.numero,
+        serie: res.serie || entry.serie,
+        valorTotal: res.valorTotal > 0 ? res.valorTotal : entry.valorTotal,
+        dataEmissao: res.dataEmissao || entry.dataEmissao,
+        chaveAcesso: res.chaveAcesso || entry.chaveAcesso,
+        protocolo: res.protocolo || entry.protocolo,
+        xmlUrl: res.xmlUrl || entry.xmlUrl,
+        danfeUrl: res.danfeUrl || entry.danfeUrl,
+      };
+      setLastResult(merged);
+      persistHistoryFromResult(merged);
+      if (merged.status === 'autorizado' && entry.status !== 'autorizado') {
+        onAuthorized?.(merged);
+      }
     } catch (err) {
       setErrorBanner(
         err instanceof Error
@@ -419,12 +621,16 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
     setDownloadingKey(key);
     setErrorBanner(null);
     try {
+      const danfeExt =
+        entry.kind === 'nfe' && entry.mode !== 'simulacao_sandbox'
+          ? 'pdf'
+          : 'html';
       await downloadFiscalArtifact({
         url,
         filename:
           format === 'xml'
             ? `${entry.kind.toUpperCase()}-${entry.numero || entry.ref}.xml`
-            : `${entry.kind === 'nfse' ? 'NFSE' : 'DANFE'}-${entry.numero || entry.ref}.html`,
+            : `${entry.kind === 'nfse' ? 'NFSE' : 'DANFE'}-${entry.numero || entry.ref}.${danfeExt}`,
       });
     } catch (err) {
       setErrorBanner(
@@ -708,16 +914,20 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
             <div
               data-testid="fiscal-emission-result-card"
               className={`rounded-xl border p-4 space-y-2 text-xs ${
-                lastResult.ok
-                  ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-100'
-                  : 'bg-rose-950/50 border-rose-500/40 text-rose-100'
+                lastResult.status === 'processando_autorizacao'
+                  ? 'bg-sky-950/40 border-sky-500/40 text-sky-100'
+                  : lastResult.ok
+                    ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-100'
+                    : 'bg-rose-950/50 border-rose-500/40 text-rose-100'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <strong className="text-sm">
-                  {lastResult.ok
-                    ? `${lastResult.kind.toUpperCase()} Nº ${lastResult.numero} — ${STATUS_BADGE_STYLES[lastResult.status].label}`
-                    : `Falha / Rejeição (${lastResult.statusSefaz})`}
+                  {lastResult.status === 'processando_autorizacao'
+                    ? `${lastResult.kind.toUpperCase()} Nº ${lastResult.numero || '-'} — Em Processamento na SEFAZ`
+                    : lastResult.ok
+                      ? `${lastResult.kind.toUpperCase()} Nº ${lastResult.numero} — ${STATUS_BADGE_STYLES[lastResult.status].label}`
+                      : `Falha / Rejeição (${lastResult.statusSefaz})`}
                 </strong>
                 <span className="font-mono text-[11px] opacity-80">
                   Ref: {lastResult.ref}
@@ -739,6 +949,49 @@ export const FiscalEmissionModal: React.FC<FiscalEmissionModalProps> = ({
                 <p className="font-mono text-[11px]">
                   Protocolo: <strong>{lastResult.protocolo}</strong>
                 </p>
+              )}
+              {lastResult.status === 'processando_autorizacao' && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    disabled={consultingRef === lastResult.ref}
+                    onClick={() => {
+                      const existing = history.find(
+                        (h) => h.ref === lastResult.ref
+                      );
+                      void handleConsult(
+                        existing || {
+                          ref: lastResult.ref,
+                          entityType,
+                          entityId,
+                          entityLabel,
+                          kind: lastResult.kind,
+                          mode: lastResult.mode,
+                          status: lastResult.status,
+                          statusSefaz: lastResult.statusSefaz,
+                          mensagemSefaz: lastResult.mensagemSefaz,
+                          numero: lastResult.numero,
+                          serie: lastResult.serie,
+                          chaveAcesso: lastResult.chaveAcesso,
+                          codigoVerificacao: lastResult.codigoVerificacao,
+                          protocolo: lastResult.protocolo,
+                          dataEmissao: lastResult.dataEmissao,
+                          valorTotal: lastResult.valorTotal,
+                          xmlUrl: lastResult.xmlUrl,
+                          danfeUrl: lastResult.danfeUrl,
+                          updatedAt: new Date().toISOString(),
+                        }
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${consultingRef === lastResult.ref ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>Consultar Status na SEFAZ Agora</span>
+                  </button>
+                </div>
               )}
             </div>
           )}

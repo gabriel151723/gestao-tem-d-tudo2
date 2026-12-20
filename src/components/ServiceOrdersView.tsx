@@ -1,11 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Edit3,
   ExternalLink,
   FileCheck2,
   FileText,
+  History,
+  Loader2,
   Plus,
+  Save,
   Search,
   ShoppingCart,
   Trash2,
@@ -24,7 +27,13 @@ import {
   sanitizeDecimalInputDraft,
 } from '../erp/numericInputUtils';
 import type { CompanyProfile, ServiceItem } from '../erp/serviceCatalog';
-import type { CustomerItem } from '../erp/customerSupplierRegistrations';
+import {
+  findCustomerVehicleByPlate,
+  isCompleteBrazilLicensePlate,
+  type CustomerItem,
+  type CustomerType,
+  type PlateVehicleMatch,
+} from '../erp/customerSupplierRegistrations';
 import { formatIsoDateBr, getTodayIsoDate } from '../erp/financialModule';
 import { normalizeRegistrationDocId } from '../erp/auxiliaryRegistrations';
 import {
@@ -44,6 +53,13 @@ import { DecimalNumericInput } from './DecimalNumericInput';
 import { UnifiedCatalogSmartSearch } from './UnifiedCatalogSmartSearch';
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
 import { FiscalEmissionModal } from './FiscalEmissionModal';
+import { VehiclePlateLookupInput } from './VehiclePlateLookupInput';
+import { VehicleDossierPanel } from './VehicleDossierPanel';
+import {
+  buildVehicleDossiers,
+  loadVehicleRevisionReminders,
+  type VehicleDossierSummary,
+} from '../erp/vehicleDossierModule';
 
 export interface ServiceOrdersViewProps {
   serviceOrders: ServiceOrderRecord[];
@@ -62,8 +78,31 @@ export interface ServiceOrdersViewProps {
     os: ServiceOrderRecord
   ) => Promise<string | null>;
   onOpenOrdersTab: (linkedOrderId?: string) => void;
+  onQuickSaveCustomer?: (data: {
+    selectedCustomerId?: string;
+    name: string;
+    document?: string;
+    phone?: string;
+    contactName?: string;
+    zipCode?: string;
+    address?: string;
+    neighborhood?: string;
+    cityState?: string;
+    customerType?: CustomerType;
+    vehicle?: {
+      model?: string;
+      engine?: string;
+      year?: string;
+      licensePlate?: string;
+      chassis?: string;
+    };
+  }) => Promise<{ ok: boolean; message: string; customer?: CustomerItem }>;
+  initialDossierPlate?: string | null;
+  onClearInitialDossierPlate?: () => void;
+  onOpenNewQuoteForPlate?: (plate: string) => void;
 }
 
+type WorkshopSubTab = 'orders' | 'dossier';
 type WorkshopFilter = 'all' | 'open' | 'pronta' | 'entregue' | 'cancelada';
 
 interface OsFormState {
@@ -121,13 +160,32 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
   onDeleteServiceOrder,
   onCreateOrderFromServiceOrder,
   onOpenOrdersTab,
+  onQuickSaveCustomer,
+  initialDossierPlate = null,
+  onClearInitialDossierPlate,
+  onOpenNewQuoteForPlate,
 }) => {
+  const [workshopSubTab, setWorkshopSubTab] = useState<WorkshopSubTab>(() =>
+    initialDossierPlate ? 'dossier' : 'orders'
+  );
+  const [localDossierPlate, setLocalDossierPlate] = useState<string | null>(
+    initialDossierPlate
+  );
   const [filterTab, setFilterTab] = useState<WorkshopFilter>('open');
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [form, setForm] = useState<OsFormState | null>(null);
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isSaving, setIsSaving] = useState(false);
+  const [plateLookupFeedback, setPlateLookupFeedback] = useState<{
+    type: 'success' | 'info';
+    message: string;
+  } | null>(null);
+  const [isSavingOsCustomer, setIsSavingOsCustomer] = useState(false);
+  const [osCustomerSaveFeedback, setOsCustomerSaveFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [convertingOsId, setConvertingOsId] = useState<string | null>(null);
   const [fiscalModalOs, setFiscalModalOs] = useState<ServiceOrderRecord | null>(
@@ -150,6 +208,36 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
     },
     disableEscape: isSaving,
   });
+
+  useEffect(() => {
+    if (initialDossierPlate) {
+      setLocalDossierPlate(initialDossierPlate);
+      setWorkshopSubTab('dossier');
+    }
+  }, [initialDossierPlate]);
+
+  const dossierSummaryStats = useMemo(() => {
+    const reminders = loadVehicleRevisionReminders();
+    const { metrics } = buildVehicleDossiers({
+      customers,
+      serviceOrders,
+      orders,
+      revisionReminders: reminders,
+      companyName: companyProfile.companyName,
+    });
+    return {
+      totalVehicles: metrics.totalVehicles,
+      alertCount:
+        metrics.revisionsOverdueCount + metrics.revisionsDueSoonCount,
+    };
+  }, [customers, serviceOrders, orders, companyProfile.companyName, workshopSubTab]);
+
+  const openPlateInDossier = (plate: string) => {
+    const clean = plate.trim();
+    if (!clean) return;
+    setLocalDossierPlate(clean);
+    setWorkshopSubTab('dossier');
+  };
 
   const showTempFeedback = (
     message: string,
@@ -210,27 +298,45 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
     return customers.find((c) => c.id === form.customerId) || null;
   }, [form?.customerId, customers]);
 
-  const openNewOsModal = () => {
+  const openNewOsModal = (prefillDossier?: VehicleDossierSummary) => {
     const nextNumber = generateNextOsNumber(serviceOrders);
+    const matchedCustomer = prefillDossier?.customerId
+      ? customers.find((c) => c.id === prefillDossier.customerId) || null
+      : null;
+
     setForm({
       id: '',
       osNumber: nextNumber,
       status: 'aberta',
-      customerId: '',
-      customerName: '',
-      customerPhone: '',
-      customerDocument: '',
-      customerContact: '',
-      customerAddress: '',
-      customerNeighborhood: '',
-      customerZipCode: '',
-      cityState: '',
-      vehicleModel: '',
-      vehicleEngine: '',
-      vehiclePlate: '',
-      vehicleChassis: '',
-      vehicleYear: '',
-      vehicleMileage: '',
+      customerId: matchedCustomer?.id || prefillDossier?.customerId || '',
+      customerName:
+        matchedCustomer?.name ||
+        (prefillDossier?.customerName &&
+        prefillDossier.customerName !== 'Cliente não vinculado'
+          ? prefillDossier.customerName
+          : ''),
+      customerPhone:
+        matchedCustomer?.phone || prefillDossier?.customerPhone || '',
+      customerDocument:
+        matchedCustomer?.document || prefillDossier?.customerDocument || '',
+      customerContact: matchedCustomer?.contactName || '',
+      customerAddress: matchedCustomer?.address || '',
+      customerNeighborhood: matchedCustomer?.neighborhood || '',
+      customerZipCode: matchedCustomer?.zipCode || '',
+      cityState:
+        matchedCustomer?.cityState || prefillDossier?.customerCityState || '',
+      vehicleModel:
+        prefillDossier?.vehicleModel &&
+        prefillDossier.vehicleModel !== 'Veículo sem modelo'
+          ? prefillDossier.vehicleModel
+          : '',
+      vehicleEngine: prefillDossier?.vehicleEngine || '',
+      vehiclePlate: prefillDossier?.plateDisplay || '',
+      vehicleChassis: prefillDossier?.vehicleChassis || '',
+      vehicleYear: prefillDossier?.vehicleYear || '',
+      vehicleMileage: prefillDossier?.lastMileage
+        ? `${prefillDossier.lastMileage.toLocaleString('pt-BR')} km`
+        : '',
       mechanicName: '',
       reportedDefect: '',
       technicalDiagnosis: '',
@@ -243,6 +349,15 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
       notes: '',
     });
     setFormErrors({});
+    setPlateLookupFeedback(
+      prefillDossier
+        ? {
+            type: 'success',
+            message: `Dados da placa ${prefillDossier.plateDisplay} (${prefillDossier.vehicleModel}) pré-preenchidos a partir do Prontuário.`,
+          }
+        : null
+    );
+    setOsCustomerSaveFeedback(null);
     setManualDesc('');
     setManualPrice('');
     setManualQty('1');
@@ -284,7 +399,110 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
       createdAt: os.createdAt,
     });
     setFormErrors({});
+    setPlateLookupFeedback(null);
+    setOsCustomerSaveFeedback(null);
     setIsModalOpen(true);
+  };
+
+  const handleApplyPlateMatchToOs = (match: PlateVehicleMatch) => {
+    setForm((prev) => {
+      if (!prev) return prev;
+      const { customer, vehicle } = match;
+      return {
+        ...prev,
+        customerId: customer.id,
+        customerName: customer.name,
+        customerPhone: customer.phone || '',
+        customerDocument: customer.document || '',
+        customerContact: customer.contactName || '',
+        customerAddress: customer.address || '',
+        customerNeighborhood: customer.neighborhood || '',
+        customerZipCode: customer.zipCode || '',
+        cityState: customer.cityState || '',
+        vehicleModel: vehicle.model,
+        vehicleEngine: vehicle.engine || '',
+        vehiclePlate: (vehicle.licensePlate || match.normalizedPlate).toUpperCase(),
+        vehicleChassis: vehicle.chassis || '',
+        vehicleYear: vehicle.year || '',
+      };
+    });
+    setOsCustomerSaveFeedback(null);
+    setPlateLookupFeedback({
+      type: 'success',
+      message: `Placa ${match.vehicle.licensePlate || match.normalizedPlate} reconhecida · ${match.customer.name} (${match.vehicle.model}).`,
+    });
+  };
+
+  const handleOsVehiclePlateInputChange = (rawValue: string) => {
+    const upper = rawValue.toUpperCase();
+    setForm((prev) => (prev ? { ...prev, vehiclePlate: upper } : prev));
+    if (isCompleteBrazilLicensePlate(upper)) {
+      const match = findCustomerVehicleByPlate(customers, upper, {
+        preferredCustomerId: form?.customerId || undefined,
+      });
+      if (match) {
+        handleApplyPlateMatchToOs(match);
+      } else {
+        setPlateLookupFeedback({
+          type: 'info',
+          message: `Placa ${upper.replace(/[^A-Z0-9]/g, '')} ainda não está no cadastro de Clientes. Preencha e clique em "Salvar no Cadastro".`,
+        });
+      }
+    }
+  };
+
+  const handleSaveCustomerFromOs = async () => {
+    if (!onQuickSaveCustomer || !form) return;
+    if (!form.customerName.trim()) {
+      setOsCustomerSaveFeedback({
+        type: 'error',
+        message: 'Informe ao menos o Nome do Cliente antes de salvar no cadastro.',
+      });
+      return;
+    }
+    setIsSavingOsCustomer(true);
+    setOsCustomerSaveFeedback(null);
+    try {
+      const res = await onQuickSaveCustomer({
+        selectedCustomerId: form.customerId || undefined,
+        name: form.customerName.trim(),
+        document: form.customerDocument.trim() || undefined,
+        phone: form.customerPhone.trim() || undefined,
+        contactName: form.customerContact.trim() || undefined,
+        zipCode: form.customerZipCode.trim() || undefined,
+        address: form.customerAddress.trim() || undefined,
+        neighborhood: form.customerNeighborhood.trim() || undefined,
+        cityState: form.cityState.trim() || undefined,
+        vehicle: form.vehicleModel.trim()
+          ? {
+              model: form.vehicleModel.trim(),
+              engine: form.vehicleEngine.trim() || undefined,
+              year: form.vehicleYear.trim() || undefined,
+              licensePlate: form.vehiclePlate.trim().toUpperCase() || undefined,
+              chassis: form.vehicleChassis.trim().toUpperCase() || undefined,
+            }
+          : undefined,
+      });
+      if (res.ok && res.customer) {
+        setForm((prev) =>
+          prev ? { ...prev, customerId: res.customer!.id } : prev
+        );
+      }
+      setOsCustomerSaveFeedback({
+        type: res.ok ? 'success' : 'error',
+        message: res.message,
+      });
+    } catch (err) {
+      setOsCustomerSaveFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao salvar cliente e veículo no cadastro.',
+      });
+    } finally {
+      setIsSavingOsCustomer(false);
+    }
   };
 
   const handleSelectCustomer = (customerId: string) => {
@@ -575,20 +793,78 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-white tracking-tight">
-            Ordens de Serviço (OS) · Controle de Oficina e Pátio
+            Oficina, Ordens de Serviço &amp; Prontuário por Placa
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Acompanhe veículos e máquinas da entrada à entrega, emita PDF oficial com termo de garantia e gere o pedido de peças/serviços em 1 clique.
+            Acompanhe veículos da entrada à entrega, consulte histórico completo por placa, garantias automáticas e alertas de revisão preventiva.
           </p>
         </div>
 
         <button
           type="button"
-          onClick={openNewOsModal}
+          onClick={() => openNewOsModal()}
           className="px-4 py-2 rounded-lg text-xs font-bold bg-orange-500 hover:bg-orange-400 text-slate-950 inline-flex items-center gap-1.5 self-start lg:self-auto cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Nova Ordem de Serviço (OS)</span>
+        </button>
+      </div>
+
+      {/* Sub-abas da Oficina */}
+      <div
+        className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#090D16] border border-slate-800"
+        role="tablist"
+        aria-label="Seções da oficina"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workshopSubTab === 'orders'}
+          data-testid="workshop-subtab-orders"
+          onClick={() => setWorkshopSubTab('orders')}
+          className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+            workshopSubTab === 'orders'
+              ? 'bg-slate-800 text-white ring-1 ring-inset ring-slate-700/80'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/45'
+          }`}
+        >
+          <Wrench
+            className={`w-3.5 h-3.5 ${
+              workshopSubTab === 'orders' ? 'text-orange-400' : 'text-slate-500'
+            }`}
+          />
+          <span>Ordens de Serviço</span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-400">
+            {serviceOrders.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workshopSubTab === 'dossier'}
+          data-testid="workshop-subtab-dossier"
+          onClick={() => setWorkshopSubTab('dossier')}
+          className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+            workshopSubTab === 'dossier'
+              ? 'bg-slate-800 text-white ring-1 ring-inset ring-slate-700/80'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/45'
+          }`}
+        >
+          <History
+            className={`w-3.5 h-3.5 ${
+              workshopSubTab === 'dossier' ? 'text-orange-400' : 'text-slate-500'
+            }`}
+          />
+          <span>Prontuário por Placa &amp; Revisões</span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-400">
+            {dossierSummaryStats.totalVehicles}
+          </span>
+          {dossierSummaryStats.alertCount > 0 && (
+            <span className="font-mono text-[11px] font-bold text-amber-300 tabular-nums">
+              · {dossierSummaryStats.alertCount} alerta(s)
+            </span>
+          )}
         </button>
       </div>
 
@@ -616,6 +892,26 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
         </div>
       )}
 
+      {workshopSubTab === 'dossier' ? (
+        <VehicleDossierPanel
+          customers={customers}
+          serviceOrders={serviceOrders}
+          orders={orders}
+          companyProfile={companyProfile}
+          initialPlate={localDossierPlate}
+          onClearInitialPlate={() => {
+            setLocalDossierPlate(null);
+            onClearInitialDossierPlate?.();
+          }}
+          onOpenNewOsForVehicle={(dossier) => openNewOsModal(dossier)}
+          onOpenNewQuoteForVehicle={
+            onOpenNewQuoteForPlate
+              ? (dossier) => onOpenNewQuoteForPlate(dossier.plateDisplay)
+              : undefined
+          }
+        />
+      ) : (
+        <>
       {/* 4 KPIs da Oficina */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         <div className="bg-[#111827] border border-slate-800 rounded-xl p-4">
@@ -890,6 +1186,19 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                       <span>Emitir NFS-e</span>
                     </button>
 
+                    {os.vehiclePlate && (
+                      <button
+                        type="button"
+                        data-testid={`os-open-dossier-btn-${os.id}`}
+                        onClick={() => openPlateInDossier(os.vehiclePlate!)}
+                        title={`Consultar histórico completo, garantias e revisões da placa ${os.vehiclePlate}`}
+                        className="px-3 py-1.5 rounded-lg bg-[#0B0F17] hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-sky-300 hover:text-sky-200 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        <span>Prontuário</span>
+                      </button>
+                    )}
+
                     {os.linkedOrderId ? (
                       <button
                         type="button"
@@ -980,6 +1289,8 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
           })}
         </div>
       )}
+        </>
+      )}
 
       {/* Modal: Criar / Editar Ordem de Serviço */}
       {isModalOpen && form && (
@@ -1022,11 +1333,128 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                   {formErrors.submit}
                 </div>
               )}
+
+              {/* Busca rápida pela Placa (puxa cliente + veículo automaticamente) */}
+              <div className="rounded-xl border border-slate-800 bg-[#0B0F17]/80 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Puxar Cliente &amp; Veículo pela Placa
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Digite a placa cadastrada na aba Clientes para preencher todos os dados sem duplicar.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {form.vehiclePlate.trim().length >= 5 && (
+                      <button
+                        type="button"
+                        data-testid="os-modal-open-dossier-btn"
+                        onClick={() => {
+                          const targetPlate = form.vehiclePlate.trim();
+                          setIsModalOpen(false);
+                          openPlateInDossier(targetPlate);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-sky-300 hover:text-sky-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        <span>Ver Prontuário</span>
+                      </button>
+                    )}
+                    {onQuickSaveCustomer && (
+                      <button
+                        type="button"
+                        data-testid="os-quick-save-customer-btn"
+                        disabled={isSavingOsCustomer || !form.customerName.trim()}
+                        onClick={() => void handleSaveCustomerFromOs()}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 border border-slate-700 hover:border-orange-500/60 text-xs font-semibold text-slate-200 hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed transition-colors"
+                      >
+                        {isSavingOsCustomer ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-400" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5 text-emerald-400" />
+                        )}
+                        <span>
+                          {form.customerId
+                            ? 'Atualizar Cliente & Frota'
+                            : 'Salvar no Cadastro de Clientes'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <VehiclePlateLookupInput
+                  customers={customers}
+                  testId="os-plate-lookup-input"
+                  placeholder="Digite a placa (ex.: OUK8143 ou ABC1D23)..."
+                  onMatchSelected={handleApplyPlateMatchToOs}
+                  onPlateNotFound={(normalizedPlate) => {
+                    setForm((prev) =>
+                      prev && !prev.vehiclePlate.trim()
+                        ? { ...prev, vehiclePlate: normalizedPlate }
+                        : prev
+                    );
+                    setPlateLookupFeedback({
+                      type: 'info',
+                      message: `Placa ${normalizedPlate} não encontrada no cadastro — preencha os dados abaixo e salve em 1 clique.`,
+                    });
+                  }}
+                />
+
+                {plateLookupFeedback && (
+                  <div
+                    role="status"
+                    data-testid="os-plate-lookup-feedback"
+                    className={`rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
+                      plateLookupFeedback.type === 'success'
+                        ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                        : 'bg-amber-950/50 border-amber-500/40 text-amber-200'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{plateLookupFeedback.message}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPlateLookupFeedback(null)}
+                      aria-label="Fechar aviso"
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {osCustomerSaveFeedback && (
+                  <div
+                    role="status"
+                    data-testid="os-customer-save-feedback"
+                    className={`rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
+                      osCustomerSaveFeedback.type === 'success'
+                        ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                        : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                    }`}
+                  >
+                    <span>{osCustomerSaveFeedback.message}</span>
+                    <button
+                      type="button"
+                      onClick={() => setOsCustomerSaveFeedback(null)}
+                      aria-label="Fechar aviso"
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {/* Bloco 1: Cliente e Status */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Vincular Cliente Cadastrado (opcional — preenche frota)
+                    Ou Selecionar Cliente Cadastrado na Lista
                   </label>
                   <select
                     value={form.customerId}
@@ -1281,15 +1709,13 @@ export const ServiceOrdersView: React.FC<ServiceOrdersViewProps> = ({
                   </label>
                   <input
                     type="text"
+                    data-testid="os-vehicle-plate-input"
                     value={form.vehiclePlate}
                     onChange={(e) =>
-                      setForm({
-                        ...form,
-                        vehiclePlate: e.target.value.toUpperCase(),
-                      })
+                      handleOsVehiclePlateInputChange(e.target.value)
                     }
                     placeholder="OUK8143"
-                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-orange-500"
+                    className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono uppercase text-white outline-none focus:border-orange-500"
                   />
                 </div>
               </div>

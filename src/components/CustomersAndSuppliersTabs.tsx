@@ -16,11 +16,14 @@ import {
   User,
   ChevronDown,
   ChevronUp,
+  History,
 } from 'lucide-react';
 import {
   MAX_CUSTOMER_FLEET_ITEMS,
+  findDuplicatePlateConflict,
   formatFleetVehicleSummary,
   generateFleetVehicleId,
+  mergeVehicleIntoCustomerFleet,
   validateCustomerDraft,
   validateSupplierDraft,
   type CustomerFleetVehicle,
@@ -53,6 +56,7 @@ export interface CustomersSubTabProps {
   externalCreateTriggerNonce?: number;
   canEdit?: boolean;
   canDelete?: boolean;
+  onOpenVehicleDossier?: (plate: string) => void;
 }
 
 export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
@@ -64,6 +68,7 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
   externalCreateTriggerNonce = 0,
   canEdit = true,
   canDelete = true,
+  onOpenVehicleDossier,
 }) => {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | CustomerType>('ALL');
@@ -231,11 +236,31 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
     if (res.cityState) setCityState(res.cityState);
   };
 
+  const livePlateConflict = useMemo(() => {
+    if (!vehPlate.trim()) return null;
+    return findDuplicatePlateConflict(customers, vehPlate, {
+      currentCustomerId: editingCustomer?.id,
+      currentFleet: fleet,
+    });
+  }, [customers, vehPlate, editingCustomer?.id, fleet]);
+
   const handleAddFleetVehicle = () => {
     const model = vehModel.trim();
     if (!model) {
       setFleetError('Informe o modelo do veículo ou máquina antes de adicionar.');
       return;
+    }
+    if (vehPlate.trim()) {
+      const conflict = findDuplicatePlateConflict(customers, vehPlate, {
+        currentCustomerId: editingCustomer?.id,
+        currentFleet: fleet,
+      });
+      if (conflict?.scope === 'same_customer') {
+        setFleetError(
+          `A placa ${vehPlate.trim().toUpperCase()} já está na frota deste cliente (${conflict.vehicle.model}).`
+        );
+        return;
+      }
     }
     if (fleet.length >= MAX_CUSTOMER_FLEET_ITEMS) {
       setFleetError(`Limite máximo de ${MAX_CUSTOMER_FLEET_ITEMS} veículos por cliente atingido.`);
@@ -273,27 +298,17 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     // Se o usuário digitou um veículo nos campos mas esqueceu de clicar em "+ Adicionar",
-    // incorpora automaticamente na frota ao salvar.
+    // mescla automaticamente na frota sem duplicar por placa normalizada.
     let finalFleet = fleet;
-    if (vehModel.trim() && fleet.length < MAX_CUSTOMER_FLEET_ITEMS) {
-      finalFleet = [
-        ...fleet,
-        {
-          id: generateFleetVehicleId(),
-          model: vehModel.trim().slice(0, 140),
-          ...(vehEngine.trim() ? { engine: vehEngine.trim().slice(0, 80) } : {}),
-          ...(vehYear.trim() ? { year: vehYear.trim().slice(0, 20) } : {}),
-          ...(vehPlate.trim()
-            ? { licensePlate: vehPlate.trim().toUpperCase().slice(0, 24) }
-            : {}),
-          ...(vehChassis.trim()
-            ? { chassis: vehChassis.trim().toUpperCase().slice(0, 60) }
-            : {}),
-          ...(vehFleetCode.trim()
-            ? { fleetCode: vehFleetCode.trim().toUpperCase().slice(0, 40) }
-            : {}),
-        },
-      ];
+    if (vehModel.trim()) {
+      finalFleet = mergeVehicleIntoCustomerFleet(fleet, {
+        model: vehModel.trim(),
+        engine: vehEngine.trim() || undefined,
+        year: vehYear.trim() || undefined,
+        licensePlate: vehPlate.trim().toUpperCase() || undefined,
+        chassis: vehChassis.trim().toUpperCase() || undefined,
+        fleetCode: vehFleetCode.trim().toUpperCase() || undefined,
+      }).fleet;
     }
 
     const draft = {
@@ -501,10 +516,30 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
                     <td className="py-3 px-4 whitespace-nowrap">
                       {customer.fleet.length > 0 ? (
                         <div className="space-y-0.5">
-                          <p className="font-mono font-semibold text-orange-400 tabular-nums">
-                            {customer.fleet.length} veículo
-                            {customer.fleet.length === 1 ? '' : 's'}
-                          </p>
+                          <div className="flex items-center gap-2">
+                            <p className="font-mono font-semibold text-orange-400 tabular-nums">
+                              {customer.fleet.length} veículo
+                              {customer.fleet.length === 1 ? '' : 's'}
+                            </p>
+                            {onOpenVehicleDossier &&
+                              customer.fleet.find((v) => v.licensePlate)?.licensePlate && (
+                                <button
+                                  type="button"
+                                  data-testid={`customer-row-dossier-btn-${customer.id}`}
+                                  onClick={() => {
+                                    const plate = customer.fleet.find(
+                                      (v) => v.licensePlate
+                                    )?.licensePlate;
+                                    if (plate) onOpenVehicleDossier(plate);
+                                  }}
+                                  title="Abrir Prontuário da Placa na Oficina"
+                                  className="text-[11px] font-semibold text-sky-400 hover:text-sky-300 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <History className="w-3 h-3" />
+                                  <span>Prontuário</span>
+                                </button>
+                              )}
+                          </div>
                           <p className="text-[11px] text-slate-400 max-w-[200px] truncate">
                             {customer.fleet[0].model}
                             {customer.fleet[0].licensePlate
@@ -1013,7 +1048,25 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
                       </div>
 
                       {fleetError && (
-                        <p className="text-[11px] text-amber-400">{fleetError}</p>
+                        <p className="text-[11px] text-rose-400">{fleetError}</p>
+                      )}
+
+                      {!fleetError && livePlateConflict && (
+                        <p
+                          data-testid="fleet-plate-conflict-warning"
+                          className={`text-[11px] flex items-center gap-1.5 ${
+                            livePlateConflict.scope === 'same_customer'
+                              ? 'text-rose-400'
+                              : 'text-amber-300'
+                          }`}
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {livePlateConflict.scope === 'same_customer'
+                              ? `A placa ${vehPlate.trim().toUpperCase()} já existe na frota deste cliente (${livePlateConflict.vehicle.model}).`
+                              : `Atenção: a placa ${vehPlate.trim().toUpperCase()} já está cadastrada no cliente "${livePlateConflict.customerName}" (${livePlateConflict.vehicle.model}).`}
+                          </span>
+                        </p>
                       )}
 
                       {fleet.length > 0 ? (
@@ -1032,15 +1085,31 @@ export const CustomersSubTab: React.FC<CustomersSubTabProps> = ({
                                   {vehicle.engine ? ` · Motor ${vehicle.engine}` : ''}
                                 </p>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveFleetVehicle(vehicle.id)}
-                                className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer shrink-0"
-                                title="Remover da frota"
-                                aria-label={`Remover ${vehicle.model} da frota`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {onOpenVehicleDossier && vehicle.licensePlate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setIsModalOpen(false);
+                                      onOpenVehicleDossier(vehicle.licensePlate!);
+                                    }}
+                                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-sky-300 hover:text-sky-200 inline-flex items-center gap-1 cursor-pointer"
+                                    title={`Ver prontuário da placa ${vehicle.licensePlate}`}
+                                  >
+                                    <History className="w-3 h-3" />
+                                    <span>Prontuário</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveFleetVehicle(vehicle.id)}
+                                  className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer shrink-0"
+                                  title="Remover da frota"
+                                  aria-label={`Remover ${vehicle.model} da frota`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
                           ))}
                         </div>

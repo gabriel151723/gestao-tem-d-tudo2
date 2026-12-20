@@ -238,9 +238,11 @@ export const ROLE_PERMISSIONS: Record<ErpRole, ErpRolePermissions> = {
     canManageSuppliers: true,
     allowedTabs: [
       'dashboard',
+      'pdv',
       'orders',
       'history',
       'workshop',
+      'fiscal',
       'finance',
       'reports',
       'bidding',
@@ -278,9 +280,11 @@ export const ROLE_PERMISSIONS: Record<ErpRole, ErpRolePermissions> = {
     canManageSuppliers: true,
     allowedTabs: [
       'dashboard',
+      'pdv',
       'orders',
       'history',
       'workshop',
+      'fiscal',
       'finance',
       'reports',
       'bidding',
@@ -318,6 +322,7 @@ export const ROLE_PERMISSIONS: Record<ErpRole, ErpRolePermissions> = {
     canManageSuppliers: false,
     allowedTabs: [
       'dashboard',
+      'pdv',
       'orders',
       'history',
       'cadastros',
@@ -409,6 +414,8 @@ export const ROLE_PERMISSIONS: Record<ErpRole, ErpRolePermissions> = {
     canManageSuppliers: false,
     allowedTabs: [
       'dashboard',
+      'pdv',
+      'fiscal',
       'finance',
       'reports',
       'history',
